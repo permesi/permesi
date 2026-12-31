@@ -484,7 +484,8 @@ const fn next_action(action: RateLimitAction) -> Option<RateLimitAction> {
         A::JwksRefresh => A::ClientCredentials,
         A::ClientCredentials => A::ClientCredentialRevocation,
         A::ClientCredentialRevocation => A::AvatarUpload,
-        A::AvatarUpload => return None,
+        A::AvatarUpload => A::ProviderCheck,
+        A::ProviderCheck => return None,
     })
 }
 

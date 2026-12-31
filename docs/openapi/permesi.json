@@ -1210,7 +1210,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Reads the settings of every supported provider.",
+        "summary": "Reads the settings of every built-in provider and every added server.",
         "operationId": "list_provider_settings",
         "responses": {
           "200": {
@@ -1238,6 +1238,236 @@
           },
           "403": {
             "description": "Not an enabled platform operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Adds a server that an operator checked, with its first rules, or nothing at all. Not in use yet:\nthis version answers 404.",
+        "operationId": "add_provider",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewProvider"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON, or a value that can't be used. The code says which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or no recent password or passkey.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an enabled platform operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not available yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The ID, name or server is taken, the server changed since the check, or there are too many.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request, or a server that can't be used. The code says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many checks.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "OpenBao or the database is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/providers/check": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Reads what a server says about itself, for an operator to confirm. Stores nothing. Not in use yet:\nthis version answers 404.",
+        "operationId": "check_provider",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderCheck"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What would be stored, and its digest.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckedServer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or an address that no issuer can have.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or no recent password or passkey.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an enabled platform operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not available yet, or the server to check again does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The server was added already.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request, or a server that can't be used. The code says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many checks.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1304,7 +1534,7 @@
             }
           },
           "400": {
-            "description": "Malformed JSON, unusable credentials or an entry mode outside `entry_modes`.",
+            "description": "Malformed JSON, unusable values or an entry mode outside `entry_modes`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1333,8 +1563,18 @@
               }
             }
           },
+          "404": {
+            "description": "No such added server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "409": {
-            "description": "The secret is missing, or people are connected to another server.",
+            "description": "The secret is missing, the name is taken, the added server changed since the check, or people are connected and would get other identifiers.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1344,7 +1584,17 @@
             }
           },
           "422": {
-            "description": "Invalid request.",
+            "description": "Invalid request, or an added server that can't be used anymore.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many checks of added servers.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1355,6 +1605,94 @@
           },
           "503": {
             "description": "OpenBao or the database is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Removes an added server that is off and that nobody depends on. The history keeps it. Not in use\nyet, because this version has no added servers.",
+        "operationId": "delete_provider",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "The added server.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed."
+          },
+          "400": {
+            "description": "Unknown or built-in provider.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or no recent password or passkey.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an enabled platform operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It is on, or people or rules depend on it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1479,7 +1817,7 @@
             }
           },
           "400": {
-            "description": "Malformed JSON, not an address or domain, a domain where everybody can get an address, or a provider that does not support lists.",
+            "description": "Malformed JSON, not an address or domain, a domain where everybody can get an address or that this server does not confirm, or a provider that does not support lists.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1500,6 +1838,16 @@
           },
           "403": {
             "description": "Not an enabled platform operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such added server.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13018,6 +13366,61 @@
         },
         "additionalProperties": false
       },
+      "AddedServer": {
+        "type": "object",
+        "description": "An added server beyond what every provider has.",
+        "required": [
+          "domains",
+          "server",
+          "pairwise",
+          "checked_at",
+          "connected",
+          "accounts",
+          "rules",
+          "application_rules"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Accounts that came from it."
+          },
+          "application_rules": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rules of applications that name it."
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When an operator confirmed the addresses."
+          },
+          "connected": {
+            "type": "integer",
+            "format": "int64",
+            "description": "People who connected it."
+          },
+          "domains": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DomainUse"
+            },
+            "description": "Whose addresses it may confirm."
+          },
+          "pairwise": {
+            "type": "boolean",
+            "description": "Another client ID gives everybody another identifier there."
+          },
+          "rules": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rules of the instance that name it."
+          },
+          "server": {
+            "$ref": "#/components/schemas/ServerFacts"
+          }
+        }
+      },
       "AdminBootstrapRequest": {
         "type": "object",
         "required": [
@@ -13554,6 +13957,31 @@
           }
         }
       },
+      "CheckedServer": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ServerFacts"
+          },
+          {
+            "type": "object",
+            "required": [
+              "subjects",
+              "digest"
+            ],
+            "properties": {
+              "digest": {
+                "type": "string",
+                "description": "Confirms exactly these values when the server is stored."
+              },
+              "subjects": {
+                "type": "string",
+                "description": "Whether another client ID gives everybody another identifier there: `public` for no,\n`pairwise` for yes, `both` if it depends on the registration."
+              }
+            }
+          }
+        ],
+        "description": "What would be stored about a server."
+      },
       "ChoiceDecision": {
         "type": "string",
         "description": "A browser can continue with the shown full session or abandon the hint.",
@@ -14055,6 +14483,29 @@
           }
         ],
         "description": "Metadata advertises only implemented code/token behavior and public key location.\nOne document serves OIDC Discovery and RFC 8414: it carries both specifications'\nrequired members, and RFC 8414 registers the OIDC members it shares."
+      },
+      "DomainUse": {
+        "type": "object",
+        "required": [
+          "domain",
+          "accounts",
+          "rules"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Accounts that came from the server with an address in it."
+          },
+          "domain": {
+            "type": "string"
+          },
+          "rules": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rules for it or for addresses in it, of the instance and of applications."
+          }
+        }
       },
       "EmailRegistrationChange": {
         "type": "object",
@@ -15271,6 +15722,78 @@
           "anyone"
         ]
       },
+      "NewProvider": {
+        "type": "object",
+        "description": "A new server.",
+        "required": [
+          "provider",
+          "name",
+          "address",
+          "digest",
+          "client_id",
+          "client_secret",
+          "enabled"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The issuer, as the check returned it.",
+            "maxLength": 255
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "client_secret": {
+            "type": "string",
+            "writeOnly": true
+          },
+          "digest": {
+            "type": "string",
+            "description": "From the check."
+          },
+          "domains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Whose addresses the server may confirm. Without any, people can only connect it to accounts\nthey have.",
+            "maxItems": 50
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "entry": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EntrySettings",
+                "description": "Without it nobody without an account comes in."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "initial_rules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Addresses and domains that may come in from the start, as in the rules of a provider.",
+            "maxItems": 50
+          },
+          "name": {
+            "type": "string",
+            "description": "What people read on the button.",
+            "maxLength": 40
+          },
+          "provider": {
+            "type": "string",
+            "description": "`oidc_` and 2 to 27 lowercase letters, digits or `_`. It is part of the return address and\nnever changes.",
+            "pattern": "^oidc_[a-z0-9_]{2,27}$"
+          }
+        },
+        "additionalProperties": false
+      },
       "OpaqueLoginFinishRequest": {
         "type": "object",
         "required": [
@@ -16267,8 +16790,26 @@
               "string",
               "null"
             ],
-            "description": "Needed the first time and with another client ID or server. Without it the stored one stays.",
+            "description": "Needed the first time and with another client ID, server or token address. Without it the stored one stays.",
             "writeOnly": true
+          },
+          "digest": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Takes over the addresses of an added server from the check that returned this."
+          },
+          "domains": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "All domains whose addresses an added server may confirm.",
+            "maxItems": 50
           },
           "enabled": {
             "type": "boolean"
@@ -16283,6 +16824,35 @@
                 "type": "null"
               }
             ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Another name for an added server.",
+            "maxLength": 40
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProviderCheck": {
+        "type": "object",
+        "required": [
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The issuer: `https://`, the name of the server and an optional path.",
+            "maxLength": 255
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The added server that is checked again."
           }
         },
         "additionalProperties": false
@@ -16501,6 +17071,17 @@
               "null"
             ],
             "description": "Where the registration starts, if that is the same for everybody."
+          },
+          "custom": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AddedServer",
+                "description": "Only for a server that operators added."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "enabled": {
             "type": "boolean"
@@ -17214,6 +17795,55 @@
             "type": "string"
           },
           "last_used_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ServerFacts": {
+        "type": "object",
+        "description": "What an added server says about itself.",
+        "required": [
+          "issuer",
+          "authorization_endpoint",
+          "token_endpoint",
+          "jwks_uri",
+          "other_hosts",
+          "client_auth",
+          "address_proof"
+        ],
+        "properties": {
+          "address_proof": {
+            "type": "string",
+            "description": "The claim that has to be `true` before an address counts: `email_verified` or `xms_edov`."
+          },
+          "authorization_endpoint": {
+            "type": "string"
+          },
+          "client_auth": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string",
+            "description": "Exactly as the server writes it."
+          },
+          "jwks_uri": {
+            "type": "string"
+          },
+          "other_hosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Hosts of these addresses that are not the issuer's."
+          },
+          "token_endpoint": {
+            "type": "string",
+            "description": "It gets the client secret."
+          },
+          "userinfo_endpoint": {
             "type": [
               "string",
               "null"

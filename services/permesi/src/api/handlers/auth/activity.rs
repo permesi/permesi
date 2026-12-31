@@ -55,14 +55,13 @@ impl Retention {
 /// Marks a stored method as a provider.
 const PROVIDER_PREFIX: &str = "provider:";
 
-/// The name people know of the provider in a stored method. One that this version does not have
-/// anymore keeps its identifier.
-pub(crate) fn provider_name(method: &str) -> Option<&str> {
+/// The name people know of the provider in a stored method. `entered` is the one that operators gave
+/// an added server. A provider that does not exist anymore keeps its identifier.
+pub(crate) fn provider_name<'a>(method: &'a str, entered: Option<&'a str>) -> Option<&'a str> {
     let id = method.strip_prefix(PROVIDER_PREFIX)?;
-    match super::providers::Provider::find(id) {
-        Some(provider) => Some(provider.catalog_name().unwrap_or(id)),
-        None => Some(id),
-    }
+    let known =
+        super::providers::Provider::find(id).and_then(super::providers::Provider::catalog_name);
+    Some(known.or(entered).unwrap_or(id))
 }
 
 /// How an account was proven. Names are stored and must match the database constraint.

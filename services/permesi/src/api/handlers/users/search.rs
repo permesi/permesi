@@ -98,11 +98,12 @@ pub struct LinkedProvider {
 }
 
 impl LinkedProvider {
-    /// The only place that names a stored provider for this list.
-    fn stored(id: String) -> Self {
-        let name = Provider::find(&id).map(|provider| provider.name().to_owned());
+    /// The only place that names a stored provider for this list. `entered` is the name that
+    /// operators gave a server of their own.
+    fn stored((id, entered): (String, Option<String>)) -> Self {
+        let known = Provider::find(&id).map(|provider| provider.name().to_owned());
         Self {
-            name: name.unwrap_or_else(|| id.clone()),
+            name: known.or(entered).unwrap_or_else(|| id.clone()),
             provider: id,
         }
     }
@@ -259,7 +260,9 @@ async fn fetch(
             to_char(u.last_login_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS last_login_at,
             u.created_at >= u.last_login_tracking_since AS login_tracking_complete,
             ARRAY(SELECT i.provider FROM user_identities i
-                WHERE i.user_id = u.id ORDER BY i.created_at, i.provider) AS providers
+                WHERE i.user_id = u.id ORDER BY i.created_at, i.provider) AS providers,
+            ARRAY(SELECT p.name FROM user_identities i JOIN identity_providers p ON p.provider = i.provider
+                WHERE i.user_id = u.id ORDER BY i.created_at, i.provider) AS provider_names
         FROM matches LEFT JOIN (page JOIN users u ON u.id = page.id) ON TRUE
         ORDER BY page.position DESC, page.id DESC"#,
     );
@@ -307,6 +310,7 @@ fn found(row: &PgRow, id: Uuid, sign_ins: bool) -> Result<FoundUser, sqlx::Error
             providers: row
                 .try_get::<Vec<String>, _>("providers")?
                 .into_iter()
+                .zip(row.try_get::<Vec<Option<String>>, _>("provider_names")?)
                 .map(LinkedProvider::stored)
                 .collect(),
             last_login_at: row.try_get("last_login_at")?,

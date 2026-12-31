@@ -169,8 +169,20 @@ fn plain(text: &str) -> Option<Url> {
     })
 }
 
+/// The entered address with the host in lower case, which every program reads as the same. The rest
+/// stays: a path in capital letters is another one.
+fn lower_host(entered: &str) -> String {
+    let start = entered.find("://").map_or(0, |found| found + 3);
+    let end = entered
+        .get(start..)
+        .and_then(|rest| rest.find('/'))
+        .map_or(entered.len(), |found| start + found);
+    let (origin, path) = entered.split_at(end);
+    format!("{}{path}", origin.to_ascii_lowercase())
+}
+
 /// Whether two issuers differ by nothing but the slash at the end.
-fn same_but_slash(one: &str, other: &str) -> bool {
+pub(super) fn same_but_slash(one: &str, other: &str) -> bool {
     let bare = |text| str::strip_suffix(text, '/').unwrap_or(text);
     bare(one) == bare(other)
 }
@@ -191,6 +203,7 @@ fn built_in(issuer: &str) -> bool {
 /// Reads what the server at `entered` says about itself and checks that this server can use all of
 /// it. `own` is the issuer of this server. It stores nothing and authorizes nobody.
 pub(super) async fn check(wire: &Wire, own: &str, entered: &str) -> Result<Found, Refused> {
+    let entered = &lower_host(entered);
     if !valid_issuer(entered) {
         return Err(Refused::InvalidAddress);
     }

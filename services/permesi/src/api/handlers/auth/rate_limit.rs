@@ -59,6 +59,8 @@ pub enum RateLimitAction {
     ClientCredentials,
     ClientCredentialRevocation,
     AvatarUpload,
+    /// An operator lets this server read another one.
+    ProviderCheck,
 }
 
 impl RateLimitAction {
@@ -102,6 +104,7 @@ impl RateLimitAction {
             Self::UserInfo => "userinfo",
             Self::JwksRefresh => "jwks_refresh",
             Self::AvatarUpload => "avatar_upload",
+            Self::ProviderCheck => "provider_check",
             Self::ClientCredentials => "client_credentials_management",
             Self::ClientCredentialRevocation => "client_credentials_revocation",
         }

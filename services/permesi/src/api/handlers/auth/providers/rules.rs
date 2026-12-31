@@ -18,9 +18,10 @@ use super::{
         registration::parse_domain,
         utils::{normalize_email, valid_email},
     },
-    Provider,
+    Managed, Provider,
     admin::{lock_operator, reauthenticate, storage},
     catalog::AnswersFor,
+    settings::Stored,
 };
 use axum::{
     Json,
@@ -93,7 +94,7 @@ impl FromRow<'_, PgRow> for EntryRule {
     }
 }
 
-fn timestamp<S: serde::Serializer>(
+pub(super) fn timestamp<S: serde::Serializer>(
     at: &jiff_sqlx::Timestamp,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
@@ -105,6 +106,8 @@ fn timestamp<S: serde::Serializer>(
 pub(crate) enum Refused {
     /// This provider cannot authorize an address or company list.
     Provider,
+    /// The added server doesn't answer for this domain.
+    Domain,
     /// Not an address or a domain.
     Value,
     /// Everybody can get an address of this domain.
@@ -123,6 +126,11 @@ impl IntoResponse for Refused {
                 StatusCode::BAD_REQUEST,
                 "provider_confirms_no_addresses",
                 "This provider does not support lists of addresses or companies.",
+            ),
+            Self::Domain => (
+                StatusCode::BAD_REQUEST,
+                "domain_not_confirmed",
+                "This server is not set up to confirm addresses of this domain. Add the domain to it first.",
             ),
             Self::Value => (
                 StatusCode::BAD_REQUEST,
@@ -162,14 +170,26 @@ pub(crate) struct Wanted {
 }
 
 impl Wanted {
-    /// Only hosts can authorize a rule, for either an instance or an application.
+    /// Only a built-in host can authorize a rule here, for either an instance or an application.
     /// Reads `alice@example.com` or `@example.com`. A domain can be written without the `@`.
     pub(crate) fn parse(provider: Provider, text: &str) -> Result<Self, Refused> {
-        let Some(AnswersFor::Hosted { own }) =
-            provider.known().map(|description| &description.answers_for)
-        else {
+        let known = provider.known().ok_or(Refused::Provider)?;
+        Self::of(provider, &known.answers_for, text)
+    }
+
+    /// As [`Self::parse`], with what the provider answers for. A rule for an added server has to be
+    /// inside of the domains that operators entered for it.
+    pub(super) fn of(
+        provider: Provider,
+        answers: &AnswersFor<'_>,
+        text: &str,
+    ) -> Result<Self, Refused> {
+        if !matches!(
+            answers,
+            AnswersFor::Hosted { .. } | AnswersFor::Domains { .. }
+        ) {
             return Err(Refused::Provider);
-        };
+        }
         let text = normalize_email(text);
         let (kind, value) = match text.rsplit_once('@') {
             Some((name, _)) if !name.is_empty() => {
@@ -183,17 +203,32 @@ impl Wanted {
             split => {
                 let domain = split.map_or(text.as_str(), |(_, domain)| domain);
                 let domain = parse_domain(domain).map_err(|_| Refused::Value)?;
-                if own.contains(&domain.as_str()) {
+                if matches!(answers, AnswersFor::Hosted { own } if own.contains(&domain.as_str())) {
                     return Err(Refused::PublicDomain);
                 }
                 (Kind::Domain, domain)
             }
         };
-        Ok(Self {
+        let wanted = Self {
             provider,
             kind,
             value,
-        })
+        };
+        if wanted.fits(answers) {
+            Ok(wanted)
+        } else {
+            Err(Refused::Domain)
+        }
+    }
+
+    /// Whether the provider answers for the domain of this rule.
+    fn fits(&self, answers: &AnswersFor<'_>) -> bool {
+        let domain = self.value.rsplit('@').next().unwrap_or_default();
+        match answers {
+            AnswersFor::Hosted { .. } => true,
+            AnswersFor::Domains { domains, .. } => domains.iter().any(|own| own == domain),
+            _ => false,
+        }
     }
 }
 
@@ -234,6 +269,17 @@ pub(crate) async fn add(
     let provider = wanted.provider.id();
     if !lock_provider(connection, provider).await? {
         return Ok(Err(Refused::NotSetUp));
+    }
+    if wanted.provider.known().is_none() {
+        // Read under the lock: somebody may have removed the domain meanwhile.
+        let stored = Stored::read(&mut *connection, wanted.provider).await?;
+        let fits = stored
+            .as_ref()
+            .and_then(Stored::description)
+            .is_some_and(|description| wanted.fits(&description.answers_for));
+        if !fits {
+            return Ok(Err(Refused::Domain));
+        }
     }
     // Rules are for people without an account. Only somebody who came in with this provider can need
     // one later, to stay when the setting for everybody ends.
@@ -378,7 +424,7 @@ pub(crate) struct NewEntryRule {
 
 #[derive(Deserialize)]
 pub(crate) struct RulePath {
-    provider: Provider,
+    provider: Managed,
     rule_id: Uuid,
 }
 
@@ -391,7 +437,7 @@ pub(crate) struct RulePath {
         (status = 503, description = "Database unavailable.")),
     tag = "admin")]
 pub(crate) async fn list_provider_rules(
-    Path(provider): Path<Provider>,
+    Path(Managed(provider)): Path<Managed>,
     headers: HeaderMap,
     State(pool): State<PgPool>,
 ) -> Response {
@@ -411,15 +457,16 @@ pub(crate) async fn list_provider_rules(
     params(("provider" = String, Path, description = "The provider.")),
     request_body = NewEntryRule,
     responses((status = 200, description = "The stored rule, also if it existed.", body = EntryRule),
-        (status = 400, description = "Malformed JSON, not an address or domain, a domain where everybody can get an address, or a provider that does not support lists."),
+        (status = 400, description = "Malformed JSON, not an address or domain, a domain where everybody can get an address or that this server does not confirm, or a provider that does not support lists."),
         (status = 401, description = "No session, or no recent password or passkey."),
         (status = 403, description = "Not an enabled platform operator."),
+        (status = 404, description = "No such added server."),
         (status = 409, description = "The provider is not set up, the address has an account, or there are too many rules."),
         (status = 422, description = "Invalid request."),
         (status = 503, description = "Database unavailable.")),
     tag = "admin")]
 pub(crate) async fn add_provider_rule(
-    Path(provider): Path<Provider>,
+    Path(Managed(provider)): Path<Managed>,
     headers: HeaderMap,
     State(pool): State<PgPool>,
     State(auth): State<Arc<AuthState>>,
@@ -429,7 +476,20 @@ pub(crate) async fn add_provider_rule(
         Ok(begun) => begun,
         Err(response) => return response,
     };
-    let wanted = match Wanted::parse(provider, &rule.value) {
+    let wanted = if provider.known().is_some() {
+        Wanted::parse(provider, &rule.value)
+    } else {
+        match Stored::read(guard.connection(), provider).await {
+            Ok(Some(stored)) => stored
+                .description()
+                .map_or(Err(Refused::Provider), |description| {
+                    Wanted::of(provider, &description.answers_for, &rule.value)
+                }),
+            Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+            Err(error) => return storage("read", &error),
+        }
+    };
+    let wanted = match wanted {
         Ok(wanted) => wanted,
         Err(refused) => return refused.into_response(),
     };
@@ -471,7 +531,7 @@ pub(crate) async fn delete_provider_rule(
             "SELECT EXISTS(SELECT FROM entry_rules WHERE id=$1 AND provider=$2)",
         )
         .bind(path.rule_id)
-        .bind(path.provider.id())
+        .bind(path.provider.0.id())
         .fetch_one(&mut *connection)
         .await?;
         Ok::<_, sqlx::Error>(known && remove(connection, None, actor, path.rule_id).await?)

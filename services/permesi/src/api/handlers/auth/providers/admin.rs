@@ -11,13 +11,14 @@ use super::{
     super::{
         AuthState,
         authority_guard::{AuthorityGuard, FACTOR_RECENT_AUTH_SECONDS, Policy},
-        principal::{Permission, require_auth},
+        principal::{Permission, Principal, require_auth},
         registration::{self, SignupRule},
     },
-    Provider, Providers,
+    Managed, Provider, Providers,
     catalog::Description,
     rules,
-    settings::{self, NewPeople, Stored},
+    servers::{self, AddedServer, Use},
+    settings::{self, Binding, NewPeople, Stored},
 };
 use axum::{
     Json,
@@ -29,7 +30,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use service_utils::api_error::ApiError;
 use sqlx::PgPool;
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use tracing::error;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -37,7 +38,7 @@ use uuid::Uuid;
 /// Far longer than any identifier or secret of a provider.
 const MAX_VALUE_BYTES: usize = 255;
 /// The default and the limits of the column.
-const DEFAULT_COMPANY_HOURS: i32 = 24;
+pub(super) const DEFAULT_COMPANY_HOURS: i32 = 24;
 const COMPANY_HOURS: std::ops::RangeInclusive<i32> = 1..=720;
 
 /// A provider as operators see it.
@@ -45,7 +46,7 @@ const COMPANY_HOURS: std::ops::RangeInclusive<i32> = 1..=720;
 pub(crate) struct ProviderSettings {
     #[schema(value_type = String)]
     provider: Provider,
-    name: &'static str,
+    name: String,
     /// An SVG image as a `data:` address.
     icon: String,
     /// What the provider is and whom it is for.
@@ -71,6 +72,9 @@ pub(crate) struct ProviderSettings {
     /// The signup setting of the server, which also decides about new people when anyone may come
     /// in. Missing when `entry` is.
     signup: Option<SignupRule>,
+    /// Only for a server that operators added.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    custom: Option<AddedServer>,
 }
 
 /// People without an account here.
@@ -78,64 +82,99 @@ pub(crate) struct ProviderSettings {
 #[serde(deny_unknown_fields)]
 pub(crate) struct EntrySettings {
     /// Who may come in.
-    new_people: NewPeople,
+    pub(super) new_people: NewPeople,
     /// After how many hours people of a company have to sign in with the provider again, here and
     /// in applications.
     #[schema(minimum = 1, maximum = 720)]
-    company_hours: i32,
+    pub(super) company_hours: i32,
 }
 
 /// The wanted settings.
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProviderChange {
-    enabled: bool,
-    client_id: String,
+    pub(super) enabled: bool,
+    pub(super) client_id: String,
     /// The server of the provider, for one that asks for it: `https://` and its name.
-    address: Option<String>,
-    /// Needed the first time and with another client ID or server. Without it the stored one stays.
+    pub(super) address: Option<String>,
+    /// Needed the first time and with another client ID, server or token address. Without it the stored one stays.
     #[schema(value_type = Option<String>, write_only)]
-    client_secret: Option<SecretString>,
+    pub(super) client_secret: Option<SecretString>,
     /// Without it the stored settings stay, at first nobody and 24 hours.
-    entry: Option<EntrySettings>,
+    pub(super) entry: Option<EntrySettings>,
+    /// Another name for an added server.
+    #[schema(max_length = 40)]
+    pub(super) name: Option<String>,
+    /// All domains whose addresses an added server may confirm.
+    #[schema(max_items = 50)]
+    pub(super) domains: Option<Vec<String>>,
+    /// Takes over the addresses of an added server from the check that returned this.
+    pub(super) digest: Option<String>,
 }
 
 fn answer(
     providers: &Providers,
     policy: &registration::Policy,
-    description: &'static Description<'static>,
-    stored: Option<Stored>,
+    (provider, description): (Provider, &Description<'_>),
+    stored: Option<&Stored>,
+    custom: Option<AddedServer>,
 ) -> ProviderSettings {
-    let provider = Provider::from(description);
     ProviderSettings {
+        custom,
         entry_modes: description.entry_modes().to_vec(),
         signup: description
             .confirms_addresses()
             .then(|| policy.signup_rule()),
         provider,
-        name: description.name,
+        name: description.name.to_owned(),
         icon: description.icon(),
         summary: description.summary,
         setup: description.setup,
         console: description.console,
         asks_address: description.asks_address(),
         address: stored
-            .as_ref()
             .and_then(|stored| stored.address.clone())
             .or_else(|| description.usual_address().map(str::to_owned)),
-        enabled: stored.as_ref().is_some_and(|stored| stored.enabled),
+        enabled: stored.is_some_and(|stored| stored.enabled),
         has_secret: stored.is_some(),
         entry: description.confirms_addresses().then(|| EntrySettings {
-            new_people: stored
-                .as_ref()
-                .map_or(NewPeople::Nobody, |stored| stored.new_people),
-            company_hours: stored
-                .as_ref()
-                .map_or(DEFAULT_COMPANY_HOURS, |stored| stored.company_hours),
+            new_people: stored.map_or(NewPeople::Nobody, |stored| stored.new_people),
+            company_hours: stored.map_or(DEFAULT_COMPANY_HOURS, |stored| stored.company_hours),
         }),
-        client_id: stored.map(|stored| stored.client_id),
+        client_id: stored.map(|stored| stored.client_id.clone()),
         redirect_uri: providers.redirect_uri(provider),
     }
+}
+
+/// An added server as operators see it.
+pub(super) fn added(
+    providers: &Providers,
+    policy: &registration::Policy,
+    stored: &Stored,
+    used: Use,
+) -> Option<ProviderSettings> {
+    let description = stored.description()?;
+    let named = (stored.provider, &description);
+    let custom = servers::view(stored, used)?;
+    Some(answer(providers, policy, named, Some(stored), Some(custom)))
+}
+
+/// Authorizes an enabled platform operator with a recent password or passkey. Whoever writes checks
+/// both again on the transaction.
+pub(super) async fn recent_operator(
+    headers: &HeaderMap,
+    pool: &PgPool,
+) -> Result<Principal, Response> {
+    let principal = require_auth(headers, pool)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    if !principal.allows(Permission::ManageProviders) {
+        return Err(StatusCode::FORBIDDEN.into_response());
+    }
+    if !principal.recent_auth_ok(FACTOR_RECENT_AUTH_SECONDS) {
+        return Err(reauthenticate());
+    }
+    Ok(principal)
 }
 
 pub(super) fn storage(step: &str, error: &dyn std::fmt::Display) -> Response {
@@ -152,7 +191,7 @@ pub(super) fn reauthenticate() -> Response {
     .into_response()
 }
 
-/// Reads the settings of every supported provider.
+/// Reads the settings of every built-in provider and every added server.
 #[utoipa::path(get, path = "/v1/admin/providers",
     responses((status = 200, description = "Settings without secrets.", body = [ProviderSettings]),
         (status = 401, description = "Missing or invalid session cookie."),
@@ -172,17 +211,34 @@ pub(crate) async fn list_provider_settings(
     let Some(providers) = auth.providers() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let mut list = Vec::new();
-    for description in Description::all() {
-        match Stored::read(&pool, description.into()).await {
-            Ok(stored) => list.push(answer(
-                providers,
-                auth.config().registration(),
-                description,
-                stored,
-            )),
-            Err(error) => return storage("read", &error),
-        }
+    let read = async {
+        let mut connection = pool.acquire().await?;
+        let stored = Stored::all(&mut *connection).await?;
+        let uses = if Provider::added_ready() {
+            servers::uses(&mut connection, None).await?
+        } else {
+            HashMap::new()
+        };
+        Ok::<_, sqlx::Error>((stored, uses))
+    };
+    let (stored, mut uses) = match read.await {
+        Ok(read) => read,
+        Err(error) => return storage("read", &error),
+    };
+    let policy = auth.config().registration();
+    let mut list: Vec<ProviderSettings> = Description::all()
+        .iter()
+        .map(|description| {
+            let provider = Provider::from(description);
+            let own = stored.iter().find(|stored| stored.provider == provider);
+            answer(providers, policy, (provider, description), own, None)
+        })
+        .collect();
+    if Provider::added_ready() {
+        list.extend(stored.iter().filter_map(|stored| {
+            let own = uses.remove(stored.provider.id()).unwrap_or_default();
+            added(providers, policy, stored, own)
+        }));
     }
     ([(CACHE_CONTROL, "no-store")], Json(list)).into_response()
 }
@@ -192,46 +248,49 @@ pub(crate) async fn list_provider_settings(
     params(("provider" = String, Path, description = "The provider.")),
     request_body = ProviderChange,
     responses((status = 200, description = "Stored.", body = ProviderSettings),
-        (status = 400, description = "Malformed JSON, unusable credentials or an entry mode outside `entry_modes`."),
+        (status = 400, description = "Malformed JSON, unusable values or an entry mode outside `entry_modes`."),
         (status = 401, description = "No session, or no recent password or passkey."),
         (status = 403, description = "Not an enabled platform operator."),
-        (status = 409, description = "The secret is missing, or people are connected to another server."),
-        (status = 422, description = "Invalid request."),
+        (status = 404, description = "No such added server."),
+        (status = 409, description = "The secret is missing, the name is taken, the added server changed since the check, or people are connected and would get other identifiers."),
+        (status = 422, description = "Invalid request, or an added server that can't be used anymore."),
+        (status = 429, description = "Too many checks of added servers."),
         (status = 503, description = "OpenBao or the database is unavailable.")),
     tag = "admin")]
 pub(crate) async fn put_provider_settings(
-    Path(provider): Path<Provider>,
+    Path(Managed(provider)): Path<Managed>,
     headers: HeaderMap,
     State(pool): State<PgPool>,
     State(auth): State<Arc<AuthState>>,
     Json(change): Json<ProviderChange>,
 ) -> Response {
-    let principal = match require_auth(&headers, &pool).await {
+    let principal = match recent_operator(&headers, &pool).await {
         Ok(principal) => principal,
-        Err(status) => return status.into_response(),
+        Err(response) => return response,
     };
-    if !principal.allows(Permission::ManageProviders) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    if !principal.recent_auth_ok(FACTOR_RECENT_AUTH_SECONDS) {
-        return reauthenticate();
-    }
     let Some(providers) = auth.providers() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let Some(description) = provider.known() else {
-        return StatusCode::NOT_FOUND.into_response();
+        let context = (&headers, &pool, &*auth, providers);
+        return match servers::change(context, principal.user_id, provider, &change).await {
+            Ok(settings) => ([(CACHE_CONTROL, "no-store")], Json(settings)).into_response(),
+            Err(response) => response,
+        };
     };
-    let secret = change.client_secret.as_ref();
-    if !usable(&change.client_id) || secret.is_some_and(|secret| !usable(secret.expose_secret())) {
+    if change.name.is_some() || change.domains.is_some() || change.digest.is_some() {
         return ApiError::new(
             StatusCode::BAD_REQUEST,
             "invalid_provider_settings",
-            "The client ID and secret must be copied exactly, without spaces.",
+            "A built-in provider has a fixed name, domains and addresses.",
         )
         .into_response();
     }
-    if let Some(refused) = invalid_entry(description, &change) {
+    let secret = change.client_secret.as_ref();
+    if let Err(refused) = usable_credentials(&change.client_id, secret) {
+        return refused;
+    }
+    if let Some(refused) = invalid_entry(description.entry_modes(), change.entry) {
         return refused;
     }
     let address = change.address.as_deref();
@@ -243,7 +302,11 @@ pub(crate) async fn put_provider_settings(
     let sealed = match secret {
         Some(secret) => {
             let globals = &providers.globals;
-            match settings::seal(globals, provider, &change.client_id, address, secret).await {
+            let binding = Binding::BuiltIn {
+                client_id: &change.client_id,
+                address,
+            };
+            match settings::seal(globals, provider, binding, secret).await {
                 Ok(sealed) => Some(sealed),
                 Err(error) => return storage("encrypt the secret of", &error),
             }
@@ -277,11 +340,28 @@ pub(crate) async fn put_provider_settings(
         Json(answer(
             providers,
             auth.config().registration(),
-            description,
-            stored,
+            (provider, description),
+            stored.as_ref(),
+            None,
         )),
     )
         .into_response()
+}
+
+/// Refuses a client ID or a secret that can't have been copied completely.
+pub(super) fn usable_credentials(
+    client_id: &str,
+    secret: Option<&SecretString>,
+) -> Result<(), Response> {
+    if usable(client_id) && secret.is_none_or(|secret| usable(secret.expose_secret())) {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_provider_settings",
+        "The client ID and secret must be copied exactly, without spaces.",
+    )
+    .into_response())
 }
 
 /// Values are opaque, but a pasted space or line break is always a mistake.
@@ -292,9 +372,9 @@ fn usable(value: &str) -> bool {
 }
 
 /// Refuses a setting that this provider can't honour, or a time out of range.
-fn invalid_entry(description: &Description<'_>, change: &ProviderChange) -> Option<Response> {
-    let entry = change.entry?;
-    if !description.entry_modes().contains(&entry.new_people) {
+pub(super) fn invalid_entry(modes: &[NewPeople], entry: Option<EntrySettings>) -> Option<Response> {
+    let entry = entry?;
+    if !modes.contains(&entry.new_people) {
         return Some(rules::Refused::Provider.into_response());
     }
     (!COMPANY_HOURS.contains(&entry.company_hours)).then(|| {

@@ -215,7 +215,8 @@ async fn page(
         None => None,
     };
     let mut sql = select(
-        "SELECT s.*,host(s.ip_address) AS address,u.email AS email,a.name AS application_name",
+        "SELECT s.*,host(s.ip_address) AS address,u.email AS email,a.name AS application_name,
+             (SELECT p.name FROM identity_providers p WHERE p.provider=split_part(s.method,':',2)) AS entered_name",
         scope,
     );
     // Attempts that were cleared are not activity.
@@ -321,7 +322,7 @@ fn entry(row: &PgRow, scope: Scope) -> Result<ActivityEntry, sqlx::Error> {
         id: row.try_get::<Uuid, _>("id")?.to_string(),
         kind: row.try_get("kind")?,
         outcome: row.try_get("outcome")?,
-        provider_name: provider_name(&method).map(str::to_owned),
+        provider_name: provider_name(&method, row.try_get("entered_name")?).map(str::to_owned),
         method,
         attempts: row.try_get("attempts")?,
         created_at: rfc3339(row.try_get("created_at")?),

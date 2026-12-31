@@ -174,6 +174,16 @@ pub(super) enum ClientAuthentication {
     Basic,
 }
 
+impl ClientAuthentication {
+    /// The value in the database.
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Form => "post",
+            Self::Basic => "basic",
+        }
+    }
+}
+
 /// How the field `id` looks. Anything else is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum IdForm {

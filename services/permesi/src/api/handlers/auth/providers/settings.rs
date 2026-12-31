@@ -76,6 +76,9 @@ pub(super) struct Added {
     pub(super) userinfo_endpoint: Option<String>,
     pub(super) client_auth: ClientAuthentication,
     pub(super) names_issuer: bool,
+    /// Another client ID gives everybody another identifier.
+    pub(super) pairwise: bool,
+    pub(super) checked_at: jiff_sqlx::Timestamp,
 }
 
 /// The columns of [`Stored`].
@@ -124,6 +127,8 @@ impl FromRow<'_, PgRow> for Added {
                 _ => return Err(sqlx::Error::Decode("unknown client_auth".into())),
             },
             names_issuer: row.try_get("names_issuer")?,
+            pairwise: row.try_get("pairwise")?,
+            checked_at: row.try_get("discovered_at")?,
         })
     }
 }
@@ -133,7 +138,7 @@ const ICON: &str = include_str!("added.svg");
 
 /// Which claim proves an address from this issuer. The catalog knows whose tenants send another one
 /// than the standard. It follows from the issuer, so nobody can choose the weaker proof.
-fn proof(issuer: &str) -> Claim {
+pub(super) fn proof(issuer: &str) -> Claim {
     let owner = Description::all().iter().any(|known| {
         matches!(known.answers_for, AnswersFor::Verified(Proof::DomainOwner))
             && matches!(known.server, Server::Fixed { issuer: Issuer::PerTenant { before, after }, .. }
@@ -186,6 +191,21 @@ impl Stored {
                 }
             },
         })
+    }
+
+    /// Where the client secret may be used.
+    fn binding(&self) -> Binding<'_> {
+        match (&self.added, &self.address) {
+            (Some(added), Some(issuer)) => Binding::Added {
+                client_id: &self.client_id,
+                issuer,
+                token_endpoint: &added.token_endpoint,
+            },
+            _ => Binding::BuiltIn {
+                client_id: &self.client_id,
+                address: self.address.as_deref(),
+            },
+        }
     }
 
     /// Authorizes using it for signing in or connecting: an operator turned it on, and this version
@@ -243,6 +263,24 @@ impl Stored {
     }
 }
 
+/// The name people know, also of an added server.
+pub(super) async fn name<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    provider: Provider,
+) -> Result<String, sqlx::Error> {
+    if let Some(name) = provider.catalog_name() {
+        return Ok(name.to_owned());
+    }
+    let entered: Option<Option<String>> =
+        sqlx::query_scalar("SELECT name FROM identity_providers WHERE provider=$1")
+            .bind(provider.id())
+            .fetch_optional(executor)
+            .await?;
+    Ok(entered
+        .flatten()
+        .unwrap_or_else(|| provider.id().to_owned()))
+}
+
 /// Whether this provider can let somebody in without an account here, or did before. Only then is it
 /// asked for an address. People who came in need it with every sign-in, also after the last rule
 /// was removed: an operator may have allowed them by name.
@@ -285,30 +323,63 @@ pub(super) async fn hold(
     }
 }
 
+/// What a client secret belongs to besides the provider. `OpenBao` decrypts it for nothing else, so
+/// whoever can only write to the database can't have it sent to another server.
+#[derive(Clone, Copy)]
+pub(super) enum Binding<'a> {
+    BuiltIn {
+        client_id: &'a str,
+        address: Option<&'a str>,
+    },
+    /// The token address is not part of the issuer here, and it is where the secret goes.
+    Added {
+        client_id: &'a str,
+        issuer: &'a str,
+        token_endpoint: &'a str,
+    },
+}
+
 /// Binds a ciphertext to its row: a copied one cannot be used for another registration, nor sent
 /// to another server.
-fn context(provider: Provider, client_id: &str, address: Option<&str>) -> String {
-    let mut context = format!("permesi/identity-provider/v1|{}|{client_id}", provider.id());
-    if let Some(address) = address {
-        context.push('|');
-        context.push_str(address);
-    }
-    Base64::encode_string(context.as_bytes())
+fn context(provider: Provider, binding: Binding<'_>) -> String {
+    let text = match binding {
+        Binding::BuiltIn { client_id, address } => {
+            let mut text = format!("permesi/identity-provider/v1|{}|{client_id}", provider.id());
+            if let Some(address) = address {
+                text.push('|');
+                text.push_str(address);
+            }
+            text
+        }
+        // JSON keeps the parts apart: a client ID can contain every separator.
+        Binding::Added {
+            client_id,
+            issuer,
+            token_endpoint,
+        } => json!([
+            "permesi/identity-provider/v2",
+            provider.id(),
+            client_id,
+            issuer,
+            token_endpoint
+        ])
+        .to_string(),
+    };
+    Base64::encode_string(text.as_bytes())
 }
 
 /// Encrypts a new client secret.
 pub(super) async fn seal(
     globals: &GlobalArgs,
     provider: Provider,
-    client_id: &str,
-    address: Option<&str>,
+    binding: Binding<'_>,
     secret: &SecretString,
 ) -> Result<String> {
     let plaintext = Zeroizing::new(Base64::encode_string(secret.expose_secret().as_bytes()));
     let sealed = transit(
         globals,
         "encrypt",
-        &json!({"plaintext": plaintext.as_str(), "associated_data": context(provider, client_id, address)}),
+        &json!({"plaintext": plaintext.as_str(), "associated_data": context(provider, binding)}),
         "ciphertext",
     )
     .await?;
@@ -331,7 +402,7 @@ pub(super) async fn unseal(
             "decrypt",
             &json!({
                 "ciphertext": stored.client_secret,
-                "associated_data": context(provider, &stored.client_id, stored.address.as_deref()),
+                "associated_data": context(provider, stored.binding()),
             }),
             "plaintext",
         )
@@ -376,4 +447,42 @@ async fn transit(
         .and_then(Value::as_str)
         .map(str::to_owned)
         .with_context(|| format!("OpenBao returned no {field}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A changed text would make every stored secret unreadable.
+    #[test]
+    fn context_of_a_stored_secret_never_changes() -> Result<()> {
+        let google = Provider::find("google").context("Google")?;
+        let added = Provider::stored("oidc_ab").context("an ID")?;
+        let binding = |address| Binding::BuiltIn {
+            client_id: "a|b",
+            address,
+        };
+        let server = |client_id| Binding::Added {
+            client_id,
+            issuer: "https://a.example",
+            token_endpoint: "https://t.example/token",
+        };
+        for (context, expected) in [
+            (
+                context(google, binding(None)),
+                "permesi/identity-provider/v1|google|a|b",
+            ),
+            (
+                context(google, binding(Some("https://a.example"))),
+                "permesi/identity-provider/v1|google|a|b|https://a.example",
+            ),
+            (
+                context(added, server("a\",\"b")),
+                r#"["permesi/identity-provider/v2","oidc_ab","a\",\"b","https://a.example","https://t.example/token"]"#,
+            ),
+        ] {
+            assert_eq!(Base64::decode_vec(&context)?, expected.as_bytes());
+        }
+        Ok(())
+    }
 }

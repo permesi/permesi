@@ -299,7 +299,6 @@ async fn check_refuses_an_address_before_asking() -> Result<()> {
         ("https://sign-in.example.test:8443", Refused::PrivateAddress),
         ("https://10.0.0.1", Refused::PrivateAddress),
         ("http://sign-in.example.test", Refused::InvalidAddress),
-        ("https://SIGN-IN.example.test", Refused::InvalidAddress),
         ("https://sign-in.example.test:443", Refused::InvalidAddress),
         (
             "https://sign-in.example.test/a/../b",

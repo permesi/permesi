@@ -1,4 +1,4 @@
-//! Servers that operators add themselves. Rows can name one, but no request can use it yet.
+//! Servers that operators add themselves. Operators can prepare one, but nobody can sign in with it yet.
 
 use super::*;
 
@@ -28,11 +28,7 @@ async fn added_by_hand(lab: &Lab) -> Result<()> {
 #[tokio::test]
 async fn added_server_is_as_unknown_as_any_other_text() -> Result<()> {
     let lab = Lab::new().await?;
-    let lists = [
-        "/v1/auth/providers",
-        "/v1/me/providers",
-        "/v1/admin/providers",
-    ];
+    let lists = ["/v1/auth/providers", "/v1/me/providers"];
     let mut before = Vec::new();
     for list in lists {
         before.push(lab.send("GET", list, None).await?);
@@ -42,17 +38,12 @@ async fn added_server_is_as_unknown_as_any_other_text() -> Result<()> {
         assert_eq!(lab.send("GET", list, None).await?, before, "{list}");
     }
 
-    let settings = json!({"enabled":true,"client_id":CLIENT_ID,"client_secret":CLIENT_SECRET});
-    let rule = json!({"value":"@company.example"});
     let application = json!({"provider":ADDED,"value":"@company.example"});
     for (method, path, body) in [
         ("POST", "/v1/auth/provider/{}/login", None),
         ("GET", "/v1/auth/provider/{}/callback?state=x&code=x", None),
         ("POST", "/v1/me/providers/{}", None),
         ("DELETE", "/v1/me/providers/{}", None),
-        ("PUT", "/v1/admin/providers/{}", Some(settings)),
-        ("GET", "/v1/admin/providers/{}/rules", None),
-        ("POST", "/v1/admin/providers/{}/rules", Some(rule)),
     ] {
         let unknown = lab
             .send(method, &path.replace("{}", UNKNOWN), body.clone())

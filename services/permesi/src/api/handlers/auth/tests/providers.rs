@@ -8,7 +8,7 @@ use super::{
 };
 use crate::api::handlers::auth::{
     mfa::{MfaState, storage::upsert_mfa_state},
-    providers::Providers,
+    providers::{Provider, Providers},
 };
 use axum::http::{HeaderMap, header::LOCATION};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -33,6 +33,7 @@ mod email_registration;
 mod every;
 mod hinted;
 mod newcomers;
+mod servers;
 mod strangers;
 
 type Query = BTreeMap<String, String>;

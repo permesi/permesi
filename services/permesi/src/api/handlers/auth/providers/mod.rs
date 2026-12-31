@@ -31,7 +31,6 @@ mod custom;
 // Nothing calls it yet: the routes for operators do.
 #[cfg(test)]
 mod added;
-#[cfg(test)]
 mod discovery;
 pub(crate) mod entry;
 mod exchange;
@@ -41,6 +40,7 @@ mod keys;
 pub(crate) mod login;
 mod oidc;
 pub(crate) mod rules;
+pub(crate) mod servers;
 mod settings;
 mod user_endpoint;
 mod wire;
@@ -114,6 +114,24 @@ impl<'de> Deserialize<'de> for Provider {
     }
 }
 
+/// The provider in the address of an operator's request. It reads added servers too, whether they
+/// exist or not: the handler has to look.
+pub(crate) struct Managed(Provider);
+
+impl<'de> Deserialize<'de> for Managed {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        let provider = if Provider::added_ready() {
+            Provider::stored(&id)
+        } else {
+            Provider::find(&id)
+        };
+        provider
+            .map(Self)
+            .ok_or_else(|| D::Error::custom("unknown provider"))
+    }
+}
+
 impl From<&'static Description<'static>> for Provider {
     fn from(description: &'static Description<'static>) -> Self {
         Self(Kind::Known(description))
@@ -176,6 +194,12 @@ impl Provider {
     /// ready for them yet: they appear nowhere outside the operators' pages, whatever is stored.
     const fn open_to_people(self) -> bool {
         self.known().is_some()
+    }
+
+    /// Whether operators can add servers and change them. Not in a release yet, because nobody could
+    /// sign in with one: until then the routes answer as if there were none. Tests use them.
+    const fn added_ready() -> bool {
+        cfg!(test)
     }
 
     const fn method(self) -> super::activity::Method {
@@ -458,6 +482,9 @@ fn authorities(file: &Path) -> Result<Vec<reqwest::Certificate>> {
     Ok(authorities)
 }
 
+/// An operator needs one at a time; more would only help to use this server for scanning.
+const MAX_CHECKS: usize = 2;
+
 /// What every replica needs to talk to the providers. It holds no provider secret.
 pub(crate) struct Providers {
     issuer: String,
@@ -465,6 +492,8 @@ pub(crate) struct Providers {
     wire: Wire,
     /// Of added servers only.
     keys: KeyCache,
+    /// How many servers are read for operators at the same time.
+    checks: tokio::sync::Semaphore,
     globals: GlobalArgs,
     subject_key: super::SubjectKey,
 }
@@ -485,6 +514,7 @@ impl Providers {
                 &settings.authorities,
             )?,
             keys: KeyCache::default(),
+            checks: tokio::sync::Semaphore::new(MAX_CHECKS),
             settings,
             globals,
             subject_key,
@@ -537,6 +567,19 @@ impl Providers {
                 .ok()
                 .map(|address| address.email().to_owned()),
         ))
+    }
+
+    /// Decrypts the stored secret as a sign-in does.
+    #[cfg(test)]
+    pub(in crate::api::handlers::auth) async fn test_unseal(
+        &self,
+        pool: &sqlx::PgPool,
+        provider: Provider,
+    ) -> Result<String> {
+        use secrecy::ExposeSecret as _;
+        let stored = Stored::read(pool, provider).await?.context("no row")?;
+        let secret = settings::unseal(&self.globals, provider, &stored).await?;
+        Ok(secret.expose_secret().to_owned())
     }
 
     /// The providers that are on and can let in somebody who has no account here: anyone, somebody in

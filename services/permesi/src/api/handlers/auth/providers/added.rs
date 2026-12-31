@@ -41,6 +41,8 @@ fn stored() -> Result<Stored> {
             userinfo_endpoint: Some("https://people.example.test/me".into()),
             client_auth: ClientAuthentication::Basic,
             names_issuer: true,
+            pairwise: false,
+            checked_at: jiff::Timestamp::now().into(),
         }),
     })
 }

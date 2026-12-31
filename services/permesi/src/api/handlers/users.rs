@@ -438,9 +438,11 @@ async fn fetch_user_detail(
             CASE WHEN $2 THEN to_char(u.last_login_at AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') END AS last_login_at,
             CASE WHEN $2 THEN u.created_at >= u.last_login_tracking_since END AS login_tracking_complete,
             o.provider AS came_with,
+            p.name AS came_with_name,
             CASE WHEN o.company THEN o.organization END AS company
         FROM users u
         LEFT JOIN user_origins o ON $2 AND o.user_id = u.id
+        LEFT JOIN identity_providers p ON p.provider = o.provider
         LEFT JOIN user_roles r ON r.user_id = u.id
         WHERE u.id = $1
         LIMIT 1
@@ -463,7 +465,10 @@ async fn fetch_user_detail(
         came_with: row
             .get::<Option<&str>, _>("came_with")
             .and_then(Provider::stored)
-            .map(|provider| provider.name().to_owned()),
+            .map(|provider| {
+                let entered = row.get::<Option<String>, _>("came_with_name");
+                entered.unwrap_or_else(|| provider.name().to_owned())
+            }),
         company: row.get("company"),
     }))
 }

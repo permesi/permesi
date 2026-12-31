@@ -463,7 +463,7 @@ fn activity_routes() -> OpenApiRouter<AppState> {
 
 /// Registers signing in with an outside provider, connecting one, and its settings.
 fn provider_routes() -> OpenApiRouter<AppState> {
-    use auth::providers::{admin, connect, login, rules};
+    use auth::providers::{admin, connect, login, rules, servers};
     OpenApiRouter::new()
         .routes(routes!(login::list_providers))
         .routes(routes!(login::start_login))
@@ -475,6 +475,9 @@ fn provider_routes() -> OpenApiRouter<AppState> {
         ))
         .routes(routes!(admin::list_provider_settings))
         .routes(routes!(admin::put_provider_settings))
+        .routes(routes!(servers::check_provider))
+        .routes(routes!(servers::add_provider))
+        .routes(routes!(servers::delete_provider))
         .routes(routes!(rules::list_provider_rules))
         .routes(routes!(rules::add_provider_rule))
         .routes(routes!(rules::delete_provider_rule))
@@ -769,7 +772,7 @@ mod tests {
         for (name, schema) in schemas {
             let secret = schema.pointer("/properties/client_secret");
             // Operators send the secret of a sign-in provider; no answer contains it.
-            let only_sent = name == "ProviderChange"
+            let only_sent = ["ProviderChange", "NewProvider"].contains(&name.as_str())
                 && secret.and_then(|v| v.get("writeOnly")) == Some(&serde_json::json!(true));
             assert_eq!(
                 secret.is_some(),

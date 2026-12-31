@@ -342,7 +342,9 @@ pub(crate) async fn disconnect_provider(
             activity::Attempt::new(provider.method(), &Client::of(&headers)),
         )
         .await?;
-        let notice = Notice::ProviderDisconnected(provider.name().to_owned().into());
+        let notice = Notice::ProviderDisconnected(
+            settings::name(guard.connection(), provider).await?.into(),
+        );
         let user = principal.user_id;
         let queued =
             security_notice::queue_if_possible(guard.connection(), auth.config(), user, &notice)
