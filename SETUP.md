@@ -79,6 +79,8 @@ To run another Permesi and Genesis on servers that already have one, read [A sec
 
 Permesi requires a Postgres 19 instance. You can find the initialization and service schemas in the repository under `db/sql/`.
 
+Create the server or its databases with the encoding `UTF8` (`SHOW server_encoding`). A cluster made with `LC_ALL=C` gets `SQL_ASCII`, which counts bytes instead of characters and refuses some names that are not plain ASCII.
+
 PostgreSQL 19 warns at login when a role's password expires within `password_expiration_warning_threshold` (7 days by default). OpenBao creates the services' database users with a `VALID UNTIL` only hours ahead, so every new pooled connection would log that warning. Set `password_expiration_warning_threshold = 0` in `postgresql.conf` on servers the services connect to with password authentication.
 
 1.  **Bootstrap the databases and roles**: `db/sql/00_init.sql` is the only production entrypoint, and you run it unchanged. It creates the `genesis` and `permesi` databases, the OpenBao root roles (`openbao_permesi`, `openbao_genesis`) and the runtime roles (`permesi_runtime`, `genesis_runtime`), then applies both service schemas and the permission verifier itself, so there are no separate schema scripts to run. It loads no test data, and Genesis has no client afterwards. There's no default password either: the two owner passwords come from `PERMESI_DB_OWNER_PASSWORD` and `GENESIS_DB_OWNER_PASSWORD`, and the script rejects missing, empty, equal or placeholder values before it changes anything. The [database SQL README](db/sql/README.md#bootstrapping) covers the ownership checks and rerun rules.

@@ -399,9 +399,11 @@ ALTER TABLE identity_providers
             jwks_uri,client_auth,names_issuer,pairwise,discovered_at) = 0
         ELSE num_nonnulls(name,domains,authorization_endpoint,token_endpoint,jwks_uri,userinfo_endpoint,
             client_auth,names_issuer,pairwise,discovered_at) = 0 END),
-    -- The second pattern has the characters that change the direction of the text around them.
-    ADD CONSTRAINT identity_providers_name_check CHECK (char_length(name) BETWEEN 1 AND 40 AND name = btrim(name)
-        AND name !~ '[[:cntrl:]]' AND name !~ '[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]'),
+    -- The service allows 40 characters. A database that is not UTF-8 counts and compares bytes, so
+    -- this limit is in bytes and the first pattern has no more than ASCII. The second one has the
+    -- characters that change the direction of the text around them.
+    ADD CONSTRAINT identity_providers_name_check CHECK (octet_length(name) BETWEEN 1 AND 160 AND name = btrim(name)
+        AND name !~ '[\x01-\x1f\x7f]' AND name !~ '[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]'),
     -- One space between two domains and none in them, or the number would not fit.
     ADD CONSTRAINT identity_providers_domains_check CHECK (CASE WHEN array_ndims(domains) > 1 THEN FALSE
         ELSE cardinality(domains) <= 50 AND array_position(domains,NULL) IS NULL AND (cardinality(domains) = 0

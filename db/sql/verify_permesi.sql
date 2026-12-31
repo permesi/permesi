@@ -494,13 +494,13 @@ DECLARE
 BEGIN
     INSERT INTO identity_providers (provider,client_id,client_secret,enabled,address,name,domains,authorization_endpoint,
         token_endpoint,jwks_uri,client_auth,names_issuer,pairwise,discovered_at)
-    VALUES (added,'verify','vault:v1:x',TRUE,issuer,'Example Größe 株式会社',ARRAY['company.example','a-b.example'],
+    VALUES (added,'verify','vault:v1:x',TRUE,issuer,'Example (staff) 2',ARRAY['company.example','a-b.example'],
         issuer||'/auth?x=1',issuer||'/token',issuer||'/keys','basic',FALSE,FALSE,NOW());
     UPDATE identity_providers SET domains='{}',userinfo_endpoint=issuer||'/userinfo' WHERE provider=added;
     FOREACH broken IN ARRAY ARRAY[
         'name=NULL','domains=NULL','address=NULL','authorization_endpoint=NULL','token_endpoint=NULL','jwks_uri=NULL',
         'client_auth=NULL','names_issuer=NULL','pairwise=NULL','discovered_at=NULL',
-        'name=''''','name='' a''','name=repeat(''a'',41)','name=''a''||chr(10)','name=''a''||chr(8238)||''b''',
+        'name=''''','name='' a''','name=repeat(''a'',161)','name=''a''||chr(10)','name=''a''||chr(127)',
         'domains=ARRAY[''Company.example'']','domains=ARRAY[''company'']','domains=ARRAY[''a@company.example'']',
         'domains=ARRAY[''a.example b.example'']','domains=ARRAY[''a.example'','''']','domains=ARRAY[''a.example'',NULL]',
         'domains=ARRAY[ARRAY[''a.example'',''b.example'']]','domains=array_fill(''a.example''::text,ARRAY[51])',
@@ -513,6 +513,16 @@ BEGIN
             RAISE EXCEPTION 'expected a complete added server: %', broken;
         EXCEPTION WHEN check_violation THEN NULL; END;
     END LOOP;
+    -- Other databases have no such character.
+    IF current_setting('server_encoding') = 'UTF8' THEN
+        BEGIN
+            UPDATE identity_providers SET name='a'||chr(8238)||'b' WHERE provider=added;
+            RAISE EXCEPTION 'expected no character that changes the direction of the text';
+        EXCEPTION WHEN check_violation THEN NULL; END;
+    END IF;
+    -- 40 characters of four bytes, as the service sends them.
+    UPDATE identity_providers SET name=convert_from(decode(repeat('f09f9880',40),'hex'),current_setting('server_encoding'))
+    WHERE provider=added;
     BEGIN
         INSERT INTO identity_providers (provider,client_id,client_secret,enabled) VALUES (added||'_b','verify','vault:v1:x',FALSE);
         RAISE EXCEPTION 'expected the facts of an added server';

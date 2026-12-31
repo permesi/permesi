@@ -250,6 +250,7 @@ mod tests {
             "Ac\u{ad}me",
             "Acme\u{e0041}",
             "Acme\u{2028}x",
+            "Acme\u{9b}x",
             "Acme\0",
         ] {
             assert!(!valid_name(name), "{name:?}");
