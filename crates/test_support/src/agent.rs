@@ -309,9 +309,11 @@ impl LeaseFixture {
             self.revoke_or_expired(token).await?;
         }
         self.wait_until_dropped("old", &old_user).await?;
+        let users = self.users().await?;
         ensure!(
-            self.users().await? == [next.clone()],
-            "the new lease ended with the old token"
+            users == [next.clone()],
+            "expected only the new database user {next} after {old_user}, got {users:?}: {}",
+            self.log()?
         );
         // Longer than the service trusts one health observation, so this is a fresh one.
         for _ in 0..20 {
