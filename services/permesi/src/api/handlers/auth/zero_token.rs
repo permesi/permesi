@@ -11,13 +11,16 @@
 //!   queues the mail. Only that decides: of two requests with the same token one gets the ID, on
 //!   whichever replica, and a transaction that fails gives it back.
 //!
+//! A solved puzzle of the human check has a random ID too and is spent in the same table, but in a
+//! statement of its own: a request that is refused later does not give it back.
+//!
 //! Only the ID and the expiry are stored, never the token or an address. The database's own clock
 //! decides whether a token can still be spent and when its ID is deleted, so an ID that was deleted
 //! can never be used again.
 
 use anyhow::Result;
 use axum::http::{HeaderMap, StatusCode};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 
 use admission_token::AdmissionPurpose;
@@ -45,16 +48,7 @@ impl Admission {
     /// Uses the admission up and says whether it was still unused and valid. Call it first in the
     /// transaction it pays for, and change nothing when it answers `false`.
     pub(super) async fn spend(self, connection: &mut PgConnection) -> Result<bool, sqlx::Error> {
-        let spent = sqlx::query(
-            "INSERT INTO spent_admissions (id, expires_at)
-             SELECT $1, to_timestamp($2) WHERE to_timestamp($2) > clock_timestamp()
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(self.id)
-        .bind(self.expires_at)
-        .execute(connection)
-        .await?;
-        Ok(spent.rows_affected() == 1)
+        spend(connection, self.id, self.expires_at).await
     }
 
     /// One that no other request has.
@@ -73,6 +67,25 @@ impl Admission {
             ..Self::fresh()
         }
     }
+}
+
+/// Uses up a random ID that is good until `expires_at`, and says whether it still was unused and
+/// valid. A solved puzzle of the human check is spent here too.
+pub(super) async fn spend(
+    db: impl PgExecutor<'_>,
+    id: Uuid,
+    expires_at: i64,
+) -> Result<bool, sqlx::Error> {
+    let spent = sqlx::query(
+        "INSERT INTO spent_admissions (id, expires_at)
+         SELECT $1, to_timestamp($2) WHERE to_timestamp($2) > clock_timestamp()
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(id)
+    .bind(expires_at)
+    .execute(db)
+    .await?;
+    Ok(spent.rows_affected() == 1)
 }
 
 /// Deletes the IDs of tokens that expired and returns how many. Several replicas may run it together.

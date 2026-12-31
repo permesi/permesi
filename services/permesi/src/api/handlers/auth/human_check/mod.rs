@@ -3,13 +3,14 @@
 //! provider that is open to anyone needs it too. Signing in to an account never does.
 //!
 //! Flow Overview:
-//! 1. The deployment sets a site key and stores the secret in OpenBao. Without them this module
-//!    does nothing and nothing contacts the provider.
+//! 1. The deployment chooses the provider: it sets a site key and stores the secret in OpenBao
+//!    for [`turnstile`], or sets a difficulty for [`proof_of_work`], which needs nobody else.
+//!    Without either this module does nothing.
 //! 2. An elevated operator chooses the [`Mode`] in `admin_human_check`. Every replica reads it
 //!    again every [`REFRESH`]; the one that made the change reads it at once.
 //! 3. A request that needs the check and brings no token is refused with `challenge_required`
-//!    and the site key. Only then does the page load the provider's script, and sends the request
-//!    again with the token, which is verified here with the provider.
+//!    and what the page has to show. Only then does the page load the provider's script or solve
+//!    the puzzle, and sends the request again with the token, which is verified here.
 //! 4. An accepted signup start returns a ticket for its email address. Signup finish needs that
 //!    ticket, so finish cannot be used without a start that passed.
 //! 5. A sign-in provider tells only at the end whether somebody is new. A stranger who still needs
@@ -24,6 +25,7 @@
 //! network's limit and the admission token, so a refused caller costs no request to the
 //! provider, and before the limits of an account.
 
+pub(super) mod proof_of_work;
 mod turnstile;
 
 use super::{AuthState, rate_limit::RateLimitAction, utils::Client};
@@ -34,11 +36,13 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use clap::ArgMatches;
+use proof_of_work::ProofOfWork;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use service_utils::{api_error::ErrorBody, counters::TASKS};
 use sqlx::{PgConnection, PgPool};
 use std::{
+    ops::RangeInclusive,
     sync::{PoisonError, RwLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -50,6 +54,8 @@ use uuid::Uuid;
 
 /// How long another replica may take to notice a changed mode.
 const REFRESH: Duration = Duration::from_secs(5);
+/// Accepted difficulties. Below, a puzzle stops nobody; above, old phones need minutes.
+const DIFFICULTIES: RangeInclusive<u8> = 16..=24;
 /// Time between signup start and finish; the browser only stretches the password in between.
 const TICKET_SECONDS: u64 = 10 * 60;
 /// Requests that cause a mail, counted together for one network.
@@ -59,7 +65,7 @@ const COUNTED: [RateLimitAction; 3] = [
     RateLimitAction::PasswordResetRequest,
 ];
 
-/// When the check is needed. A deployment that sets the key pair starts in automatic mode.
+/// When the check is needed. A deployment that sets one up starts in automatic mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
@@ -214,27 +220,65 @@ impl IntoResponse for Refusal {
     }
 }
 
-/// Deployment settings, revalidated at dispatch. The secret arrives at startup.
+/// Deployment settings, revalidated at dispatch.
 #[derive(Clone, Debug)]
 pub(crate) struct Settings {
-    site_key: String,
-    secret: Option<SecretString>,
-    timeout: Duration,
     automatic_after: i64,
-    /// How many tokens one replica verifies at the same time.
-    at_once: usize,
+    kind: Kind,
+}
+
+/// The chosen provider and what only that one needs.
+#[derive(Clone, Debug)]
+enum Kind {
+    Turnstile {
+        site_key: String,
+        /// Arrives at startup.
+        secret: Option<SecretString>,
+        timeout: Duration,
+        /// How many tokens one replica verifies at the same time.
+        at_once: usize,
+    },
+    ProofOfWork {
+        difficulty: u8,
+    },
 }
 
 impl Settings {
-    /// Revalidates the options. Without a site key there is no check at all.
+    /// Revalidates the options. Without a site key or a difficulty there is no check at all, and
+    /// nobody can mean both.
     pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Option<Self>> {
-        let Some(site_key) = matches
+        let site_key = matches
             .get_one::<String>("turnstile-site-key")
             .map(|key| key.trim())
-            .filter(|key| !key.is_empty())
-        else {
-            return Ok(None);
+            .filter(|key| !key.is_empty());
+        let kind = match (site_key, matches.get_one::<u8>("proof-of-work-difficulty")) {
+            (None, None) => return Ok(None),
+            (Some(site_key), None) => Self::turnstile(matches, site_key)?,
+            (None, Some(&difficulty)) => {
+                ensure!(
+                    DIFFICULTIES.contains(&difficulty),
+                    "invalid --proof-of-work-difficulty"
+                );
+                Kind::ProofOfWork { difficulty }
+            }
+            (Some(_), Some(_)) => anyhow::bail!(
+                "set either --turnstile-site-key or --proof-of-work-difficulty, not both"
+            ),
         };
+        let automatic_after = *matches
+            .get_one::<i64>("turnstile-automatic-after")
+            .context("missing --turnstile-automatic-after")?;
+        ensure!(
+            (0..=10_000).contains(&automatic_after),
+            "invalid --turnstile-automatic-after"
+        );
+        Ok(Some(Self {
+            automatic_after,
+            kind,
+        }))
+    }
+
+    fn turnstile(matches: &ArgMatches, site_key: &str) -> Result<Kind> {
         ensure!(
             site_key.len() <= 100
                 && site_key
@@ -249,80 +293,94 @@ impl Settings {
             (1..=10).contains(&seconds),
             "invalid --turnstile-timeout-seconds"
         );
-        let automatic_after = *matches
-            .get_one::<i64>("turnstile-automatic-after")
-            .context("missing --turnstile-automatic-after")?;
-        ensure!(
-            (0..=10_000).contains(&automatic_after),
-            "invalid --turnstile-automatic-after"
-        );
         // Signing in shares the public work slots, so a slow provider may hold only half of them.
         let slots = *matches
             .get_one::<u32>("public-max-in-flight")
             .context("missing --public-max-in-flight")?;
-        Ok(Some(Self {
+        Ok(Kind::Turnstile {
             at_once: usize::try_from(slots / 2)?.max(1),
             site_key: site_key.to_owned(),
             secret: None,
             timeout: Duration::from_secs(seconds),
-            automatic_after,
-        }))
+        })
     }
 
-    /// Reads the secret from the dedicated record with the workload's own identity.
+    /// Reads the secret of a provider that has one, from the dedicated record with the workload's
+    /// own identity.
     pub(crate) async fn load_secret(
         &mut self,
         globals: &crate::cli::globals::GlobalArgs,
         mount: &str,
     ) -> Result<()> {
-        self.secret = Some(crate::openbao::kv::read_turnstile_secret(globals, mount).await?);
+        if let Kind::Turnstile { secret, .. } = &mut self.kind {
+            *secret = Some(crate::openbao::kv::read_turnstile_secret(globals, mount).await?);
+        }
         Ok(())
     }
 }
 
-/// The service that decides whether a token came from a person. Another one becomes a variant.
+/// Whoever decides whether a token is good.
 enum Provider {
-    Turnstile(turnstile::Turnstile),
+    Turnstile {
+        turnstile: turnstile::Turnstile,
+        site_key: String,
+        places: Semaphore,
+    },
+    ProofOfWork(ProofOfWork),
 }
 
 /// The configured check with the mode this replica last read.
 pub(crate) struct HumanCheck {
     provider: Provider,
-    site_key: String,
     automatic_after: i64,
-    places: Semaphore,
     mode: RwLock<Mode>,
 }
 
 /// What a page needs to show the check.
 #[derive(Clone, Debug, Serialize, ToSchema)]
-pub(crate) struct PublicSettings {
-    /// The provider whose widget the page shows.
-    provider: &'static str,
-    site_key: String,
+#[serde(tag = "provider", rename_all = "snake_case")]
+pub(crate) enum PublicSettings {
+    /// The page shows the widget of Cloudflare.
+    Turnstile { site_key: String },
+    /// The page solves the puzzle: for each part, from zero on, an unsigned 64-bit number such that
+    /// SHA-256 over the text of the puzzle, the part as one byte and the number as eight bytes, the
+    /// highest first, starts with `bits` zero bits. The token is the puzzle, a dot, and the
+    /// numbers in order as unpadded base64url.
+    ProofOfWork { puzzle: String, parts: u8, bits: u8 },
 }
 
 impl HumanCheck {
-    /// Builds the check from complete settings. Tokens count only for the pages at `origins`.
-    pub(crate) fn new(settings: &Settings, origins: &[String]) -> Result<Self> {
-        let secret = settings
-            .secret
-            .clone()
-            .context("the Turnstile secret was not loaded")?;
-        // Every visitor who is asked receives the site key.
-        ensure!(
-            secret.expose_secret() != settings.site_key,
-            "--turnstile-site-key holds the secret key: set the public site key there"
-        );
-        Ok(Self {
-            provider: Provider::Turnstile(turnstile::Turnstile::new(
+    /// Builds the check from complete settings. Tokens of Turnstile count only for the pages at
+    /// `origins`; solved puzzles are remembered in `pool`.
+    pub(crate) fn new(settings: &Settings, origins: &[String], pool: &PgPool) -> Result<Self> {
+        let provider = match &settings.kind {
+            Kind::Turnstile {
+                site_key,
                 secret,
-                origins,
-                settings.timeout,
-            )?),
-            site_key: settings.site_key.clone(),
+                timeout,
+                at_once,
+            } => {
+                let secret = secret
+                    .clone()
+                    .context("the Turnstile secret was not loaded")?;
+                // Every visitor who is asked receives the site key.
+                ensure!(
+                    secret.expose_secret() != site_key,
+                    "--turnstile-site-key holds the secret key: set the public site key there"
+                );
+                Provider::Turnstile {
+                    turnstile: turnstile::Turnstile::new(secret, origins, *timeout)?,
+                    site_key: site_key.clone(),
+                    places: Semaphore::new(*at_once),
+                }
+            }
+            Kind::ProofOfWork { difficulty } => {
+                Provider::ProofOfWork(ProofOfWork::new(*difficulty, pool.clone()))
+            }
+        };
+        Ok(Self {
+            provider,
             automatic_after: settings.automatic_after,
-            places: Semaphore::new(settings.at_once),
             mode: RwLock::default(),
         })
     }
@@ -330,17 +388,30 @@ impl HumanCheck {
     /// A check against a stand-in for the provider.
     #[cfg(test)]
     pub(crate) fn for_tests(url: String, automatic_after: i64) -> Result<Self> {
-        let settings = Settings {
-            site_key: "test-site-key".to_owned(),
-            secret: Some("test-secret".to_owned().into()),
-            timeout: Duration::from_millis(500),
-            automatic_after,
-            at_once: 2,
-        };
-        let mut check = Self::new(&settings, &["https://permesi.dev".to_owned()])?;
-        let Provider::Turnstile(turnstile) = &mut check.provider;
+        let timeout = Duration::from_millis(500);
+        let origins = ["https://permesi.dev".to_owned()];
+        let mut turnstile =
+            turnstile::Turnstile::new("test-secret".to_owned().into(), &origins, timeout)?;
         turnstile.set_url(url);
-        Ok(check)
+        Ok(Self {
+            provider: Provider::Turnstile {
+                turnstile,
+                site_key: "test-site-key".to_owned(),
+                places: Semaphore::new(2),
+            },
+            automatic_after,
+            mode: RwLock::default(),
+        })
+    }
+
+    /// A check with puzzles that take a test no time.
+    #[cfg(test)]
+    pub(crate) fn easy_puzzles(pool: &PgPool) -> Self {
+        Self {
+            provider: Provider::ProofOfWork(ProofOfWork::new(8, pool.clone())),
+            automatic_after: 0,
+            mode: RwLock::default(),
+        }
     }
 
     pub(super) fn mode(&self) -> Mode {
@@ -351,12 +422,38 @@ impl HumanCheck {
         self.automatic_after
     }
 
-    fn refusal(&self, reason: Refused) -> Refusal {
-        let Provider::Turnstile(_) = &self.provider;
-        let widget = (reason != Refused::Unavailable).then(|| PublicSettings {
-            provider: "turnstile",
-            site_key: self.site_key.clone(),
-        });
+    /// The provider as operators see it.
+    pub(super) const fn provider(&self) -> ProviderName {
+        match self.provider {
+            Provider::Turnstile { .. } => ProviderName::Turnstile,
+            Provider::ProofOfWork(_) => ProviderName::ProofOfWork,
+        }
+    }
+
+    /// What helps after a refusal: the widget, or a new puzzle for the same form.
+    fn refusal(&self, auth: &AuthState, purpose: Purpose, reason: Refused) -> Refusal {
+        let widget = match (&self.provider, reason) {
+            (_, Refused::Unavailable) => None,
+            (Provider::Turnstile { site_key, .. }, _) => Some(PublicSettings::Turnstile {
+                site_key: site_key.clone(),
+            }),
+            (Provider::ProofOfWork(work), _) => {
+                match work.puzzle(auth.opaque(), purpose.action()) {
+                    Ok(puzzle) => Some(PublicSettings::ProofOfWork {
+                        puzzle,
+                        parts: proof_of_work::PARTS,
+                        bits: work.bits(),
+                    }),
+                    Err(error) => {
+                        error!("Could not make a puzzle: {error}");
+                        return Refusal {
+                            reason: Refused::Unavailable,
+                            widget: None,
+                        };
+                    }
+                }
+            }
+        };
         Refusal { reason, widget }
     }
 
@@ -367,16 +464,26 @@ impl HumanCheck {
         Ok(())
     }
 
-    /// Asks the provider, or refuses at once while too many others wait for it.
-    async fn verify(&self, token: &str, purpose: Purpose) -> Result<(), Refused> {
-        let _place = self
-            .places
-            .try_acquire()
-            .map_err(|_| Refused::Unavailable)?;
+    /// Checks a token. While too many others wait for an outside provider it refuses at once.
+    async fn verify(&self, auth: &AuthState, token: &str, purpose: Purpose) -> Result<(), Refused> {
         match &self.provider {
-            Provider::Turnstile(turnstile) => turnstile.verify(token, purpose.action()).await,
+            Provider::Turnstile {
+                turnstile, places, ..
+            } => {
+                let _place = places.try_acquire().map_err(|_| Refused::Unavailable)?;
+                turnstile.verify(token, purpose.action()).await
+            }
+            Provider::ProofOfWork(work) => work.verify(auth, token, purpose.action()).await,
         }
     }
+}
+
+/// Which provider this deployment uses.
+#[derive(Clone, Copy, Debug, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProviderName {
+    Turnstile,
+    ProofOfWork,
 }
 
 impl AuthState {
@@ -394,7 +501,7 @@ impl AuthState {
         };
         self.passes(check, client, purpose, token)
             .await
-            .map_err(|reason| check.refusal(reason))
+            .map_err(|reason| check.refusal(self, purpose, reason))
     }
 
     async fn passes(
@@ -423,7 +530,7 @@ impl AuthState {
         }
         match token.map(str::trim).filter(|token| !token.is_empty()) {
             Some(token) => check
-                .verify(token, purpose)
+                .verify(self, token, purpose)
                 .await
                 .map(|()| Passed::Verified),
             None => Err(Refused::Required),
@@ -457,7 +564,7 @@ impl AuthState {
         if valid {
             Ok(())
         } else {
-            Err(check.refusal(Refused::Required))
+            Err(check.refusal(self, Purpose::Signup, Refused::Required))
         }
     }
 }
@@ -513,23 +620,30 @@ pub(crate) async fn start(
 
 #[cfg(test)]
 mod tests {
-    use super::{HumanCheck, Settings};
+    use super::{HumanCheck, Kind, Settings};
     use std::time::Duration;
 
-    #[test]
-    fn human_check_refuses_the_secret_as_site_key() {
+    #[tokio::test]
+    async fn human_check_refuses_the_secret_as_site_key() -> anyhow::Result<()> {
+        // Never connected: nothing is stored here.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://nobody@127.0.0.1:1/none")?;
         let check = |site_key: &str| {
-            let settings = Settings {
+            let kind = Kind::Turnstile {
                 site_key: site_key.to_owned(),
                 secret: Some("0x-the-secret".to_owned().into()),
                 timeout: Duration::from_secs(1),
-                automatic_after: 6,
                 at_once: 1,
             };
-            HumanCheck::new(&settings, &["https://permesi.dev".to_owned()])
+            let settings = Settings {
+                automatic_after: 6,
+                kind,
+            };
+            HumanCheck::new(&settings, &["https://permesi.dev".to_owned()], &pool)
         };
         assert!(check("0x-the-site-key").is_ok());
         let refused = check("0x-the-secret").err().map(|error| error.to_string());
         assert!(refused.is_some_and(|text| !text.contains("0x-the-secret")));
+        Ok(())
     }
 }

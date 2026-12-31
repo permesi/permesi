@@ -7,6 +7,7 @@
 // All values are synthetic; the fixtures record booleans, never the values themselves.
 
 import http from 'node:http';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -62,7 +63,18 @@ const checked = {
 // What the API fixture answers and what reached it. `gate` holds the verification reply.
 const fixture = {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, settings: 0, presented: [], onSubmission() {}};
 const resetFixture = (overrides = {}) =>
-  Object.assign(fixture, {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, settings: 0, mintFails: false, raisable: false, requests: [], check: false, checks: [], tickets: [], presented: [], onSubmission() {}}, overrides);
+  Object.assign(fixture, {session: null, reply: {status: 204}, gate: null, submissions: [], admissions: 0, settings: 0, mintFails: false, raisable: false, requests: [], check: false, puzzle: null, refuse: false, checks: [], tickets: [], presented: [], onSubmission() {}}, overrides);
+
+// Checks a solution as the server does, written from the description in the API document.
+const solves = token => {
+  const {puzzle, parts, bits} = fixture.puzzle;
+  if (fixture.refuse || !token?.startsWith(`${puzzle}.`)) return false;
+  const numbers = Buffer.from(token.slice(puzzle.length + 1), 'base64url');
+  return numbers.length === parts * 8 && Array.from({length: parts}, (_, part) => {
+    const hash = createHash('sha256').update(puzzle).update(Buffer.from([part])).update(numbers.subarray(part * 8, part * 8 + 8)).digest();
+    return BigInt(`0x${hash.toString('hex')}`) >> BigInt(256 - bits) === 0n;
+  }).every(Boolean);
+};
 
 const web = await listen((req, res) => {
   const pathname = new URL(req.url, 'http://fixture').pathname;
@@ -112,9 +124,9 @@ const api = await listen(async (req, res) => {
     const token = JSON.parse(body).challenge_token ?? null;
     fixture.checks.push(token);
     const code = token === null ? 'challenge_required' : 'challenge_failed';
-    const accepted = token === 'good';
+    const accepted = fixture.puzzle ? solves(token) : token === 'good';
     res.writeHead(accepted ? checked[pathname] : 403, {...cors, 'Content-Type': 'application/json'});
-    if (!accepted) return res.end(JSON.stringify({error: {code, message: 'Fixture refusal.'}, human_check: {provider: fixture.check === 'unknown' ? 'other' : 'turnstile', site_key: siteKey}}));
+    if (!accepted) return res.end(JSON.stringify({error: {code, message: 'Fixture refusal.'}, human_check: fixture.puzzle ? {provider: 'proof_of_work', ...fixture.puzzle} : {provider: fixture.check === 'unknown' ? 'other' : 'turnstile', site_key: siteKey}}));
     return res.end(checked[pathname] === 200 ? JSON.stringify({registration_response: registrationResponse, signup_ticket: 'fixture-ticket'}) : '');
   }
   if (fixture.check && req.method === 'POST' && pathname === '/v1/auth/opaque/signup/finish') {
@@ -451,6 +463,79 @@ try {
     await page.close([apiScript]);
   }
 
+  // The puzzle instead of a widget: the browser solves it alone and sends the form once more.
+  const box = "document.querySelector('.human-check')";
+  const boxSays = text => `${box}?.textContent.includes(${JSON.stringify(text)})`;
+  for (const {route, button, fields, done} of [
+    {route: '/verify-email', button: 'Resend verification', fields: [['resend_email', email]], done: 'a new link is on the way'},
+    {route: '/forgot-password', button: 'Send reset link', fields: [['forgot_email', email]], done: 'a reset link is on the way'},
+    {route: '/signup', button: 'Create account', fields: [['email', email], ['password', password], ['confirm_password', password]], done: 'Check your email to verify your account'},
+  ]) {
+    resetFixture({check: 'puzzle', puzzle: {puzzle: 'first-puzzle', parts: 16, bits: 8}});
+    const page = await openPage({route});
+    await page.open();
+    await page.reach('the form', `document.getElementById('${fields[0][0]}')`);
+    await fill(page, fields);
+    await page.pressWithPointer((await page.buttons(button))[0]);
+    await page.reach('the result', `document.querySelector('main').textContent.includes('${done}')`);
+    assert.equal(fixture.checks.length, 2);
+    assert(solves(fixture.checks[1]));
+    // Nothing but this site and its two services was asked.
+    await page.close();
+  }
+
+  // One that takes long: the form keeps what it will send, and the visitor can stop and go on.
+  {
+    resetFixture({check: 'puzzle', puzzle: {puzzle: 'long-puzzle', parts: 16, bits: 22}});
+    const page = await openPage({route: '/forgot-password'});
+    await page.open();
+    await page.reach('the form', "document.getElementById('forgot_email')");
+    await fill(page, [['forgot_email', email]]);
+    await page.pressWithPointer((await page.buttons('Send reset link'))[0]);
+    await page.reach('the box', boxSays('Solving a short puzzle'));
+    const field = "document.getElementById('forgot_email').disabled";
+    assert.equal(await page.evaluate(field), true);
+    assert.equal(await page.evaluate(`${box}.querySelector('[role=progressbar]').getAttribute('aria-valuemax')`), '16');
+    await page.reach('the keyboard on Cancel', "document.activeElement.textContent.trim()==='Cancel'");
+    // The page draws and answers while it computes.
+    assert(await page.evaluate("new Promise(done=>{let frames=0;const until=performance.now()+500;const next=()=>{frames+=1;performance.now()<until?requestAnimationFrame(next):done(frames);};requestAnimationFrame(next);})") > 8);
+    await page.pressWithPointer((await page.buttons('Cancel'))[0]);
+    await page.reach('the stop', boxSays('Stopped. Nothing was sent.'));
+    assert.equal(await page.evaluate(field), false);
+    await page.reach('the keyboard on Start again', "document.activeElement.textContent.trim()==='Start again'");
+    await page.pressWithPointer((await page.buttons('Start again'))[0]);
+    await page.reach('the box again', boxSays('Solving a short puzzle'));
+    await page.pressWithPointer((await page.buttons('Cancel'))[0]);
+    await page.reach('the stop', boxSays('Stopped. Nothing was sent.'));
+    assert.deepEqual(fixture.checks, [null]);
+
+    // The form's own button asks anew. A refused solution then waits for a click.
+    fixture.puzzle = {puzzle: 'short-puzzle', parts: 2, bits: 4};
+    fixture.refuse = true;
+    await page.pressWithPointer((await page.buttons('Send reset link'))[0]);
+    await page.reach('the refusal', boxSays('The solution was not accepted.'));
+    await page.settle();
+    assert.equal(fixture.checks.length, 3, 'A refused solution starts nothing by itself');
+    fixture.refuse = false;
+    await page.pressWithPointer((await page.buttons('Try again'))[0]);
+    await page.reach('the result', "document.querySelector('main').textContent.includes('a reset link is on the way')");
+    assert.equal(fixture.checks.length, 4);
+    await page.close();
+  }
+
+  // A puzzle that would take for ever is not started.
+  {
+    resetFixture({check: 'puzzle', puzzle: {puzzle: 'endless-puzzle', parts: 16, bits: 60}});
+    const page = await openPage({route: '/forgot-password'});
+    await page.open();
+    await page.reach('the form', "document.getElementById('forgot_email')");
+    await fill(page, [['forgot_email', email]]);
+    await page.pressWithPointer((await page.buttons('Send reset link'))[0]);
+    await page.reach('the explanation', `${alert}?.textContent.includes('cannot show the check')`);
+    assert.deepEqual(fixture.checks, [null]);
+    await page.close();
+  }
+
   // A check this page does not know is explained, and nothing is loaded for it.
   {
     resetFixture({check: 'unknown'});
@@ -522,7 +607,7 @@ try {
     assert.equal((await page.history()).filter(entry => entry.pathname === '/verify-email').length, 1, 'No navigation is attempted');
     await page.close();
   }
-  console.log('Verify-email browser passed: 17 cases (passive mount and single press, refusal and reload, wait and retry, 2 refusals for now, no admission token, 2 blocked networks, 4 human checks, 3 unusable fragments, signed-in gating, refused history rewrite).');
+  console.log('Verify-email browser passed: 17 cases (passive mount and single press, refusal and reload, wait and retry, 2 refusals for now, no admission token, 2 blocked networks, 4 human checks, 5 puzzles, 3 unusable fragments, signed-in gating, refused history rewrite).');
 } finally {
   // A DevTools close lets Chromium remove the files it keeps outside the profile; a signal
   // leaves them in the temporary directory. A browser that will not go is killed.

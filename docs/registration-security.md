@@ -175,8 +175,8 @@ No limit here stops somebody who controls many networks and many real mailboxes.
 
 ### Human check
 
-Permesi can ask visitors to pass Cloudflare Turnstile before they sign up, resend a verification link
-or request a password reset. It is off until you give the deployment your own keys, and signing in
+Permesi can ask visitors to pass Cloudflare Turnstile, or let their browser solve a puzzle, before they sign up, resend a verification link
+or request a password reset. It is off until you set up one of them, and signing in
 never needs it. [Human check](human-check.md) explains how to turn it on and what it does.
 
 ## Signup binding

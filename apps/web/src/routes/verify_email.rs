@@ -346,6 +346,7 @@ fn ResendVerification() -> impl IntoView {
         }
     });
 
+    let solving = RwSignal::new(false);
     let resend = move |token: Option<String>| {
         if resend_action.pending().get_untracked() {
             return;
@@ -389,13 +390,14 @@ fn ResendVerification() -> impl IntoView {
                                             class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full p-2.5 dark:bg-gray-700 dark:border-gray-600 dark:placeholder-gray-400 dark:text-white dark:focus:ring-blue-500 dark:focus:border-blue-500"
                                             autocomplete="email"
                                             placeholder="name@inbox.im"
+                                            disabled=solving
                                             on:input=move |event| set_resend_email.set(event_target_value(&event))
                                         />
                                     </div>
                                     <div class="mt-4">
                                         <Button
                                             button_type="button"
-                                            disabled=Signal::derive(move || resend_action.pending().get() || matches!(resend_status.get(), ResendStatus::Waiting(_)))
+                                            disabled=Signal::derive(move || resend_action.pending().get() || solving.get() || matches!(resend_status.get(), ResendStatus::Waiting(_)))
                                             on_click=move |_| resend(None)
                                         >
                                             "Resend verification"
@@ -415,7 +417,7 @@ fn ResendVerification() -> impl IntoView {
                                             </div>
                                         }.into_any()),
                                         ResendStatus::Checking(challenge) => Some(view! {
-                                            <HumanCheck action="resend" challenge on_token=move |token| resend(Some(token)) />
+                                            <HumanCheck action="resend" challenge working=solving on_token=move |token| resend(Some(token)) />
                                         }.into_any()),
                                         ResendStatus::Success => Some(view! {
                                             <div class="mt-4">

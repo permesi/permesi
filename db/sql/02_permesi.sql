@@ -1395,7 +1395,8 @@ CREATE INDEX IF NOT EXISTS webauthn_exchanges_user_idx ON webauthn_exchanges (us
 DROP INDEX IF EXISTS webauthn_exchanges_capacity_idx;
 
 -- Admission tokens that were used for a mail, until they expire. Each pays for one: the primary key
--- lets only one request have it. It holds no token, address or account.
+-- lets only one request have it. Solved puzzles of the human check are kept here in the same way.
+-- It holds no token, address or account.
 CREATE TABLE IF NOT EXISTS spent_admissions (
     id UUID PRIMARY KEY,
     expires_at TIMESTAMPTZ NOT NULL

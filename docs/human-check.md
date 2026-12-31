@@ -1,14 +1,29 @@
 # Human check
 
-Permesi can ask visitors to show that they are human before they sign up, resend a verification link
-or request a password reset, and before a [sign-in provider](sign-in-providers.md) that is open to
-anyone creates a new account. It uses
-[Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) with **your own** keys. No keys
-are built into Permesi, and your site does not have to be hosted at Cloudflare.
+Permesi can put a check before the forms that strangers can use to send mail: signing up, resending a
+verification link and requesting a password reset, and before a [sign-in provider](sign-in-providers.md)
+that is open to anyone creates a new account. Without configuration there is no check. You choose one
+of two:
 
-**Your keys turn it on.** With a site key and its secret key the feature is available. Without a site
-key it does not exist: nobody is asked, and neither the server nor the browser contacts Cloudflare.
-The same release and the same web build serve both cases.
+| | Cloudflare Turnstile | Puzzle (proof-of-work) |
+| --- | --- | --- |
+| What it shows | Cloudflare believes that a person is there | The browser spent some computing time, nothing else |
+| Other services | Browser and server contact Cloudflare | None |
+| You need | A site key and a secret key from Cloudflare | One number |
+| Stops | Most scripts | Nobody; every request costs more |
+
+**Choose Turnstile when scripts really attack your forms.** A puzzle cannot tell a person from a
+script, and a rented server or a graphics card solves it many times faster than an old phone. It
+makes mass requests slower next to the [rate limits](authentication-operations.md); it does not
+replace them. Choose it when no outside service may take part.
+
+Both use the same modes, forms and signup ticket. The same release and the same web build serve all
+cases, and nobody loads anything from Cloudflare unless Turnstile is set up and asks.
+
+## Turnstile
+
+[Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) works with **your own** keys. No
+keys are built into Permesi, and your site does not have to be hosted at Cloudflare.
 
 | Value | Secret? | Where it goes |
 | --- | --- | --- |
@@ -21,7 +36,7 @@ So one web build serves everybody, and there is one place to set the key. A CI v
 GitHub Actions variable, has no effect by itself. It helps only when your own deployment job passes it to the API
 server's environment, and then only for the site key. Never put the secret key there.
 
-## Turn it on
+### Turn it on
 
 1. In the Cloudflare dashboard, create a Turnstile widget (Managed mode) and add the hostname of your
    web console to it, for example `id.example.com`. Use a separate widget for each environment.
@@ -66,7 +81,39 @@ until the site key arrives. Choose Always, sign up in a private window, and pass
 choose the mode you want to keep.
 
 **Turn it off** with Off in the console, which takes effect within seconds. To remove the feature,
-unset the site key and restart; then the record can go too.
+unset the site key or the difficulty and restart; then the Turnstile record can go too.
+
+## Puzzle
+
+Set how hard it is on every API replica and restart them. A server refuses to start with this and a
+site key together.
+
+```bash
+PERMESI_PROOF_OF_WORK_DIFFICULTY=20
+```
+
+With the Helm chart, put it under `extraEnv` as above. There is no secret, no host to allow and no
+record to store. Replicas may restart one after the other: each puzzle carries its own difficulty, and
+every replica of the installation accepts it.
+
+The number is the binary logarithm of the hashes a browser needs on average, so one more doubles the
+time. It can be 16 to 24. These are measured with the code of the web build in Chromium on a fast
+laptop (AMD Ryzen 9 8945HX), whose processor was then slowed down to stand for weaker devices. They are
+not from real phones, so try yours before you go above 20.
+
+| Difficulty | Laptop | 4 times slower | 6 times slower | 20 times slower | One core of the same laptop, without a browser |
+| --- | --- | --- | --- | --- | --- |
+| 18 | 0.1 s | 0.3 s | 0.4 s | 1.4 s | 0.02 s |
+| 20 | 0.3 s | 1.2 s | 1.8 s | 6 s | 0.1 s |
+| 22 | 1.1 s | 5 s | 7 s | 23 s | 0.4 s |
+| 24 | 4.5 s | 19 s | 29 s | 92 s | 1.4 s |
+
+The times for 18 are measured and the others calculated from them. Start with 20 in automatic mode,
+and raise it for a while when requests from many networks keep coming. The last column shows why it is
+only a price: a script does not run in a browser.
+
+The page computes in short slices and stays usable. If it takes longer than a moment, it shows how far
+it is and can be stopped. A puzzle is valid for ten minutes.
 
 ## Choose when visitors are asked
 
@@ -85,7 +132,8 @@ about five seconds.
 | Option | Environment | Default | Range |
 | --- | --- | --- | --- |
 | `--turnstile-site-key` | `PERMESI_TURNSTILE_SITE_KEY` | unset, so off | |
-| `--turnstile-automatic-after` | `PERMESI_TURNSTILE_AUTOMATIC_AFTER` | 6 | 0 to 10000 |
+| `--proof-of-work-difficulty` | `PERMESI_PROOF_OF_WORK_DIFFICULTY` | unset, so off | 16 to 24 |
+| `--turnstile-automatic-after`, for both | `PERMESI_TURNSTILE_AUTOMATIC_AFTER` | 6 | 0 to 10000 |
 | `--turnstile-timeout-seconds` | `PERMESI_TURNSTILE_TIMEOUT_SECONDS` | 5 | 1 to 10 |
 
 Set the same values on every replica.
@@ -108,18 +156,35 @@ Set the same values on every replica.
    finish a signup without one. The ticket can be sent again in that time; the rate and mail limits
    apply to every use. A stricter mode applies to signups that start after it.
 
+With a puzzle, step 1 brings the puzzle instead of a site key, the page solves it, and step 3 needs
+nobody else:
+
+```json
+{"error": {"code": "challenge_required", "message": "Confirm that you are human to continue."},
+ "human_check": {"provider": "proof_of_work", "puzzle": "AAAA…", "parts": 16, "bits": 16}}
+```
+
+For each part the browser looks for a number such that SHA-256 over the text of the puzzle, the part
+(one byte) and the number (eight bytes, highest first) starts with `bits` zero bits. Sixteen small
+parts take a more even time than one large one. The server signs the puzzle together with the form, the
+difficulty and the expiry, so it stores nothing until a correct solution arrives. A wrong one costs it
+a few hashes. The ID of a solved puzzle is then stored until it expires, so a solution counts once on
+all replicas. If the database cannot tell, the answer is `challenge_unavailable`. SHA-256 was chosen
+over a function that needs much memory, because a wrong solution of that would cost the server as much
+as its sender.
+
 A sign-in provider says only at the end whether somebody is new. A new person who needs the check comes
 back to the sign-in page with `check_needed`, passes the check there and goes to the provider once more.
 The server remembers in that round trip that the token was accepted; it still accepts the round trip only
 once and from the same browser. People who have an account, or whom an operator listed, never get there.
 
-A refused token answers 403 `challenge_failed`, also with the site key, and the page offers a new check. If Cloudflare gives
+A refused token answers 403 `challenge_failed`, also with the site key or a new puzzle, and the page offers a new check. If Cloudflare gives
 no usable answer in time, the answer is 503 `challenge_unavailable`. Visitors who must be asked cannot
 continue during such an outage; choose Off to let everybody through. Signing in to an existing account
 never asks for the check, and requests that wait for Cloudflare may use only half of `--public-max-in-flight`; the
 rest get the same 503 at once. With that option at 1 there is no half, so keep it higher.
 
-Permesi does not send the visitor's address to Cloudflare. A visitor who is asked does load the widget
+With Turnstile, Permesi does not send the visitor's address to Cloudflare. A visitor who is asked does load the widget
 from there, so mention it in your privacy notice. The widget's script then runs in the page that holds
 the signup form until the page is reloaded, so using this feature means trusting Cloudflare with it.
 

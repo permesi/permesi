@@ -199,8 +199,9 @@ fn SignupForm() -> impl IntoView {
     };
 
     let action_pending = signup_action.pending();
+    let solving = RwSignal::new(false);
     let form_busy = Signal::derive(move || {
-        action_pending.get() || error.get().is_some_and(|err| err.wait().is_some())
+        action_pending.get() || solving.get() || error.get().is_some_and(|err| err.wait().is_some())
     });
     let on_challenge = Callback::new(move |token| submit(Some(token)));
 
@@ -220,7 +221,7 @@ fn SignupForm() -> impl IntoView {
                 </div>
 
                 <SignupFields set_email set_password set_confirm_password pending=form_busy />
-                <SignupFeedback pending=action_pending.into() success error set_error on_challenge />
+                <SignupFeedback pending=action_pending.into() success error set_error solving on_challenge />
             </form>
         </div>
     }
@@ -232,6 +233,7 @@ fn SignupFeedback(
     success: ReadSignal<bool>,
     error: ReadSignal<Option<AppError>>,
     set_error: WriteSignal<Option<AppError>>,
+    solving: RwSignal<bool>,
     on_challenge: Callback<String>,
 ) -> impl IntoView {
     view! {
@@ -250,7 +252,7 @@ fn SignupFeedback(
             error.get().map(|err| {
                 if let Some(challenge) = err.challenge().cloned() {
                     return view! {
-                        <HumanCheck action="signup" challenge on_token=move |token| on_challenge.run(token) />
+                        <HumanCheck action="signup" challenge working=solving on_token=move |token| on_challenge.run(token) />
                     }
                     .into_any();
                 }

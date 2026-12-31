@@ -2,20 +2,24 @@
 //!
 //! The server decides per request and answers `challenge_required`. Only then does a form show
 //! this, so a visitor who is never asked loads nothing from the provider. The answer
-//! brings the site key, which keeps the page and the server on the same widget.
+//! brings the site key or a puzzle, which keeps the page and the server on the same check.
 //!
 //! A token works once. The form that gets one sends its request with it, and hides this before
 //! it does; when the server refuses the token, showing this again starts a fresh check.
+
+mod puzzle;
 
 use super::Spinner;
 use crate::app_lib::errors::{Challenge, ChallengeWidget};
 use js_sys::{Function, Object, Promise, Reflect};
 use leptos::{html::Div, prelude::*};
+use puzzle::Puzzle;
 use std::cell::RefCell;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 
 const SCRIPT: &str = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+const BUTTON: &str = "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-100 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600";
 const NOT_LOADED: &str =
     "The check could not be loaded. Your browser or network may block challenges.cloudflare.com.";
 /// This page is older than the server, or a proxy changed the answer. Loading again cannot help.
@@ -31,15 +35,38 @@ thread_local! {
 /// How long the browser may take to load the provider's script.
 const LOAD_TIMEOUT_MS: i32 = 15_000;
 
-/// Shows the provider's widget and hands over its token. `action` names the form and must be the
-/// one the server expects there.
+/// Shows the check the server asks for and hands over its token. `action` names the form and must
+/// be the one the server expects there. `working` tells the form that the browser is solving a
+/// puzzle and will send the form by itself.
 #[component]
 pub fn HumanCheck(
     action: &'static str,
     challenge: Challenge,
+    working: RwSignal<bool>,
     #[prop(into)] on_token: Callback<String>,
 ) -> impl IntoView {
     let Challenge { refused, widget } = challenge;
+    match widget {
+        Some(ChallengeWidget::ProofOfWork {
+            puzzle,
+            parts,
+            bits,
+        }) => view! { <Puzzle puzzle parts bits refused working on_token /> }.into_any(),
+        Some(ChallengeWidget::Turnstile { site_key }) => {
+            view! { <Turnstile action refused site_key=Some(site_key) on_token /> }.into_any()
+        }
+        None => view! { <Turnstile action refused site_key=None on_token /> }.into_any(),
+    }
+}
+
+/// The widget of Cloudflare. Without a site key the page can only say that it is too old.
+#[component]
+fn Turnstile(
+    action: &'static str,
+    refused: bool,
+    site_key: Option<String>,
+    on_token: Callback<String>,
+) -> impl IntoView {
     let place = NodeRef::<Div>::new();
     let problem = RwSignal::new(None::<&'static str>);
     let ready = RwSignal::new(false);
@@ -49,9 +76,9 @@ pub fn HumanCheck(
     Effect::new(move |_| {
         attempt.track();
         let Some(place) = place.get() else { return };
-        let settings = widget.clone();
+        let site_key = site_key.clone();
         leptos::task::spawn_local(async move {
-            let widget = Widget::show(&place, settings, action, on_token, problem).await;
+            let widget = Widget::show(&place, site_key, action, on_token, problem).await;
             // Without this owner the visitor has already left the form.
             match widget {
                 Ok(widget) => {
@@ -112,7 +139,7 @@ struct Widget {
 impl Widget {
     async fn show(
         place: &web_sys::Element,
-        settings: Option<ChallengeWidget>,
+        site_key: Option<String>,
         action: &str,
         on_token: Callback<String>,
         problem: RwSignal<Option<&'static str>>,
@@ -121,9 +148,7 @@ impl Widget {
             LOADED.set(None);
             NOT_LOADED
         };
-        let settings = settings
-            .filter(|check| check.provider == "turnstile")
-            .ok_or(NOT_KNOWN)?;
+        let site_key = site_key.ok_or(NOT_KNOWN)?;
         let loading = LOADED.with_borrow_mut(|loaded| loaded.get_or_insert_with(load).clone());
         JsFuture::from(loading).await.map_err(failed)?;
         // The visitor may have left meanwhile.
@@ -143,7 +168,7 @@ impl Widget {
         });
         let options = Object::new();
         for (name, value) in [
-            ("sitekey", JsValue::from(settings.site_key)),
+            ("sitekey", JsValue::from(site_key)),
             ("action", action.into()),
             ("size", "flexible".into()),
             ("callback", solved.as_ref().clone()),

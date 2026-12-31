@@ -560,8 +560,7 @@ mod tests {
 
     #[test]
     fn http_error_reads_the_widget_of_a_challenge() {
-        let widget = ChallengeWidget {
-            provider: "turnstile".to_owned(),
+        let widget = ChallengeWidget::Turnstile {
             site_key: "key".to_owned(),
         };
         for (code, refused) in [("challenge_required", false), ("challenge_failed", true)] {
@@ -576,14 +575,30 @@ mod tests {
                 })
             );
         }
-        let odd = r#"{"error":{"code":"challenge_required","message":"m"},"human_check":7}"#;
+        let puzzle = r#"{"error":{"code":"challenge_required","message":"m"},"human_check":{"provider":"proof_of_work","puzzle":"p","parts":16,"bits":16}}"#;
         assert_eq!(
-            http_error(403, None, odd).challenge(),
+            http_error(403, None, puzzle).challenge(),
             Some(&Challenge {
                 refused: false,
-                widget: None
+                widget: Some(ChallengeWidget::ProofOfWork {
+                    puzzle: "p".to_owned(),
+                    parts: 16,
+                    bits: 16
+                })
             })
         );
+        for odd in ["7", r#"{"provider":"a newer one"}"#] {
+            let odd = format!(
+                r#"{{"error":{{"code":"challenge_required","message":"m"}},"human_check":{odd}}}"#
+            );
+            assert_eq!(
+                http_error(403, None, &odd).challenge(),
+                Some(&Challenge {
+                    refused: false,
+                    widget: None
+                })
+            );
+        }
         let other = r#"{"error":{"code":"challenge_unavailable","message":"m"}}"#;
         assert!(http_error(503, None, other).challenge().is_none());
     }

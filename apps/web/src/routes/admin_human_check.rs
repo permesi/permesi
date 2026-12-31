@@ -6,7 +6,7 @@ use crate::{
     features::auth::{
         client,
         state::use_auth,
-        types::{HumanCheckMode, HumanCheckStatus},
+        types::{HumanCheckMode, HumanCheckProvider, HumanCheckStatus},
     },
     routes::oauth::common::SECONDARY,
 };
@@ -59,7 +59,7 @@ pub(super) fn HumanCheckCard(refresh: RwSignal<u32>) -> impl IntoView {
                 }}
             </div>
             <p class="text-sm text-gray-500 dark:text-gray-400">
-                "Asks visitors to show that they are human before they sign up, resend a verification link or reset a password, and before a provider that is open to anyone gives them a new account. Signing in to an account never needs it."
+                "Adds a check before somebody signs up, resends a verification link or resets a password, and before a provider that is open to anyone gives them a new account. Signing in to an account never needs it."
             </p>
             <div aria-live="polite">
                 {move || {
@@ -69,6 +69,7 @@ pub(super) fn HumanCheckCard(refresh: RwSignal<u32>) -> impl IntoView {
             </div>
             {move || match state.get() {
                 Some(Ok(status)) if status.configured => view! {
+                    {status.provider.map(|provider| view! { <InUse provider /> })}
                     <p class="text-sm text-gray-700 dark:text-gray-200">{explain(&status)}</p>
                     <div role="group" aria-labelledby="human-check-heading" class="flex flex-wrap gap-3">
                         {HumanCheckMode::ALL.map(|mode| view! {
@@ -81,12 +82,33 @@ pub(super) fn HumanCheckCard(refresh: RwSignal<u32>) -> impl IntoView {
                 }.into_any(),
                 Some(Ok(_)) => view! {
                     <p class="text-sm text-gray-700 dark:text-gray-200">
-                        "This server has no Turnstile site key, so nobody is asked."
+                        "This server has neither a Turnstile site key nor a puzzle set up, so nobody is asked."
                     </p>
                 }.into_any(),
                 _ => ().into_any(),
             }}
         </section>
+    }
+}
+
+/// Says which check it is and what it can do.
+#[component]
+fn InUse(provider: HumanCheckProvider) -> impl IntoView {
+    let (name, text) = match provider {
+        HumanCheckProvider::Turnstile => (
+            "Cloudflare Turnstile",
+            "Visitors who are asked load a widget from challenges.cloudflare.com.",
+        ),
+        HumanCheckProvider::ProofOfWork => (
+            "Puzzle in the browser",
+            "Their browser computes for a moment, and no other service takes part. It slows down mass requests but does not show that a person is there. A fast server solves it sooner than an old phone.",
+        ),
+    };
+    view! {
+        <div class="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 dark:border-gray-700 dark:bg-gray-900/50">
+            <p class="text-sm font-medium text-gray-900 dark:text-white">{format!("In use: {name}")}</p>
+            <p class="mt-1 text-xs text-gray-600 dark:text-gray-300">{text}</p>
+        </div>
     }
 }
 

@@ -114,6 +114,7 @@ fn RequestForm(
     set_status: WriteSignal<RequestStatus>,
 ) -> impl IntoView {
     let (email, set_email) = signal(String::new());
+    let solving = RwSignal::new(false);
 
     let request_action = Action::new_local(|(email, token): &(String, Option<String>)| {
         let request = PasswordResetRequest {
@@ -173,12 +174,13 @@ fn RequestForm(
                 inputmode="email"
                 placeholder="name@inbox.im"
                 required
+                disabled=solving
                 on:input=move |event| set_email.set(event_target_value(&event))
             />
             <div class="mt-4">
                 <Button
                     button_type="submit"
-                    disabled=Signal::derive(move || status.get().is_busy())
+                    disabled=Signal::derive(move || status.get().is_busy() || solving.get())
                 >
                     "Send reset link"
                 </Button>
@@ -193,7 +195,7 @@ fn RequestForm(
                 }
                 .into_any(),
                 RequestStatus::Checking(challenge) => view! {
-                    <HumanCheck action="reset" challenge on_token=move |token| submit(Some(token)) />
+                    <HumanCheck action="reset" challenge working=solving on_token=move |token| submit(Some(token)) />
                 }
                 .into_any(),
                 RequestStatus::Sent => view! {

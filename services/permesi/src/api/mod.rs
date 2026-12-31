@@ -325,7 +325,9 @@ fn build_auth_state(
     let human_check = auth_config
         .human_check
         .as_ref()
-        .map(|check| auth::human_check::HumanCheck::new(check, auth_config.cors_allowed_origins()))
+        .map(|check| {
+            auth::human_check::HumanCheck::new(check, auth_config.cors_allowed_origins(), pool)
+        })
         .transpose()?;
     let state = auth::AuthState::new(
         auth_config.clone(),

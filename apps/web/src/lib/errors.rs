@@ -34,11 +34,14 @@ pub struct Challenge {
     pub widget: Option<ChallengeWidget>,
 }
 
-/// The widget whose tokens the server verifies.
+/// What the page has to show so that it gets a token the server accepts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChallengeWidget {
-    pub provider: String,
-    pub site_key: String,
+#[serde(tag = "provider", rename_all = "snake_case")]
+pub enum ChallengeWidget {
+    /// The widget of Cloudflare.
+    Turnstile { site_key: String },
+    /// A puzzle that the browser solves by itself.
+    ProofOfWork { puzzle: String, parts: u8, bits: u8 },
 }
 
 /// How long the server refuses attempts.

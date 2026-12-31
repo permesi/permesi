@@ -781,8 +781,8 @@ credentials in OpenBao as described in section C2. Restore the original ring
 with the database so queued links remain usable. Set the frontend HTTPS base
 and its trusted browser origin together.
 
-To make visitors pass a human check on signup and password reset, add your own
-Cloudflare Turnstile keys as described in [human check](docs/human-check.md).
+To put a human check before signup and password reset, add your own Cloudflare Turnstile
+keys or turn on a puzzle in the browser, as described in [human check](docs/human-check.md).
 Without them the feature stays off.
 
 The disposable quickstart passes distinct owner passwords to canonical SQL,

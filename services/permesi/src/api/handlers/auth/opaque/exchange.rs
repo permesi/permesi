@@ -37,6 +37,7 @@ const KEY_LABEL: &[u8] = b"permesi/opaque-exchange/encryption-key/v2";
 const SIGNUP_BINDING_LABEL: &[u8] = b"permesi/signup-binding/mac-key/v1";
 const SIGNUP_DECOY_LABEL: &[u8] = b"permesi/signup-decoy/mac-key/v1";
 const SIGNUP_TICKET_LABEL: &[u8] = b"permesi/signup-ticket/mac-key/v1";
+const PUZZLE_LABEL: &[u8] = b"permesi/human-check-puzzle/mac-key/v1";
 const KNOWN_BROWSER_LABEL: &[u8] = b"permesi/known-browser/mac-key/v1";
 const PASSWORD_MARK_LABEL: &[u8] = b"permesi/known-browser/password-mark/v1";
 
@@ -254,6 +255,38 @@ impl OpaqueState {
         let mut mac = self.cookie_mac(SIGNUP_TICKET_LABEL)?;
         mac.update(&expires);
         mac.update(email.as_bytes());
+        Ok(mac)
+    }
+
+    /// Tag of a puzzle of the human check: `signed` has a fixed length, so the form that follows
+    /// it cannot be shifted into it.
+    pub(in crate::api::handlers::auth) fn puzzle_tag(
+        &self,
+        signed: &[u8; 25],
+        action: &str,
+    ) -> Result<[u8; 32]> {
+        Ok(self
+            .puzzle_mac(signed, action)?
+            .finalize()
+            .into_bytes()
+            .into())
+    }
+
+    /// Whether this installation made the puzzle for this form. Compared in constant time.
+    pub(in crate::api::handlers::auth) fn accepts_puzzle_tag(
+        &self,
+        signed: &[u8; 25],
+        action: &str,
+        tag: &[u8],
+    ) -> bool {
+        self.puzzle_mac(signed, action)
+            .is_ok_and(|mac| mac.verify_slice(tag).is_ok())
+    }
+
+    fn puzzle_mac(&self, signed: &[u8; 25], action: &str) -> Result<Hmac<Sha256>> {
+        let mut mac = self.cookie_mac(PUZZLE_LABEL)?;
+        mac.update(signed);
+        mac.update(action.as_bytes());
         Ok(mac)
     }
 

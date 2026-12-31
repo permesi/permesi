@@ -1397,8 +1397,8 @@ try {
   const card="document.querySelector('#human-check')";const cardText=text=>`${card}?.innerText.includes(${JSON.stringify(text)})`;
   const choices=`[...${card}.querySelectorAll('button')].map(e=>e.textContent.trim()+(e.disabled?'*':''))`;
   await click('Admin Overview');await wait(cardText('Not set up'));assert.deepEqual(await evaluate(choices),[]);
-  humanCheck={configured:true,mode:'automatic',automatic_after:6};
-  await click('Refresh system status');await wait(cardText('more than 6 of these requests'));
+  humanCheck={configured:true,provider:'proof_of_work',mode:'automatic',automatic_after:6};
+  await click('Refresh system status');await wait(cardText('more than 6 of these requests'));assert(await evaluate(cardText('In use: Puzzle in the browser')));
   assert.deepEqual(await evaluate(choices),['Off','Automatic*','Always']);
   await evaluate(`[...${card}.querySelectorAll('button')].find(e=>e.textContent.trim()==='Always').click()`);
   await wait(cardText('Everybody is asked'));assert.deepEqual(await evaluate(choices),['Off','Automatic','Always*']);

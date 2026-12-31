@@ -7,7 +7,7 @@ use super::{
 use crate::api::handlers::{
     AdmissionVerifier,
     auth::{
-        human_check::{HumanCheck, Mode},
+        human_check::{HumanCheck, Mode, proof_of_work::solve},
         rate_limit::SubjectKey,
         storage,
     },
@@ -291,6 +291,123 @@ async fn human_check_accepts_only_a_fresh_token_for_this_site_and_form() -> Resu
     Ok(())
 }
 
+/// Two replicas that ask for easy puzzles, always.
+async fn puzzling() -> Result<(Fixture, [Router; 2])> {
+    let f = Fixture::new().await?;
+    let (admission, _, _) = test_admission_context()?;
+    let operator = user(&f.db.pool).await?;
+    let mut connection = f.db.pool.acquire().await?;
+    Mode::Always.store(&mut connection, operator).await?;
+    drop(connection);
+    let replica = async || {
+        let limiter = RateLimiter::postgres(
+            f.db.pool.clone(),
+            RateLimitConfig::new(600, 100, 50),
+            SubjectKey::derive(&[1; 32])?,
+        );
+        let check = HumanCheck::easy_puzzles(&f.db.pool);
+        let (state, router) = f.checked_replica(limiter, check, Arc::clone(&admission))?;
+        refresh(&state, &f.db.pool).await?;
+        anyhow::Ok(router)
+    };
+    let routers = [replica().await?, replica().await?];
+    Ok((f, routers))
+}
+
+/// Status, error code and, when the page has to solve one, the token for the puzzle.
+async fn puzzled(
+    router: &Router,
+    path: &str,
+    body: &Value,
+) -> Result<(u16, String, Option<String>)> {
+    let request = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(CONTENT_TYPE, "application/json")
+        .header("x-permesi-client-ip", "192.0.2.1")
+        .header("X-Permesi-Zero-Token", fitting_token(path)?)
+        .body(Body::from(body.to_string()))?;
+    let (status, body) = send(router, request).await?;
+    let code = body.pointer("/error/code").and_then(Value::as_str);
+    let token = body.get("human_check").map(|widget| {
+        assert_eq!(widget.get("provider"), Some(&json!("proof_of_work")));
+        assert_eq!(widget.get("parts"), Some(&json!(16)));
+        assert_eq!(widget.get("bits"), Some(&json!(4)));
+        let puzzle = widget.get("puzzle").and_then(Value::as_str);
+        solve(puzzle.unwrap_or_default(), 16, 4).unwrap_or_default()
+    });
+    Ok((status.as_u16(), code.unwrap_or_default().to_owned(), token))
+}
+
+#[tokio::test]
+async fn a_solved_puzzle_counts_once_on_all_replicas_and_only_for_its_form() -> Result<()> {
+    let (f, [one, other]) = puzzling().await?;
+    let spent = async || -> Result<i64> {
+        Ok(sqlx::query_scalar("SELECT count(*) FROM spent_admissions")
+            .fetch_one(&f.db.pool)
+            .await?)
+    };
+    let failed = |outcome: (u16, String, Option<String>)| {
+        assert_eq!((outcome.0, outcome.1.as_str()), (403, "challenge_failed"));
+        outcome.2.context("a new puzzle after a refusal")
+    };
+    for (path, wrong, expected) in [
+        (START, RESET, 200),
+        (RESEND, START, 204),
+        (RESET, RESEND, 204),
+    ] {
+        // Accepted steps that can send mail use up their admission token as well.
+        let used = if path == START { 1 } else { 2 };
+        let body = request(path, "somebody@example.com")?;
+        let before = spent().await?;
+        let (status, code, token) = puzzled(&one, path, &body).await?;
+        assert_eq!((status, code.as_str()), (403, "challenge_required"));
+        let token = token.context("a puzzle")?;
+
+        // Nothing wrong reaches the database.
+        let elsewhere = with(
+            request(wrong, "somebody@example.com")?,
+            "challenge_token",
+            &token,
+        );
+        failed(puzzled(&other, wrong, &elsewhere).await?)?;
+        for bad in ["x", &token.replace('.', ""), &format!("{token}A")] {
+            failed(puzzled(&one, path, &with(body.clone(), "challenge_token", bad)).await?)?;
+        }
+        assert_eq!(spent().await?, before, "{path}");
+
+        // The other replica made none of this puzzle, and two requests at once share one solution.
+        let body = with(body, "challenge_token", &token);
+        let (a, b) = tokio::try_join!(puzzled(&one, path, &body), puzzled(&other, path, &body))?;
+        let mut statuses = [a.0, b.0];
+        statuses.sort_unstable();
+        assert_eq!(statuses, [expected, 403], "{path}");
+        failed(puzzled(&one, path, &body).await?)?;
+        assert_eq!(spent().await?, before + used, "{path}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_solved_puzzle_is_refused_while_nobody_can_say_whether_it_was_used() -> Result<()> {
+    let (f, [one, _]) = puzzling().await?;
+    let body = request(RESET, "somebody@example.com")?;
+    let token = puzzled(&one, RESET, &body).await?.2.context("a puzzle")?;
+    let solved = with(body, "challenge_token", &token);
+    // Only the puzzle's own statement fails; the check of the admission token still works.
+    sqlx::query("ALTER TABLE spent_admissions ADD CONSTRAINT nothing CHECK (false)")
+        .execute(&f.db.pool)
+        .await?;
+    let (status, code, puzzle) = puzzled(&one, RESET, &solved).await?;
+    assert_eq!((status, code.as_str()), (503, "challenge_unavailable"));
+    assert_eq!(puzzle, None, "solving another one would not help");
+    sqlx::query("ALTER TABLE spent_admissions DROP CONSTRAINT nothing")
+        .execute(&f.db.pool)
+        .await?;
+    assert_eq!(puzzled(&one, RESET, &solved).await?.0, 204);
+    Ok(())
+}
+
 /// Requests that wait for the provider hold work slots that signing in needs too.
 #[tokio::test]
 async fn human_check_waits_for_a_slow_provider_in_few_places_only() -> Result<()> {
@@ -481,7 +598,7 @@ async fn human_check_mode_needs_an_elevated_operator_and_reaches_every_replica()
         assert_eq!(ask(Method::PUT, caller, off.clone()).await?.0, expected);
     }
     assert_eq!(elevate(&c.router, &cookie).await?.0, StatusCode::OK);
-    let state = |mode: &str| json!({"configured": true, "mode": mode, "automatic_after": 0});
+    let state = |mode: &str| json!({"configured": true, "provider": "turnstile", "mode": mode, "automatic_after": 0});
     assert_eq!(
         ask(Method::GET, Some(&cookie), json!({})).await?,
         (StatusCode::OK, state("automatic"))

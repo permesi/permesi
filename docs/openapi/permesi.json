@@ -5410,7 +5410,7 @@
             }
           },
           "409": {
-            "description": "This deployment has no key pair.",
+            "description": "This deployment has not set up a check.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14245,10 +14245,21 @@
           },
           "configured": {
             "type": "boolean",
-            "description": "Whether this deployment has a key pair. Without one the mode has no effect."
+            "description": "Whether this deployment set up a check. Without one the mode has no effect."
           },
           "mode": {
             "$ref": "#/components/schemas/Mode"
+          },
+          "provider": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProviderName",
+                "description": "Who checks, if anybody does."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -14890,7 +14901,7 @@
       },
       "Mode": {
         "type": "string",
-        "description": "When the check is needed. A deployment that sets the key pair starts in automatic mode.",
+        "description": "When the check is needed. A deployment that sets one up starts in automatic mode.",
         "enum": [
           "off",
           "automatic",
@@ -16306,6 +16317,14 @@
           }
         }
       },
+      "ProviderName": {
+        "type": "string",
+        "description": "Which provider this deployment uses.",
+        "enum": [
+          "turnstile",
+          "proof_of_work"
+        ]
+      },
       "ProviderRedirect": {
         "type": "object",
         "description": "Where the browser goes next.",
@@ -16650,21 +16669,59 @@
         "additionalProperties": false
       },
       "PublicSettings": {
-        "type": "object",
-        "description": "What a page needs to show the check.",
-        "required": [
-          "provider",
-          "site_key"
-        ],
-        "properties": {
-          "provider": {
-            "type": "string",
-            "description": "The provider whose widget the page shows."
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The page shows the widget of Cloudflare.",
+            "required": [
+              "site_key",
+              "provider"
+            ],
+            "properties": {
+              "provider": {
+                "type": "string",
+                "enum": [
+                  "turnstile"
+                ]
+              },
+              "site_key": {
+                "type": "string"
+              }
+            }
           },
-          "site_key": {
-            "type": "string"
+          {
+            "type": "object",
+            "description": "The page solves the puzzle: for each part, from zero on, an unsigned 64-bit number such that\nSHA-256 over the text of the puzzle, the part as one byte and the number as eight bytes, the\nhighest first, starts with `bits` zero bits. The token is the puzzle, a dot, and the\nnumbers in order as unpadded base64url.",
+            "required": [
+              "puzzle",
+              "parts",
+              "bits",
+              "provider"
+            ],
+            "properties": {
+              "bits": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "parts": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "provider": {
+                "type": "string",
+                "enum": [
+                  "proof_of_work"
+                ]
+              },
+              "puzzle": {
+                "type": "string"
+              }
+            }
           }
-        }
+        ],
+        "description": "What a page needs to show the check."
       },
       "PublishKeysRequest": {
         "type": "object",

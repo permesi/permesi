@@ -37,6 +37,29 @@ impl Newcomer {
     }
 }
 
+#[component]
+fn ContinueWith(
+    provider: Provider,
+    disabled: Signal<bool>,
+    #[prop(into)] on_choose: Callback<Provider>,
+) -> impl IntoView {
+    let label = format!("Continue with {}", provider.name);
+    let icon = provider.icon();
+    view! {
+        <button
+            type="button"
+            class="flex min-w-0 w-full cursor-pointer items-center justify-center gap-2.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-800 shadow-xs transition hover:border-slate-400 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-70 sm:px-4 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 dark:hover:border-slate-500 dark:hover:bg-slate-700"
+            disabled=disabled
+            on:click=move |_| on_choose.run(provider.clone())
+        >
+            {icon.map(|src| view! {
+                <ProviderIcon icon=Some(src) size="size-6 p-1 border-0" />
+            })}
+            <span class="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+        </button>
+    }
+}
+
 /// Offers the providers the operators enabled. Without any, only `when_none` is shown, and a list
 /// that can't be read is said and can be asked for again. The sign-in page passes no `when_none`
 /// and shows nothing in both cases: the other ways to sign in work without providers.
@@ -63,6 +86,7 @@ pub(crate) fn ProviderSignIn(
     };
     let new_account = use_context::<Newcomer>().is_some_and(|newcomer| newcomer.0);
     let chosen = RwSignal::new(None::<Provider>);
+    let solving = RwSignal::new(false);
     let start = Action::new_local(move |(provider, token): &(Provider, Option<String>)| {
         let provider = provider.clone();
         let login = Login {
@@ -85,8 +109,11 @@ pub(crate) fn ProviderSignIn(
         chosen.set(Some(provider.clone()));
         start.dispatch((provider, token));
     };
-    let blocked =
-        move || start.pending().get() || error.get().is_some_and(|error| error.wait().is_some());
+    let blocked = move || {
+        start.pending().get()
+            || solving.get()
+            || error.get().is_some_and(|error| error.wait().is_some())
+    };
     view! {
         {move || (!when_none.is_empty() && list.get().is_none()).then(|| view! {
             <div class="flex justify-center border-t border-slate-100 pt-4 dark:border-slate-700/80">
@@ -100,22 +127,8 @@ pub(crate) fn ProviderSignIn(
                         "If you are new and may join, continuing also creates your account. Whoever runs this service decides who may join."
                     </p>
                 })}
-                {list.into_iter().map(|provider| {
-                    let label = format!("Continue with {}", provider.name);
-                    let icon = provider.icon();
-                    view! {
-                        <button
-                            type="button"
-                            class="flex min-w-0 w-full cursor-pointer items-center justify-center gap-2.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-800 shadow-xs transition hover:border-slate-400 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-70 sm:px-4 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 dark:hover:border-slate-500 dark:hover:bg-slate-700"
-                            disabled=blocked
-                            on:click=move |_| go(provider.clone(), None)
-                        >
-                            {icon.map(|src| view! {
-                                <ProviderIcon icon=Some(src) size="size-6 p-1 border-0" />
-                            })}
-                            <span class="min-w-0 [overflow-wrap:anywhere]">{label}</span>
-                        </button>
-                    }
+                {list.into_iter().map(|provider| view! {
+                    <ContinueWith provider disabled=Signal::derive(blocked) on_choose=move |provider| go(provider, None) />
                 }).collect_view()}
             </div>
         })}
@@ -135,7 +148,7 @@ pub(crate) fn ProviderSignIn(
         }))}
         {move || error.get().map(|value| match value.challenge().cloned() {
             Some(challenge) => view! {
-                <HumanCheck action="provider" challenge on_token=move |token| {
+                <HumanCheck action="provider" challenge working=solving on_token=move |token| {
                     if let Some(provider) = chosen.get_untracked() {
                         go(provider, Some(token));
                     }

@@ -121,10 +121,19 @@ impl HumanCheckMode {
     }
 }
 
+/// What visitors have to pass.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HumanCheckProvider {
+    Turnstile,
+    ProofOfWork,
+}
+
 /// The human check as operators see it.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 pub struct HumanCheckStatus {
     pub configured: bool,
+    pub provider: Option<HumanCheckProvider>,
     pub mode: HumanCheckMode,
     pub automatic_after: Option<i64>,
 }

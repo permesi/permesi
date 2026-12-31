@@ -4,7 +4,7 @@
 //! session, the account, the designation and the elevation on the transaction that stores it.
 //! Other replicas follow within seconds, see `human_check`.
 //!
-//! Security boundary: the key pair is deployment configuration and cannot be read or changed
+//! Security boundary: the provider with its keys or difficulty is deployment configuration and cannot be read or changed
 //! here. The request carries only the wanted mode.
 
 use super::{
@@ -12,7 +12,7 @@ use super::{
     admin::require_elevation,
     admin_user_images::{confirm_elevation, unavailable},
     authority_guard::{AuthorityGuard, Policy},
-    human_check::Mode,
+    human_check::{Mode, ProviderName},
     principal::require_auth,
 };
 use axum::{
@@ -30,8 +30,10 @@ use utoipa::ToSchema;
 /// The check as operators see it.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct HumanCheckStatus {
-    /// Whether this deployment has a key pair. Without one the mode has no effect.
+    /// Whether this deployment set up a check. Without one the mode has no effect.
     configured: bool,
+    /// Who checks, if anybody does.
+    provider: Option<ProviderName>,
     mode: Mode,
     /// Requests a network may send per rate-limit window before automatic mode asks it.
     automatic_after: Option<i64>,
@@ -80,7 +82,7 @@ pub async fn get_human_check(
         (status = 400, description = "Malformed JSON."),
         (status = 401, description = "Missing or invalid session cookie."),
         (status = 403, description = "The session holds no current elevation."),
-        (status = 409, description = "This deployment has no key pair."),
+        (status = 409, description = "This deployment has not set up a check."),
         (status = 422, description = "Invalid request."),
         (status = 503, description = "Database unavailable. The change was not made unless only the commit's acknowledgement was lost."),
     ),
@@ -102,6 +104,7 @@ fn status(auth: &AuthState, mode: Mode) -> Json<HumanCheckStatus> {
     let check = auth.human_check();
     Json(HumanCheckStatus {
         configured: check.is_some(),
+        provider: check.map(super::human_check::HumanCheck::provider),
         mode,
         automatic_after: check.map(super::human_check::HumanCheck::automatic_after),
     })

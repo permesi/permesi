@@ -35,6 +35,7 @@ pub(crate) mod built_info {
 }
 pub(crate) mod config;
 pub(crate) mod errors;
+pub(crate) mod puzzle;
 pub(crate) mod theme;
 pub(crate) mod version;
 

@@ -770,6 +770,48 @@ mod tests {
         Ok(())
     }
 
+    /// The human check has one provider, and a puzzle is neither free nor endless.
+    #[test]
+    fn human_check_has_one_provider_and_bounded_puzzles() -> Result<()> {
+        let configured = |options: &[&str]| -> Result<bool> {
+            let base = [
+                "permesi",
+                "--frontend-base-url=https://permesi.dev",
+                "--opaque-server-id=auth.permesi.dev",
+                "--oidc-issuer=https://auth.permesi.dev",
+                "--admission-issuer=https://genesis.permesi.dev",
+                "--dsn=postgres://localhost/app",
+                "--socket-path=/tmp/permesi-dispatch-only.sock",
+                "--openbao-url=/tmp/permesi-dispatch-only-agent.sock",
+            ];
+            let matches = smtp_fixture_command()
+                .mut_args(|arg| arg.env(None::<&str>))
+                .try_get_matches_from(base.iter().chain(options).copied())?;
+            let Action::Server(args) = handler(&matches)? else {
+                anyhow::bail!("not a server action");
+            };
+            Ok(args.human_check.is_some())
+        };
+        assert!(!configured(&[])?);
+        for accepted in [
+            "--turnstile-site-key=0x4AAA",
+            "--proof-of-work-difficulty=16",
+            "--proof-of-work-difficulty=24",
+        ] {
+            assert!(configured(&[accepted])?, "{accepted}");
+        }
+        for refused in ["15", "25", "-1", "hard"] {
+            let option = format!("--proof-of-work-difficulty={refused}");
+            assert!(configured(&[&option]).is_err(), "{refused}");
+        }
+        let both = configured(&[
+            "--turnstile-site-key=0x4AAA",
+            "--proof-of-work-difficulty=20",
+        ]);
+        assert!(both.is_err_and(|error| error.to_string().contains("not both")));
+        Ok(())
+    }
+
     /// An installation that raised the limit of one network before the total existed must still
     /// start, and a total below that limit must not.
     #[test]
