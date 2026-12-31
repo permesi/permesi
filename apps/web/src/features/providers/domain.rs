@@ -5,6 +5,8 @@
 
 use serde::Deserialize;
 
+/// What [`Server::naming`] answers.
+pub const NAMING: &str = "Names itself when it sends people back (iss)";
 /// How many servers can be added.
 pub const MAXIMUM: usize = 16;
 /// Starts the identifier of every added server.
@@ -72,6 +74,8 @@ pub struct Server {
     /// Hosts of the addresses that differ from the issuer's.
     pub other_hosts: Vec<String>,
     pub client_auth: String,
+    /// It says who it is when it sends people back, and every answer has to.
+    pub names_issuer: bool,
     pub address_proof: String,
 }
 
@@ -89,6 +93,16 @@ impl Server {
             ("Signing keys", Some(self.jwks_uri.as_str())),
             ("User details", self.userinfo_endpoint.as_deref()),
         ]
+    }
+
+    /// Whether an answer without its name is refused, in words.
+    #[must_use]
+    pub fn naming(&self) -> &'static str {
+        if self.names_issuer {
+            "Yes. Permesi refuses an answer without it."
+        } else {
+            "No"
+        }
     }
 
     /// Whether it proves addresses with the claim of a Microsoft tenant.
@@ -250,6 +264,11 @@ pub fn differences(stored: &Custom, found: &Checked) -> Vec<(&'static str, Strin
         }
         .to_owned()
     };
+    rows.push((
+        NAMING,
+        stored.server.naming().to_owned(),
+        found.server.naming().to_owned(),
+    ));
     let others = [
         (
             "How the client secret is sent",
@@ -597,6 +616,7 @@ mod tests {
             userinfo_endpoint: None,
             other_hosts: Vec::new(),
             client_auth: "basic".to_owned(),
+            names_issuer: true,
             address_proof: "email_verified".to_owned(),
         }
     }
@@ -617,13 +637,16 @@ mod tests {
                 .collect()
         };
         assert!(found.matches(&stored) && changed(&found).is_empty());
+        found.server.names_issuer = false;
+        assert!(!found.matches(&stored));
+        assert_eq!(changed(&found), [NAMING]);
         found.server.token_endpoint = "https://token.example.net".to_owned();
         found.server.userinfo_endpoint = Some("https://sso.example.com/me".to_owned());
         found.server.client_auth = "post".to_owned();
         found.server.address_proof = "xms_edov".to_owned();
         found.subjects = Subjects::Pairwise;
         assert!(!found.matches(&stored));
-        assert_eq!(changed(&found).len(), 5);
+        assert_eq!(changed(&found).len(), 6);
     }
 
     #[test]

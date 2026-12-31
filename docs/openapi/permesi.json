@@ -17814,6 +17814,7 @@
           "jwks_uri",
           "other_hosts",
           "client_auth",
+          "names_issuer",
           "address_proof"
         ],
         "properties": {
@@ -17833,6 +17834,10 @@
           },
           "jwks_uri": {
             "type": "string"
+          },
+          "names_issuer": {
+            "type": "boolean",
+            "description": "Whether it names itself (`iss`) when it sends people back. Then every answer has to."
           },
           "other_hosts": {
             "type": "array",

@@ -161,7 +161,8 @@ every confirmed address in that domain.
 
 Removing a domain also deletes its rules and ends at once the access of everybody whom nothing else lets in. That includes
 people who came in through a rule for their address and set a password later. Permesi uses the stored
-addresses and never takes over new ones by itself. If the server moves one, use **Check again** and confirm them. The
+addresses and never takes over new ones by itself. If the server moves one, use **Check again** and confirm them. Do the same when it
+starts or stops naming itself in its answers (`iss`): Permesi refuses an answer without the name while it expects one. The
 issuer never changes: for another one, add another server. To remove a server, turn it off first. Removing it is
 refused while accounts that came from it exist, while anybody is connected to it, or while rules name it. A server that
 people came in with usually can't be removed, so leave it turned off instead.

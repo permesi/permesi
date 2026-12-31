@@ -6,7 +6,7 @@
 use super::{CHOICE, CHOICE_LABEL};
 use crate::{
     components::{Alert, AlertKind, StatusBadge, StatusTone},
-    features::providers::servers::{Checked, Custom, Server, Subjects, differences, host},
+    features::providers::servers::{Checked, Custom, NAMING, Server, Subjects, differences, host},
 };
 use leptos::prelude::*;
 
@@ -14,7 +14,7 @@ const TERM: &str =
     "flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium [overflow-wrap:anywhere]";
 const VALUE: &str = "mt-1 min-w-0 break-all font-mono text-sm text-gray-700 dark:text-gray-300";
 
-/// Every address with where it leads.
+/// Every address with where it leads, and whether the server names itself.
 pub(super) fn address_list(server: &Server) -> AnyView {
     let home = host(&server.issuer).to_owned();
     let rows = server
@@ -39,7 +39,16 @@ pub(super) fn address_list(server: &Server) -> AnyView {
             })
         })
         .collect_view();
-    view! { <dl class="space-y-4">{rows}</dl> }.into_any()
+    view! {
+        <dl class="space-y-4">
+            {rows}
+            <div class="min-w-0">
+                <dt class=TERM>{NAMING}</dt>
+                <dd class="mt-1 min-w-0 text-sm text-gray-700 dark:text-gray-300">{server.naming()}</dd>
+            </div>
+        </dl>
+    }
+    .into_any()
 }
 
 /// Everything that a save would change, and what stays, with both values where they differ.

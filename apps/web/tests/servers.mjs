@@ -16,7 +16,7 @@ const addresses = {
   jwks_uri: 'https://keys.linden-cloud.example.net/realms/staff/protocol/openid-connect/certs',
   userinfo_endpoint: `${issuer}/protocol/openid-connect/userinfo`,
   other_hosts: ['tokens.linden-cloud.example.net', 'keys.linden-cloud.example.net'],
-  client_auth: 'basic', address_proof: 'email_verified',
+  client_auth: 'basic', names_issuer: true, address_proof: 'email_verified',
 };
 const digest = 'd'.repeat(64);
 const signup = {mode: 'restricted', allowed_domains: ['linden.example.com', 'harbor.example.com']};
@@ -388,7 +388,7 @@ async function checkEditing({goto, wait, click, fill, evaluate, requests, screen
 
   // The same addresses, then a failed check, then others.
   await click('Check again');
-  await wait(says('All addresses match what is stored.'));
+  await wait(says('Everything matches what is stored.'));
   assert.deepEqual(requests.filter(request => request.path === '/v1/admin/providers/check').at(-1).input, {address: issuer, provider: 'oidc_linden_tools'});
   await fill('server-client-secret', 'half-typed');
   next.check = refusal(422, 'certificate');
@@ -411,18 +411,32 @@ async function checkEditing({goto, wait, click, fill, evaluate, requests, screen
   assert(await evaluate(says('Client secret (needed, because the token address changed)')));
   await screenshots('server-check-again');
   const before = changes().length;
-  await click('Save new addresses');
+  await click('Save new values');
   assert(await evaluate("document.getElementById('server-client-secret').validity.valueMissing"), 'The stored secret does not go to a new address');
   await fill('server-client-secret', 'new-secret');
-  await click('Save new addresses');
+  await click('Save new values');
   await wait(says('Confirm the other hosts above first'));
   assert.equal(changes().length, before);
   await evaluate("document.getElementById('server-hosts-confirmed').click()");
-  await click('Save new addresses');
+  await click('Save new values');
   await wait(says('Saved.'));
   assert.deepEqual(changes().at(-1), {enabled: true, client_id: 'permesi', client_secret: 'new-secret', name: 'Linden Tools', entry: {new_people: 'listed', company_hours: 12}, digest: 'e'.repeat(64)});
   assert.equal(await evaluate(valueOf('server-client-secret')), '');
   assert.equal(await evaluate("document.getElementById('server-differences')"), null);
+
+  // Only the name in its answers is gone. Unseen, every sign-in would be refused without a way to repair it.
+  found = {...found, names_issuer: false, digest: 'f'.repeat(64)};
+  await click('Check again');
+  await wait("document.getElementById('server-differences')");
+  const naming = await evaluate("[...document.querySelectorAll('#server-differences > div')].filter(row=>row.innerText.includes('Changed')).map(row=>row.innerText)");
+  assert.equal(naming.length, 1);
+  assert(naming[0].includes('Names itself when it sends people back (iss)') && naming[0].includes('refuses an answer without it'));
+  await evaluate("document.getElementById('server-hosts-confirmed').click()");
+  await click('Save new values');
+  await wait("!document.getElementById('server-differences')");
+  assert.equal(changes().at(-1).digest, 'f'.repeat(64));
+  await click('Check again');
+  await wait(says('Everything matches what is stored.'));
 
   // Every refusal keeps what was typed.
   await fill('server-name', 'Linden Staff');

@@ -440,7 +440,7 @@ fn Addresses(page: Page, notice: RwSignal<&'static str>) -> impl IntoView {
                 </button>
             </div>
             <p id="server-check-notice" role="status" class="text-sm font-medium text-emerald-700 empty:hidden dark:text-emerald-300">
-                {move || if same() { "All addresses match what is stored." } else { notice.get() }}
+                {move || if same() { "Everything matches what is stored." } else { notice.get() }}
             </p>
             <Show when=move || error.with(Option::is_some)>
                 <p class="text-sm font-medium">"The check failed. Nothing was changed, and sign-in still uses the addresses below."</p>
@@ -466,14 +466,14 @@ fn News(page: Page, found: Checked) -> impl IntoView {
     let hosts = host_check(&found.server, page.hosts);
     let subjects = found.subjects;
     view! {
-        <Alert kind=AlertKind::Warning message="The server has other addresses now. Nothing changed yet: sign-in uses the current ones until you save.".to_owned() />
+        <Alert kind=AlertKind::Warning message="The server describes itself differently now. Nothing changed yet: sign-in uses the current values until you save.".to_owned() />
         {differences}
         {token.map(|message| view! { <Alert kind=AlertKind::Warning message quiet=true /> })}
         <SubjectsNotice subjects />
         {hosts}
         <div class="flex flex-wrap justify-end gap-3">
-            <button type="button" class=SECONDARY on:click=move |_| page.found.set(None)>"Keep current addresses"</button>
-            <Button button_type="button" on_click=move |_| submit_settings()>"Save new addresses"</Button>
+            <button type="button" class=SECONDARY on:click=move |_| page.found.set(None)>"Keep current values"</button>
+            <Button button_type="button" on_click=move |_| submit_settings()>"Save new values"</Button>
         </div>
     }
 }
@@ -571,7 +571,7 @@ fn SettingsForm(
             <AccessFields draft=page.access has_domains=Signal::derive(move || page.has_domains()) disabled signup />
             <p id="server-notice" class="text-sm font-medium text-emerald-700 empty:hidden dark:text-emerald-300" role="status">{move || notice.get()}</p>
             <Show when=move || unconfirmed.get() && !page.hosts.get()>
-                <Alert kind=AlertKind::Error message="Confirm the other hosts above first, or keep the current addresses.".to_owned() />
+                <Alert kind=AlertKind::Error message="Confirm the other hosts above first, or keep the current values.".to_owned() />
             </Show>
             <Refusal id="server-save-error" error />
             <Show when=move || page.outdated.get()>

@@ -79,6 +79,8 @@ pub(crate) struct ServerFacts {
     other_hosts: Vec<String>,
     #[schema(value_type = String)]
     client_auth: ClientAuthentication,
+    /// Whether it names itself (`iss`) when it sends people back. Then every answer has to.
+    names_issuer: bool,
     /// The claim that has to be `true` before an address counts: `email_verified` or `xms_edov`.
     address_proof: &'static str,
 }
@@ -205,7 +207,7 @@ pub(super) fn view(stored: &Stored, used: Use) -> Option<AddedServer> {
     Some(AddedServer {
         revision: version(stored),
         domains: used.domains,
-        server: addresses.facts(added.client_auth),
+        server: addresses.facts(added.client_auth, added.names_issuer),
         pairwise: added.pairwise,
         checked_at: added.checked_at,
         connected: used.connected,
@@ -249,7 +251,7 @@ impl<'a> Addresses<'a> {
         .collect()
     }
 
-    fn facts(&self, client_auth: ClientAuthentication) -> ServerFacts {
+    fn facts(&self, client_auth: ClientAuthentication, names_issuer: bool) -> ServerFacts {
         let own = host(self.issuer);
         let mut other_hosts = hosts([
             Some(self.authorization),
@@ -266,6 +268,7 @@ impl<'a> Addresses<'a> {
             userinfo_endpoint: self.userinfo.map(str::to_owned),
             other_hosts,
             client_auth,
+            names_issuer,
             address_proof: match settings::proof(self.issuer) {
                 Claim::Verified => "email_verified",
                 Claim::DomainOwner => "xms_edov",
@@ -549,7 +552,7 @@ pub(crate) async fn check_provider(
         }
         let digest = found.digest().map_err(|error| storage("check", &error))?;
         Ok(CheckedServer {
-            server: Addresses::found(&found).facts(found.client_auth),
+            server: Addresses::found(&found).facts(found.client_auth, found.names_issuer),
             subjects: found.subjects,
             digest,
         })

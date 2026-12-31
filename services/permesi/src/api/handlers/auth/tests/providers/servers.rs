@@ -183,6 +183,7 @@ async fn added_server_check_shows_what_would_be_used() -> Result<()> {
         ("userinfo_endpoint", json!("https://sso.example.test/me")),
         ("other_hosts", json!(["token.example.net"])),
         ("client_auth", json!("post")),
+        ("names_issuer", json!(false)),
         ("address_proof", json!("email_verified")),
         ("subjects", json!("both")),
     ] {
@@ -327,6 +328,7 @@ async fn added_server_is_stored_with_its_first_rules() -> Result<()> {
             json!([{"domain":"acme.example","accounts":0,"rules":2}]),
         ),
         ("/custom/server/other_hosts", json!(["token.example.net"])),
+        ("/custom/server/names_issuer", json!(false)),
         ("/custom/pairwise", json!(false)),
         ("/custom/rules", json!(2)),
     ] {
@@ -628,6 +630,38 @@ async fn added_server_changes_without_moving_the_secret() -> Result<()> {
         lab.text(replaced).await?,
         "addtrue changefalse changefalse changefalse changefalse changetrue changefalse"
     );
+    Ok(())
+}
+
+/// A server that stops or starts naming itself has to be seen: its answers are refused until the
+/// new value is stored.
+#[tokio::test]
+async fn added_server_shows_and_takes_over_whether_it_names_itself() -> Result<()> {
+    let lab = Lab::recent().await?;
+    assert_eq!(lab.add(json!({})).await?.0, StatusCode::CREATED);
+    for names in [true, false] {
+        let published =
+            document(json!({ "authorization_response_iss_parameter_supported": names }));
+        lab.publishes(ISSUER, &published).await;
+        let again = json!({"address":ISSUER,"provider":"oidc_acme"});
+        let (status, checked) = lab.send("POST", CHECK, Some(again)).await?;
+        assert_eq!(status, StatusCode::OK, "{checked}");
+        assert_eq!(checked.get("names_issuer"), Some(&json!(names)));
+        let before = lab.text("SELECT names_issuer::text FROM identity_providers");
+        assert_eq!(
+            before.await?,
+            (!names).to_string(),
+            "a check stores nothing"
+        );
+        let (status, body) = lab
+            .change(json!({ "digest": checked.get("digest") }))
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body.pointer("/custom/server/names_issuer"),
+            Some(&json!(names))
+        );
+    }
     Ok(())
 }
 
