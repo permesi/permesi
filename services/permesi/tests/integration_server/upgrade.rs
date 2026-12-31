@@ -49,17 +49,20 @@ session AS (
 ), application AS (
     INSERT INTO applications (name, access, issuer, created_by)
     SELECT 'Example shop', 'assigned', 'https://issuer.example', id FROM alice RETURNING id
+), client AS (
+    INSERT INTO oauth_clients (application_id, name, client_type, updated_at)
+    SELECT id, kind, kind, now() - INTERVAL '1 day' FROM application, unnest('{public,confidential}'::text[]) kind
 )
 INSERT INTO application_users (application_id, user_id, status, assigned_by)
 SELECT application.id, alice.id, 'allowed', alice.id FROM application, alice";
 
-/// The rows of every table that holds any, without their order and without a column that 0.7.1 did
-/// not have.
+/// The rows of every table that holds any, without their order and without the columns that
+/// older releases did not have.
 const CONTENT: &str = "
 SELECT string_agg(concat_ws(' ', relname, rows), E'\n' ORDER BY relname) FILTER (WHERE rows <> '-')
 FROM pg_class, LATERAL (SELECT (xpath('/row/rows/text()', query_to_xml(format(
     'SELECT coalesce(md5(string_agg(entry::text, '','' ORDER BY entry::text)), ''-'') AS rows
-     FROM (SELECT to_jsonb(stored) - ''from_origin'' AS entry FROM %I AS stored) AS stored',
+     FROM (SELECT to_jsonb(stored) - ''from_origin'' - ''auth_method'' AS entry FROM %I AS stored) AS stored',
     relname), false, true, '')))[1]::text AS rows) AS content
 WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')
     AND relname <> 'schema_revisions'";
@@ -222,6 +225,12 @@ async fn upgrade_keeps_a_used_database_and_it_serves() -> Result<()> {
 
     let after: String = sqlx::query_scalar(CONTENT).fetch_one(&mut admin).await?;
     assert_eq!(after, before, "the upgrade changed stored data");
+    let methods: Vec<String> = sqlx::query_scalar(
+        "SELECT concat_ws(' ', client_type, auth_method) FROM oauth_clients ORDER BY client_type",
+    )
+    .fetch_all(&mut admin)
+    .await?;
+    assert_eq!(methods, ["confidential client_secret_basic", "public none"]);
     let upgraded: Vec<String> = sqlx::query_scalar(DEFINITIONS)
         .fetch_all(&mut admin)
         .await?;

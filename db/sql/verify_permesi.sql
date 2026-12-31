@@ -310,7 +310,8 @@ BEGIN
         AND indisunique AND indisvalid AND indpred IS NOT NULL) THEN
         RAISE EXCEPTION 'missing unique current credential index';
     END IF;
-    FOREACH protection IN ARRAY ARRAY['protect_oauth_client_secret','initialize_oauth_client_secret','limit_oauth_client_secret_overlap'] LOOP
+    FOREACH protection IN ARRAY ARRAY['protect_oauth_client_secret','initialize_oauth_client_secret','limit_oauth_client_secret_overlap',
+        'require_secret_method_of_oauth_client'] LOOP
         IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='oauth_client_secrets'::regclass
             AND tgname=protection AND tgenabled='O' AND NOT tgisinternal) THEN
             RAISE EXCEPTION 'missing credential protection: %',protection;
@@ -893,6 +894,7 @@ BEGIN
         OR has_column_privilege(pg_temp.runtime_role(),'applications','created_by','UPDATE')
         OR has_column_privilege(pg_temp.runtime_role(),'oauth_clients','application_id','UPDATE')
         OR has_column_privilege(pg_temp.runtime_role(),'oauth_clients','client_type','UPDATE')
+        OR has_column_privilege(pg_temp.runtime_role(),'oauth_clients','auth_method','UPDATE')
         OR NOT has_table_privilege(pg_temp.runtime_role(),'application_users','DELETE')
         OR has_column_privilege(pg_temp.runtime_role(),'application_users','user_id','UPDATE')
         OR has_column_privilege(pg_temp.runtime_role(),'application_users','application_id','UPDATE')
@@ -1471,6 +1473,45 @@ BEGIN
                 'https://issuer.test', clock_timestamp(), clock_timestamp()+interval '5 minutes',
                 clock_timestamp()+interval '5 minutes', ARRAY['openid'], authorization_revision
                 FROM users WHERE id = account;
+    END LOOP;
+END $$;
+
+-- Each client has one way to authenticate, which follows from its kind when nobody names it. Only a
+-- client that uses a secret can get one.
+DO $$
+DECLARE
+    account UUID;
+    app UUID;
+    kind TEXT;
+    client UUID;
+    method TEXT;
+BEGIN
+    INSERT INTO users (email, opaque_registration_record, status)
+        VALUES ('method-'||uuidv4()::text||'@test.invalid', decode('01','hex'), 'active')
+        RETURNING id INTO account;
+    INSERT INTO applications (name, access, issuer, created_by)
+        VALUES ('Method check', 'everyone', 'https://issuer.test', account) RETURNING id INTO app;
+    FOREACH kind IN ARRAY ARRAY['public','confidential'] LOOP
+        INSERT INTO oauth_clients (application_id, name, client_type) VALUES (app, 'Method check '||kind, kind)
+            RETURNING id, auth_method INTO client, method;
+        IF method <> (CASE kind WHEN 'public' THEN 'none' ELSE 'client_secret_basic' END) THEN
+            RAISE EXCEPTION 'a % client got the method %', kind, method;
+        END IF;
+        FOREACH method IN ARRAY ARRAY['none','client_secret_basic','other'] LOOP
+            CONTINUE WHEN method = CASE kind WHEN 'public' THEN 'none' ELSE 'client_secret_basic' END;
+            BEGIN
+                UPDATE oauth_clients SET auth_method=method WHERE id=client;
+                RAISE EXCEPTION 'a % client took the method %', kind, method;
+            EXCEPTION WHEN check_violation THEN NULL; END;
+        END LOOP;
+        BEGIN
+            INSERT INTO oauth_client_secrets (client_id, secret_hash) VALUES (client, '$argon2id$check');
+            IF kind = 'public' THEN
+                RAISE EXCEPTION 'a public client got a secret';
+            END IF;
+        EXCEPTION WHEN check_violation THEN
+            IF kind <> 'public' OR SQLERRM <> 'The client does not authenticate with a secret' THEN RAISE; END IF;
+        END;
     END LOOP;
 END $$;
 

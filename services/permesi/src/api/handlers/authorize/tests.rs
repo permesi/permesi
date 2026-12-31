@@ -505,7 +505,7 @@ async fn authorize_scope_pkce_and_oidc_policy_fail_closed() -> Result<()> {
         protocol_error(&f.start(&[(key, value)]).await?, "invalid_request")?;
     }
     // Confidential clients cannot turn off PKCE either.
-    sqlx::query("UPDATE oauth_clients SET client_type='confidential' WHERE id=$1")
+    sqlx::query("UPDATE oauth_clients SET client_type='confidential',auth_method='client_secret_basic' WHERE id=$1")
         .bind(f.client_internal)
         .execute(&f.pool)
         .await?;
@@ -513,7 +513,7 @@ async fn authorize_scope_pkce_and_oidc_policy_fail_closed() -> Result<()> {
         &f.start(&[("code_challenge", None)]).await?,
         "invalid_request",
     )?;
-    sqlx::query("UPDATE oauth_clients SET client_type='public' WHERE id=$1")
+    sqlx::query("UPDATE oauth_clients SET client_type='public',auth_method='none' WHERE id=$1")
         .bind(f.client_internal)
         .execute(&f.pool)
         .await?;

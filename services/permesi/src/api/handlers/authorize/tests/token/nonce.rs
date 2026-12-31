@@ -195,7 +195,7 @@ async fn nonce_is_needed_again_once_the_client_is_public() -> Result<()> {
         .bind(t.f.client_internal)
         .execute(&t.f.pool)
         .await?;
-    sqlx::query("UPDATE oauth_clients SET client_type='public' WHERE id=$1")
+    sqlx::query("UPDATE oauth_clients SET client_type='public',auth_method='none' WHERE id=$1")
         .bind(t.f.client_internal)
         .execute(&t.f.pool)
         .await?;

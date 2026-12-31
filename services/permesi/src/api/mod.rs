@@ -439,7 +439,7 @@ fn initialize_mfa(required: bool, pepper: Vec<u8>) -> Result<auth::mfa::MfaConfi
 
 /// The revision `db/sql/02_permesi.sql` records. Raise both with the first schema change after
 /// a release.
-const SCHEMA_REVISION: i32 = 10;
+const SCHEMA_REVISION: i32 = 11;
 
 /// Refuses a database that lacks what this version writes to. Otherwise the service would
 /// report ready and then fail every application change, user deletion and avatar upload.
@@ -484,6 +484,8 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
                 AND attname='human' AND NOT attisdropped)
             AND COALESCE(has_table_privilege(to_regclass('public.user_origins'),'INSERT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.entry_rules'),'INSERT'),false)
+            AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.oauth_clients')
+                AND attname='auth_method' AND attnotnull AND NOT attisdropped)
             AND COALESCE(has_function_privilege(to_regprocedure('public.end_lost_entry(uuid,bigint)'),'EXECUTE'),false)",
     )
     .fetch_one(pool)

@@ -20,7 +20,11 @@ use super::{
     request::{AuthorizationInput, RequestedScope, ValidatedRequest, lacks_required_nonce},
 };
 use crate::api::handlers::auth::activity;
-use crate::oauth::{client::ClientType, config::OAuthConfig, redirect_uri::RedirectUri};
+use crate::oauth::{
+    client::{AuthMethod, ClientType},
+    config::OAuthConfig,
+    redirect_uri::RedirectUri,
+};
 
 /// Active client and application resolved from PostgreSQL, never a browser-selected resource.
 pub(crate) struct ClientContext {
@@ -29,6 +33,8 @@ pub(crate) struct ClientContext {
     /// Audience of every access token for this application.
     pub audience: String,
     pub client_type: ClientType,
+    /// `None` for a method this version does not know, which no request can match.
+    pub auth_method: Option<AuthMethod>,
     pub client_name: String,
     pub application_name: String,
 }
@@ -396,8 +402,8 @@ pub(crate) async fn lock_client(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(unknown)?;
-    let (id, client_type, client_name): (Uuid, String, String) = sqlx::query_as(
-        "SELECT id,client_type,name FROM oauth_clients WHERE client_id=$1 AND application_id=$2
+    let (id, client_type, auth_method, client_name): (Uuid, String, String, String) = sqlx::query_as(
+        "SELECT id,client_type,auth_method,name FROM oauth_clients WHERE client_id=$1 AND application_id=$2
          AND disabled_at IS NULL AND deleted_at IS NULL FOR SHARE",
     )
     .bind(public_id)
@@ -415,6 +421,7 @@ pub(crate) async fn lock_client(
         application_id,
         audience,
         client_type,
+        auth_method: AuthMethod::parse(&auth_method),
         client_name,
         application_name,
     })

@@ -13,12 +13,19 @@ Confidential clients authenticate with HTTP Basic: form-encode the client ID and
 secret separately, join them with a colon, and standard-base64 encode the result,
 as specified by [RFC 6749](https://www.rfc-editor.org/rfc/rfc6749.html#section-2.3.1).
 A repeated nonempty body ID must match the Basic ID. Empty parameters are absent;
-unrecognized extensions are ignored as RFC 6749 requires. Body client secrets,
-duplicate parameters, multiple authentication headers, ambiguous encoding, scope on code exchange,
+unrecognized extensions are ignored as RFC 6749 requires.
+Duplicate parameters, multiple authentication headers, ambiguous encoding, scope on code exchange,
 are rejected. Unimplemented resource/audience extensions are ignored;
 the audience of the client's application always applies. Ignored extensions never affect
 the code's saved authority. Session cookies and internal Principal permissions confer no token authority.
 S256 remains mandatory for both client types; neither secrets nor rotation bypass PKCE.
+Each client has one registered way to authenticate, `oauth_clients.auth_method`: `none` for a public
+client and `client_secret_basic` for a confidential one. `/token`, `/revoke` and `/introspect` first
+determine what a request presented and compare it with that, before any secret is checked. No other
+way is tried afterwards. A difference is `invalid_client`, and the log names the client, the presented
+and the expected method. A secret (`client_secret`) or a signed assertion (`client_assertion`) in the
+form is no method of any client: `invalid_client`, without looking the client up. Two ways in one
+request are an `invalid_request`.
 Native/back-channel clients use this endpoint independently of browser sessions. Browser
 cross-origin access follows the existing configured CORS boundary; no wildcard is added.
 

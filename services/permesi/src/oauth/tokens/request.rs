@@ -1,7 +1,7 @@
 //! Strict exchange/revocation forms and Basic authentication before database authority checks.
 //!
 //! Flow Overview: reject duplicates, ambiguous encoding and unsupported authority inputs,
-//! ignore unknown extensions, select one authentication method, and retain bearer material in redacted
+//! ignore unknown extensions, tell which one way of authenticating was used, and retain bearer material in redacted
 //! secret types. Application, scope and session claims are never accepted from this form.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 use super::TokenError;
+use crate::oauth::client::AuthMethod;
 
 /// Disjoint supported grants; bearer values deliberately cannot be formatted or serialized.
 pub(crate) enum TokenRequest {
@@ -52,6 +53,14 @@ impl ClientAuthentication {
             Self::Basic { client, .. } | Self::Public(client) => *client,
         }
     }
+
+    /// What was presented, to compare with the registered method before any secret is checked.
+    pub(crate) const fn method(&self) -> AuthMethod {
+        match self {
+            Self::Basic { .. } => AuthMethod::ClientSecretBasic,
+            Self::Public(_) => AuthMethod::None,
+        }
+    }
 }
 
 /// Parses one bounded form and authentication mechanism, ignoring unrecognized extensions.
@@ -62,12 +71,7 @@ pub(crate) fn parse(
 ) -> Result<(TokenRequest, ClientAuthentication), TokenError> {
     let mut fields = parse_fields(headers, body)?;
     let grant = take(&mut fields, "grant_type")?;
-    let client = fields
-        .remove("client_id")
-        .filter(|s| !s.is_empty())
-        .map(|s| client_id(&s))
-        .transpose()?;
-    let auth = authentication(headers, client)?;
+    let auth = authentication(headers, &mut fields)?;
     let request = grant_request(&mut fields, &grant)?;
     Ok((request, auth))
 }
@@ -79,12 +83,7 @@ pub(crate) fn parse_revocation(
     body: &[u8],
 ) -> Result<(RevocationRequest, ClientAuthentication), TokenError> {
     let mut fields = parse_fields(headers, body)?;
-    let client = fields
-        .remove("client_id")
-        .filter(|s| !s.is_empty())
-        .map(|s| client_id(&s))
-        .transpose()?;
-    let auth = authentication(headers, client)?;
+    let auth = authentication(headers, &mut fields)?;
     let token = take(&mut fields, "token")?;
     Ok((
         RevocationRequest {
@@ -94,7 +93,7 @@ pub(crate) fn parse_revocation(
     ))
 }
 
-/// Applies the same strict encoding and credential-transport rules to exchange and revocation.
+/// Applies the same strict encoding rules to exchange and revocation.
 fn parse_fields(headers: &HeaderMap, body: &[u8]) -> Result<BTreeMap<String, String>, TokenError> {
     let content = headers.get_all(CONTENT_TYPE).iter().collect::<Vec<_>>();
     if content.len() != 1
@@ -121,12 +120,6 @@ fn parse_fields(headers: &HeaderMap, body: &[u8]) -> Result<BTreeMap<String, Str
         {
             return Err(TokenError::InvalidRequest);
         }
-    }
-    if fields
-        .get("client_secret")
-        .is_some_and(|value| !value.is_empty())
-    {
-        return Err(TokenError::InvalidRequest);
     }
     Ok(fields)
 }
@@ -200,11 +193,31 @@ fn client_id(input: &str) -> Result<Uuid, TokenError> {
 }
 
 /// Supports RFC 6749 Basic form-encoded components and public `none` only.
-/// A conflicting body identifier or a second Authorization header is rejected.
+/// A conflicting body identifier or a second way to authenticate is an invalid request. A secret or
+/// a signed assertion in the form is no method of any client, so it is refused without a lookup.
 fn authentication(
     headers: &HeaderMap,
-    body_client: Option<Uuid>,
+    fields: &mut BTreeMap<String, String>,
 ) -> Result<ClientAuthentication, TokenError> {
+    let present = |names: &[&str]| {
+        names
+            .iter()
+            .any(|name| fields.get(*name).is_some_and(|value| !value.is_empty()))
+    };
+    let in_form = [
+        present(&["client_secret"]),
+        present(&["client_assertion", "client_assertion_type"]),
+    ];
+    match in_form.iter().filter(|used| **used).count() {
+        0 => {}
+        1 if !headers.contains_key(AUTHORIZATION) => return Err(TokenError::InvalidClient),
+        _ => return Err(TokenError::InvalidRequest),
+    }
+    let body_client = fields
+        .remove("client_id")
+        .filter(|s| !s.is_empty())
+        .map(|s| client_id(&s))
+        .transpose()?;
     let mut values = headers.get_all(AUTHORIZATION).iter();
     let Some(header) = values.next() else {
         return body_client
@@ -343,7 +356,6 @@ mod tests {
             format!("client_id={id}&token=one&token=two"),
             format!("client_id={id}&token=%ZZ"),
             format!("client_id={id}&token="),
-            format!("client_id={id}&token=opaque&client_secret=other"),
         ] {
             assert!(matches!(
                 parse_revocation(&headers(), body.as_bytes()),
@@ -354,6 +366,49 @@ mod tests {
             parse_revocation(&headers(), b"token=opaque"),
             Err(TokenError::InvalidClient)
         ));
+    }
+
+    /// A secret or an assertion in the form is another method and not a malformed request; two
+    /// methods at once are one.
+    #[test]
+    fn client_authentication_names_exactly_one_method() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        let mut basic = headers();
+        basic.insert(
+            AUTHORIZATION,
+            format!("Basic {}", STANDARD.encode(format!("{id}:secret")))
+                .parse()
+                .unwrap(),
+        );
+        let outcome = |headers: &HeaderMap, extra: &str| {
+            let extra = format!("client_id={id}&{extra}");
+            let token = parse(headers, body(&extra).as_bytes()).map(|(_, auth)| auth.method());
+            let revocation = format!("token=opaque&{extra}");
+            assert_eq!(
+                token,
+                parse_revocation(headers, revocation.as_bytes()).map(|(_, auth)| auth.method())
+            );
+            token
+        };
+        for absent in [
+            "",
+            "client_secret=&client_assertion=&client_assertion_type=",
+        ] {
+            assert_eq!(outcome(&headers(), absent), Ok(AuthMethod::None));
+            assert_eq!(outcome(&basic, absent), Ok(AuthMethod::ClientSecretBasic));
+        }
+        for form in [
+            "client_secret=other",
+            "client_assertion=a.b.c",
+            "client_assertion_type=x",
+        ] {
+            assert_eq!(outcome(&headers(), form), Err(TokenError::InvalidClient));
+            assert_eq!(outcome(&basic, form), Err(TokenError::InvalidRequest));
+        }
+        assert_eq!(
+            outcome(&headers(), "client_secret=other&client_assertion=a.b.c"),
+            Err(TokenError::InvalidRequest)
+        );
     }
 
     /// Unknown extensions have no authority; RFC 6749 requires ignoring them.

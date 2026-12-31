@@ -30,14 +30,14 @@ END $$;
 
 -- Which schema a database has. The first schema change after a release raises the revision here,
 -- in upgrade_permesi.sql and in the service (SCHEMA_REVISION). 0.7.0 is revision 3, 0.7.1 is 4,
--- 0.7.2 is 5, 0.7.3 is 6, 0.7.4 is 7, 0.7.5 is 8, 0.7.6 is 9, the version after it is 10.
+-- 0.7.2 is 5, 0.7.3 is 6, 0.7.4 is 7, 0.7.5 is 8, 0.7.6 is 9, 0.7.7 is 10, the version after it is 11.
 CREATE TABLE IF NOT EXISTS schema_revisions (
     revision INTEGER PRIMARY KEY CHECK (revision > 0),
     applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 10) THEN
+    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 11) THEN
         RAISE EXCEPTION 'The database schema is newer than this file: use the SQL of the installed release';
     END IF;
 END $$;
@@ -633,6 +633,8 @@ CREATE TABLE IF NOT EXISTS oauth_clients (
     name TEXT NOT NULL CHECK (char_length(name) BETWEEN 1 AND 255)
         CHECK (name = TRIM(name) AND name !~ '[[:cntrl:]]'),
     client_type TEXT NOT NULL CHECK (client_type IN ('public', 'confidential')),
+    -- The only way this client may authenticate.
+    auth_method TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     disabled_at TIMESTAMPTZ,
@@ -650,6 +652,35 @@ CREATE UNIQUE INDEX IF NOT EXISTS oauth_clients_application_name_active_idx
 CREATE INDEX IF NOT EXISTS oauth_clients_application_idx ON oauth_clients (application_id);
 CREATE INDEX IF NOT EXISTS oauth_clients_application_created_idx
     ON oauth_clients (application_id, created_at DESC, id DESC) WHERE deleted_at IS NULL;
+
+-- Clients from before this column keep what they use. Changing the type to itself fills the column
+-- without an UPDATE, whose trigger would give every client a new updated_at.
+ALTER TABLE oauth_clients ADD COLUMN IF NOT EXISTS auth_method TEXT;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM oauth_clients WHERE auth_method IS NULL) THEN
+        ALTER TABLE oauth_clients ALTER COLUMN auth_method TYPE TEXT USING COALESCE(auth_method,
+            CASE client_type WHEN 'public' THEN 'none' ELSE 'client_secret_basic' END);
+    END IF;
+END $$;
+ALTER TABLE oauth_clients ALTER COLUMN auth_method SET NOT NULL;
+ALTER TABLE oauth_clients DROP CONSTRAINT IF EXISTS oauth_clients_auth_method_check;
+ALTER TABLE oauth_clients ADD CONSTRAINT oauth_clients_auth_method_check CHECK (
+    auth_method IN ('none', 'client_secret_basic') AND (auth_method = 'none') = (client_type = 'public'));
+
+-- Permesi 0.7.6 does not know the column and still has to be able to add clients after a rollback.
+CREATE OR REPLACE FUNCTION fill_oauth_client_auth_method() RETURNS TRIGGER
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+BEGIN
+    IF NEW.auth_method IS NULL THEN
+        NEW.auth_method := CASE NEW.client_type WHEN 'public' THEN 'none' ELSE 'client_secret_basic' END;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS fill_oauth_client_auth_method ON oauth_clients;
+CREATE TRIGGER fill_oauth_client_auth_method BEFORE INSERT ON oauth_clients
+    FOR EACH ROW EXECUTE FUNCTION fill_oauth_client_auth_method();
 
 -- Confidential credentials contain high-entropy material; only salted Argon2id PHC
 -- hashes persist. Client row locks serialize creation, overlap rotation and revocation.
@@ -699,6 +730,24 @@ $$;
 DROP TRIGGER IF EXISTS initialize_oauth_client_secret ON oauth_client_secrets;
 CREATE TRIGGER initialize_oauth_client_secret BEFORE INSERT ON oauth_client_secrets
     FOR EACH ROW EXECUTE FUNCTION initialize_oauth_client_secret();
+
+-- Only a client that authenticates with a secret may have one. The lock waits for a change of the
+-- method that is not committed yet. An older version adds secrets without looking at the method.
+CREATE OR REPLACE FUNCTION require_secret_method_of_oauth_client() RETURNS TRIGGER
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+DECLARE
+    registered TEXT;
+BEGIN
+    SELECT auth_method INTO registered FROM oauth_clients WHERE id=NEW.client_id FOR SHARE;
+    IF registered IS DISTINCT FROM 'client_secret_basic' THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'The client does not authenticate with a secret';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS require_secret_method_of_oauth_client ON oauth_client_secrets;
+CREATE TRIGGER require_secret_method_of_oauth_client BEFORE INSERT ON oauth_client_secrets
+    FOR EACH ROW EXECUTE FUNCTION require_secret_method_of_oauth_client();
 
 CREATE INDEX IF NOT EXISTS oauth_client_secrets_active_idx
     ON oauth_client_secrets (client_id) WHERE revoked_at IS NULL;
@@ -2956,6 +3005,7 @@ BEGIN
             entry_rule_matches(UUID,UUID),instance_admits(UUID),entry_allowed(UUID),own_sign_in_allowed(UUID),
             session_allowed(UUID),company_deadline(UUID),end_lost_entry(),end_lost_entry(UUID,BIGINT) FROM PUBLIC;
         REVOKE ALL ON FUNCTION protect_identity_provider(),limit_company_session(),refuse_company_password(),refuse_company_with_password() FROM PUBLIC;
+        REVOKE ALL ON FUNCTION fill_oauth_client_auth_method(),require_secret_method_of_oauth_client() FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION application_access_allowed(UUID,UUID),application_permits(UUID,UUID),
             entry_rule_matches(UUID,UUID),instance_admits(UUID),entry_allowed(UUID),own_sign_in_allowed(UUID),
             session_allowed(UUID),company_deadline(UUID),end_lost_entry(),end_lost_entry(UUID,BIGINT) TO permesi_runtime;
@@ -2973,4 +3023,4 @@ $policy$, 'permesi_runtime', prefix||'permesi_runtime');
 END $$;
 
 -- Last, so that it is recorded only when everything above succeeded.
-INSERT INTO schema_revisions (revision) VALUES (10) ON CONFLICT DO NOTHING;
+INSERT INTO schema_revisions (revision) VALUES (11) ON CONFLICT DO NOTHING;

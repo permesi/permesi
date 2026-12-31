@@ -2,7 +2,8 @@
 //!
 //! Public client identifiers are independent random UUIDs, never credentials. Client
 //! classification is immutable: converting between public and confidential requires
-//! a new registration. Credential management/verification is separate from token issuance.
+//! a new registration. Each client has one registered way to authenticate; every endpoint that
+//! asks for it goes through [`require_method`] first. Credential management/verification is separate from token issuance.
 
 use jiff_sqlx::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,70 @@ impl ClientType {
             Self::Confidential => "confidential",
         }
     }
+}
+
+/// The one way a client may authenticate, stored with its registration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AuthMethod {
+    /// Only its public identifier.
+    None,
+    /// Its secret, with HTTP Basic.
+    ClientSecretBasic,
+}
+
+impl AuthMethod {
+    /// The name in the database, which is also the one of the OAuth registry.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::ClientSecretBasic => "client_secret_basic",
+        }
+    }
+
+    /// What a new client of this kind uses.
+    pub(crate) const fn of(client_type: ClientType) -> Self {
+        match client_type {
+            ClientType::Public => Self::None,
+            ClientType::Confidential => Self::ClientSecretBasic,
+        }
+    }
+
+    /// Reads the stored name. A method of a newer version is not known, so that client is refused.
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        [Self::None, Self::ClientSecretBasic]
+            .into_iter()
+            .find(|method| method.as_str() == name)
+    }
+}
+
+/// Tells whether this client is active and registered for the way it authenticated, before anything
+/// checks its secret. It proves nothing yet. No other way is tried when they differ, and
+/// the log then names both, because the caller only learns that the client was refused.
+pub(crate) async fn require_method(
+    database: impl sqlx::PgExecutor<'_>,
+    client: Uuid,
+    presented: AuthMethod,
+) -> Result<bool, sqlx::Error> {
+    let registered: Option<String> = sqlx::query_scalar(
+        "SELECT auth_method FROM oauth_clients
+         WHERE client_id=$1 AND disabled_at IS NULL AND deleted_at IS NULL",
+    )
+    .bind(client)
+    .fetch_optional(database)
+    .await?;
+    let Some(registered) = registered else {
+        return Ok(false);
+    };
+    if AuthMethod::parse(&registered) == Some(presented) {
+        return Ok(true);
+    }
+    tracing::warn!(
+        client_id = %client,
+        presented = presented.as_str(),
+        expected = registered,
+        "An application did not authenticate the way it is registered for"
+    );
+    Ok(false)
 }
 
 /// Credential-free database record; HTTP responses use a separate explicit DTO.

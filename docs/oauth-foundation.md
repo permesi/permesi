@@ -65,9 +65,9 @@ The composite foreign key enforces that classification; plaintext is never persi
 The service issues 256 random bits in canonical `pcs.<credential-uuid>.<base64url>` form,
 returns plaintext once, and validates Argon2id v19, supported costs, salt and output
 before verification. Registration/metadata DTOs never include hashes or secrets.
-A supplied value cannot upgrade a public client to confidential. Client authentication
-method policy is enforced by `/token`: Basic for confidential clients and public `none`,
-both with S256 and an existing user authorization code. The machine grant is separate.
+A supplied value cannot upgrade a public client to confidential. `/token`, `/revoke` and
+`/introspect` accept only the method in the client's registration (`auth_method`): Basic for
+confidential clients and public `none`, both with S256 and an existing user authorization code. The machine grant is separate.
 
 `oauth_grants` binds one user, client, application and that application's audience. Consent first
 share-locks the application and then checks its access rule in a later statement, so it sees the

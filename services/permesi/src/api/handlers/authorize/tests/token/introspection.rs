@@ -5,14 +5,14 @@
 use super::*;
 
 /// A confidential client: the API of an application, which asks about tokens.
-struct Api {
-    client: Uuid,
+pub(super) struct Api {
+    pub(super) client: Uuid,
     secret: Uuid,
-    basic: String,
+    pub(super) basic: String,
 }
 
 impl Api {
-    async fn new(t: &TokenFixture, application: Uuid, name: &str) -> Result<Self> {
+    pub(super) async fn new(t: &TokenFixture, application: Uuid, name: &str) -> Result<Self> {
         let client = Uuid::new_v4();
         sqlx::query("INSERT INTO oauth_clients(application_id,client_id,name,client_type) VALUES($1,$2,$3,'confidential')")
             .bind(application).bind(client).bind(name).execute(&t.f.pool).await?;
@@ -66,7 +66,7 @@ impl Api {
     }
 }
 
-async fn post(
+pub(super) async fn post(
     router: &Router,
     path: &str,
     fields: &[(&str, &str)],

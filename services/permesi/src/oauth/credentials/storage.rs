@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::{AuthenticatedClient, CredentialError, SecretMetadata};
 use crate::api::mutation::{lock_application, lock_operator};
 use crate::oauth::{
-    authorization::storage::lock_client, client::ClientType, service::ApplicationContext,
+    authorization::storage::lock_client, client::AuthMethod, service::ApplicationContext,
 };
 
 /// Bounds individual lock attempts and whole statements with the configured OAuth limit.
@@ -136,7 +136,7 @@ pub(super) async fn verified_client(
             CredentialError::InvalidCredentials
         }
     })?;
-    if context.client_type != ClientType::Confidential {
+    if context.auth_method != Some(AuthMethod::ClientSecretBasic) {
         return Err(CredentialError::InvalidCredentials);
     }
     sqlx::query_scalar::<_, Uuid>("SELECT id FROM oauth_client_secrets WHERE id=$1 AND client_id=$2 AND secret_hash=$3 FOR SHARE")

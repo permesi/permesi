@@ -136,6 +136,11 @@ that for public clients. `openid` alone decides whether a code leads to an ID to
 It also adds `end_lost_entry(start, portion)`, which ends what a limited number of accounts lost. The
 service calls it for one portion after the other, and `end_lost_entry()` for the cleanup does all at once.
 
+Revision 11 adds `oauth_clients.auth_method`, the one way a client may authenticate. Existing clients get
+the way they use. 0.7.6 does not know the column; when it adds a client, a trigger fills it from the
+kind. Another trigger refuses a secret for a client that does not authenticate with one. The service
+cannot change the method.
+
 Revision 9 prepares `identity_providers` for servers that operators add; the service can't add one
 yet. Their `provider` starts with `oidc_`, and they need every new column except `userinfo_endpoint`.
 All other rows have none of them. `address` is the exact issuer, which only one added server can have.

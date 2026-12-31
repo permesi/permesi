@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::{
     ValidationError,
-    client::{Client, ClientConfiguration},
+    client::{AuthMethod, Client, ClientConfiguration},
     redirect_uri::RedirectUri,
     scope::{ApplicationScope, OAuthScope, PROTOCOL_SCOPES, ScopeRecord},
 };
@@ -163,9 +163,10 @@ pub(super) async fn insert_client(
 ) -> Result<Client, Error> {
     let scope_ids = resolve_scope_ids(tx, context, &config.scopes).await?;
     let client = sqlx::query_as::<_, Client>(
-        "INSERT INTO oauth_clients (application_id, name, client_type) VALUES ($1, $2, $3) RETURNING *",
+        "INSERT INTO oauth_clients (application_id, name, client_type, auth_method) VALUES ($1, $2, $3, $4) RETURNING *",
     )
     .bind(context.application_id).bind(config.name).bind(config.client_type.as_str())
+    .bind(AuthMethod::of(config.client_type).as_str())
     .fetch_one(&mut **tx).await?;
     write_redirects(tx, client.id, &config.redirects).await?;
     write_scopes(tx, context, client.id, &scope_ids).await?;

@@ -674,9 +674,13 @@ async fn runtime_cannot_leave_out_the_nonce_of_a_public_client() -> Result<()> {
         SELECT client_id,application_id,audience,redirect_uri,scope_ids,scope_names,code_challenge,prompt,
             issuer,browser_hash,statement_timestamp()+INTERVAL '5 minutes'
         FROM oauth_authorization_requests WHERE nonce IS NOT NULL";
-    for (kind, stored) in [("public", false), ("confidential", true)] {
-        sqlx::query("UPDATE oauth_clients SET client_type=$1")
+    for (kind, method, stored) in [
+        ("public", "none", false),
+        ("confidential", "client_secret_basic", true),
+    ] {
+        sqlx::query("UPDATE oauth_clients SET client_type=$1,auth_method=$2")
             .bind(kind)
+            .bind(method)
             .execute(&mut admin)
             .await?;
         sqlx::query("SET ROLE permesi_runtime")
@@ -696,5 +700,51 @@ async fn runtime_cannot_leave_out_the_nonce_of_a_public_client() -> Result<()> {
         }
         sqlx::query("RESET ROLE").execute(&mut admin).await?;
     }
+    Ok(())
+}
+
+/// An older version adds a secret to any confidential client. It has to wait for a change of the
+/// method that is not committed yet, and is refused when the client no longer uses a secret.
+#[tokio::test]
+async fn runtime_adds_no_secret_to_a_client_that_authenticates_otherwise() -> Result<()> {
+    let (postgres, mut admin) = database().await?;
+    receipt_fixture(&mut admin).await?;
+    let client: Uuid = sqlx::query_scalar(
+        "INSERT INTO oauth_clients(application_id,name,client_type)
+         SELECT id,'Keys','confidential' FROM applications RETURNING id",
+    )
+    .fetch_one(&mut admin)
+    .await?;
+    let mut runtime =
+        PgConnection::connect_with(&runtime_options(&postgres, &mut admin).await?).await?;
+    rejected(
+        sqlx::query("UPDATE oauth_clients SET auth_method='client_secret_basic' WHERE id=$1")
+            .bind(client)
+            .execute(&mut runtime)
+            .await,
+        "42501",
+    )?;
+    let add =
+        "INSERT INTO oauth_client_secrets(client_id,secret_hash) VALUES($1,'$argon2id$check')";
+    sqlx::query(add).bind(client).execute(&mut runtime).await?;
+    sqlx::query("UPDATE oauth_client_secrets SET revoked_at=clock_timestamp()")
+        .execute(&mut runtime)
+        .await?;
+
+    // No such method exists yet.
+    sqlx::raw_sql("ALTER TABLE oauth_clients DROP CONSTRAINT oauth_clients_auth_method_check")
+        .execute(&mut admin)
+        .await?;
+    let mut change = admin.begin().await?;
+    sqlx::query("UPDATE oauth_clients SET auth_method='private_key_jwt' WHERE id=$1")
+        .bind(client)
+        .execute(&mut *change)
+        .await?;
+    let (added, ended) = tokio::join!(sqlx::query(add).bind(client).execute(&mut runtime), async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        change.commit().await
+    });
+    ended?;
+    rejected(added, "23514")?;
     Ok(())
 }

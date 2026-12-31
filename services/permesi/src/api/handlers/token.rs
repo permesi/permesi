@@ -11,6 +11,7 @@ use super::auth::{
     extract_client_ip,
 };
 use crate::oauth::{
+    client::require_method,
     credentials::{CredentialError, ReaderProof},
     oidc::OAuthState,
     tokens::{
@@ -153,6 +154,10 @@ async fn handle_introspection(
         .await
         .map_err(|_| TokenError::InvalidRequest)?;
     let (request, authentication) = request::parse_revocation(&parts.headers, &body)?;
+    if !require_method(pool, authentication.client_id(), authentication.method()).await? {
+        return Err(TokenError::InvalidClient);
+    }
+    // An application without a secret has nothing to prove that it is the one asking.
     let ClientAuthentication::Basic { client, secret } = authentication else {
         return Err(TokenError::InvalidClient);
     };

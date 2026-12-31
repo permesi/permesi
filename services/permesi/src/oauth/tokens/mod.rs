@@ -31,7 +31,7 @@ use super::{
         redemption::{RedeemedCode, RedemptionError, RedemptionInput, redeem_authorization_code},
         storage::lock_client,
     },
-    client::ClientType,
+    client::{AuthMethod, require_method},
     credentials::CredentialError,
     oidc::OAuthState,
 };
@@ -186,6 +186,9 @@ impl<'a> AuthenticatedExchange<'a> {
     ) -> std::result::Result<Self, TokenError> {
         let mut tx = service_utils::database::begin(pool).await?;
         super::locking::deadline(&mut tx, oauth.config.lock_timeout_ms).await?;
+        if !require_method(&mut *tx, auth.client_id(), auth.method()).await? {
+            return Err(TokenError::InvalidClient);
+        }
         let (client, application) = match auth {
             ClientAuthentication::Basic { client, secret } => {
                 let proof = oauth
@@ -208,7 +211,7 @@ impl<'a> AuthenticatedExchange<'a> {
                         TokenError::InvalidClient
                     }
                 })?;
-                if context.client_type != ClientType::Public {
+                if context.auth_method != Some(AuthMethod::None) {
                     return Err(TokenError::InvalidClient);
                 }
                 (client, context.application_id)

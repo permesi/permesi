@@ -827,7 +827,7 @@ async fn provider_hint_needs_a_nonce_only_from_public_clients() -> Result<()> {
     };
     let refused = ask().await?;
     assert_eq!(parameter(location(&refused)?, "error")?, "invalid_request");
-    sqlx::query("UPDATE oauth_clients SET client_type='confidential' WHERE client_id=$1")
+    sqlx::query("UPDATE oauth_clients SET client_type='confidential',auth_method='client_secret_basic' WHERE client_id=$1")
         .bind(app.client)
         .execute(lab.pool())
         .await?;

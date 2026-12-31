@@ -340,10 +340,10 @@ pub(super) async fn validation(context: &mut Context<'_>, fixture: &Fixture) -> 
         "invalid_client",
     )
     .await?;
-    for extra in [
-        ("scope", "platform:admin"),
-        ("code", "duplicate"),
-        ("client_secret", "unsafe"),
+    for (extra, error) in [
+        (("scope", "platform:admin"), "invalid_request"),
+        (("code", "duplicate"), "invalid_request"),
+        (("client_secret", "unsafe"), "invalid_client"),
     ] {
         let mut input =
             fields(&code, &client, &context.gateway.callback, &request.verifier).to_vec();
@@ -351,7 +351,7 @@ pub(super) async fn validation(context: &mut Context<'_>, fixture: &Fixture) -> 
         failure(
             context.api.token(&input, None).await?,
             StatusCode::BAD_REQUEST,
-            "invalid_request",
+            error,
         )
         .await?;
     }

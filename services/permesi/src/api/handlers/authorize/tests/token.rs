@@ -18,6 +18,7 @@ mod access;
 mod containment;
 mod introspection;
 mod logout;
+mod methods;
 mod nonce;
 mod refresh;
 mod revocation;
