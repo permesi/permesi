@@ -47,6 +47,20 @@ An access token that was already issued stays valid until it expires for a resou
 only its signature, five minutes by default. `/userinfo` and `/introspect` refuse it at once; see
 [Ending access](ending-access.md).
 
+## Who is connected
+
+*May sign in* and *is connected* are two different things. The access rule and its exceptions say who
+**may** sign in. Somebody **is connected** once they signed in and gave consent, for as long as that consent
+is valid.
+
+Operators see both on the application's page under **People**, and on a person's page the applications that
+person is connected to. Somebody who uses several clients of one application is listed once, with the date
+of their oldest valid consent. That date does not mean that they used the application lately: see
+[sign-in activity](authentication-operations.md) for that.
+
+Withdrawing consent, losing access, suspending the account, and pausing or deleting the application or the
+client all end the connection. When access comes back, the person appears again after giving new consent.
+
 ## Pausing and deleting
 
 Pausing (`disabled: true`) refuses every sign-in and ends open requests, refresh families and saved
@@ -69,6 +83,8 @@ minutes; without it the answer is `401 reauthentication_required` and nothing ch
 | `PATCH /v1/applications/{app_id}` | Changes `name`, `access` or `disabled` | for `access` and for resuming |
 | `DELETE /v1/applications/{app_id}` | Deletes it with everything it owns | yes |
 | `GET /v1/applications/{app_id}/users` | Lists the exceptions to the access rule | |
+| `GET /v1/applications/{app_id}/connections` | Lists the people who are [connected](#who-is-connected) | |
+| `GET /v1/users/{id}/applications` | Lists the applications a person is connected to | |
 | `POST /v1/applications/{app_id}/users` | Allows or blocks the account with this email address | yes |
 | `PUT /v1/applications/{app_id}/users/{user_id}` | Allows or blocks one account | yes |
 | `DELETE /v1/applications/{app_id}/users/{user_id}` | Removes an entry | yes |

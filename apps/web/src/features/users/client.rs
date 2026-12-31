@@ -2,10 +2,10 @@
 //! paths centralized and assume the backend enforces authorization.
 
 use crate::{
-    app_lib::{AppError, get_json_with_credentials},
+    app_lib::{AppError, Page, get_json_with_credentials},
     features::users::types::{
-        AvatarModeration, AvatarModerationRequest, OperatorStatus, UserDetail, UserPage,
-        UsernameModeration, WithdrawUsernameRequest,
+        AvatarModeration, AvatarModerationRequest, ConnectedApplication, OperatorStatus,
+        UserDetail, UserPage, UsernameModeration, WithdrawUsernameRequest,
     },
 };
 
@@ -59,6 +59,16 @@ pub async fn get_user(id: &str) -> Result<UserDetail, AppError> {
     }
 
     get_json_with_credentials(&format!("/v1/users/{trimmed}")).await
+}
+
+/// Fetches one page of the applications a person is connected to; only operators get it.
+pub async fn list_applications(
+    id: &str,
+    after: Option<&str>,
+) -> Result<Page<ConnectedApplication>, AppError> {
+    let id = crate::features::oauth::paths::segment(id);
+    let path = format!("/v1/users/{id}/applications");
+    get_json_with_credentials(&crate::features::oauth::paths::page_path(&path, after)).await
 }
 
 /// Updates a user's platform role.

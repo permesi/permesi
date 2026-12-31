@@ -59,7 +59,8 @@ separate account types:
 - **Administration** (platform operators, with first-operator setup available while bootstrap is open):
   - `/console/applications`: Applications, `/new` to create one, and per application the overview,
     `/people`, `/clients`, `/clients/:client_id` and `/scopes`. **Activity** opens Sign-in Activity
-    filtered to that application.
+    filtered to that application. `/people` also lists who is connected, and the page of a user
+    under `/console/users` the applications this user is connected to.
   - `/console/providers`: The [sign-in providers](../../docs/sign-in-providers.md) with the steps and the form for each registration.
     The client secret is only ever sent, never shown.
   - `/console/admin*`, `/console/users*`: Operator-only platform administration. `/console` leads operators

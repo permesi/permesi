@@ -195,6 +195,8 @@ const server=http.createServer(async(req,res)=>{
    return send(200,networkLimits);
   }
   if(p===`/v1/users/${publicId}`)return send(200,{id:publicId,email:'older@example.test',display_name:null,locale:'en-US',role:null,created_at:time,updated_at:time,last_login_at:null,login_tracking_complete:true,came_with:'Google',company:'company.example'});
+  if(p===`/v1/users/${publicId}/applications`)return send(200,{items:[{application_id:app,name:'<b>Shop</b>',connected_at:time}],next_cursor:null});
+  if(p===`/v1/users/${profileId}/applications`)return send(403,'');
   if(p===`/v1/users/${publicId}/role`)return factorsStale?send(401,{error:{code:'reauthentication_required',message:'Verify your password before this change.'}}):send(204);
   if(p===`/v1/users/${publicId}/operator`)return send(200,{designation:'disabled',pending_enable:false,requested_by_me:false,requested_by_email:null,requested_reason:null,requested_at:null,can_approve:false});
   if(p===`/v1/auth/admin/users/${profileId}/username`)return req.method==='GET'?send(200,{username:'own-name',profile_version:1,last_withdrawal:null}):send(409);
@@ -342,6 +344,7 @@ const server=http.createServer(async(req,res)=>{
    if(input.email==='nobody@example.test')return send(404,'');
    const person={user_id:personId,email:input.email,status:input.status,created_at:time};people=[person];return send(200,person);
   }
+  if(p===`${base}/connections`)return send(200,page(people.some(x=>x.status==='blocked')?[]:[{user_id:publicId,email:'older@example.test',connected_at:time}]));
   if(p===`${base}/users/${personId}`) {
    if(requireRecentApplicationAuthentication)return send(401,stale);
    if(req.method==='DELETE'){people=[];return send(204);}
@@ -840,10 +843,12 @@ try {
  await click('Cancel');requireRecentApplicationAuthentication=false;assert.equal(people.length,0);
  await click('Add person');await click('Confirm');await wait("document.querySelector('ul[aria-label=People]')?.innerText.includes('Allowed')");
  assert.equal(await evaluate("document.querySelector('#add-person').value"),'');
+ await wait("document.querySelector('ul[aria-label=\"Connected people\"]')?.innerText.includes('older@example.test')");
  await screenshots('application-people');
  await click('Block alice@example.test');await wait("document.querySelector('#access-change').innerText.includes('open sessions with this application end now')");
  assert.equal(people[0].status,'allowed','Nothing changes before the confirmation');
  await click('Confirm');await wait("document.querySelector('ul[aria-label=People]')?.innerText.includes('Blocked')");
+ await wait("document.body.innerText.includes('Nobody is connected')");
  await click('Remove alice@example.test');await click('Confirm');await wait("document.body.innerText.includes('Nobody added yet')");
  await checkApplicationRules({goto,wait,click,fill,evaluate,requests,screenshots,route,api:`/v1/applications/${app}/rules`});
  await goto(`${route}/people`);await wait("document.body.innerText.includes('Nobody added yet')");

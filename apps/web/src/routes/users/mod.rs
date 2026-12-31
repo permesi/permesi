@@ -1,5 +1,6 @@
 //! User route group re-exported by the top-level routing module.
 
+mod applications;
 mod detail;
 mod list;
 mod operator;

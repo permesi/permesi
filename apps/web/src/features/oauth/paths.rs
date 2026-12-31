@@ -127,6 +127,12 @@ impl ApplicationPaths {
         format!("{}/users", self.api())
     }
 
+    /// Returns the collection of people with valid consent.
+    #[must_use]
+    pub fn connections_api(&self) -> String {
+        format!("{}/connections", self.api())
+    }
+
     /// Returns the exception of one person.
     #[must_use]
     pub fn person_api(&self, user_id: &str) -> String {

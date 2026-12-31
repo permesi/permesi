@@ -302,12 +302,12 @@ pub(crate) async fn list(
     Ok(page(rows, |row: &Application| row.id))
 }
 
-fn limit() -> i64 {
+pub(super) fn limit() -> i64 {
     i64::try_from(PAGE_SIZE + 1).unwrap_or(i64::MAX)
 }
 
 /// Cuts the extra row that says there is another page.
-fn page<T>(mut rows: Vec<T>, id: impl Fn(&T) -> Uuid) -> (Vec<T>, Option<Uuid>) {
+pub(super) fn page<T>(mut rows: Vec<T>, id: impl Fn(&T) -> Uuid) -> (Vec<T>, Option<Uuid>) {
     let more = rows.len() > PAGE_SIZE;
     rows.truncate(PAGE_SIZE);
     let next = rows.last().filter(|_| more).map(id);

@@ -25,6 +25,7 @@ pub(crate) mod application;
 pub mod authorization;
 pub mod client;
 pub mod config;
+pub(crate) mod connections;
 pub mod credentials;
 pub mod grant;
 pub(crate) mod locking;

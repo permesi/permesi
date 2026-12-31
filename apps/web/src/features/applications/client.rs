@@ -1,8 +1,9 @@
 //! Requests to the application endpoints. The server authorizes each one independently.
 
 use super::types::{
-    AddPersonRequest, ApplicationResponse, ApplicationUser, CreateApplicationRequest,
-    CreatedApplication, PatchApplicationRequest, PersonStatus, PutPersonRequest,
+    AddPersonRequest, ApplicationResponse, ApplicationUser, ConnectedPerson,
+    CreateApplicationRequest, CreatedApplication, PatchApplicationRequest, PersonStatus,
+    PutPersonRequest,
 };
 use crate::{
     app_lib::{
@@ -47,6 +48,14 @@ pub async fn list_people(
     after: Option<&str>,
 ) -> Result<Page<ApplicationUser>, AppError> {
     get_json_with_credentials(&page_path(&paths.people_api(), after)).await
+}
+
+/// Fetches one page of the people who are connected now.
+pub async fn list_connections(
+    paths: &ApplicationPaths,
+    after: Option<&str>,
+) -> Result<Page<ConnectedPerson>, AppError> {
+    get_json_with_credentials(&page_path(&paths.connections_api(), after)).await
 }
 
 /// Allows or blocks the account with this e-mail address.

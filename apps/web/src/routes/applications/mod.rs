@@ -5,6 +5,7 @@
 //! gets its answer from the server, which checks the operator again for each request; hiding a
 //! page here protects nothing.
 
+mod connections;
 mod create;
 mod deletion;
 mod list;

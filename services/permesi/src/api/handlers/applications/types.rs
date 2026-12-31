@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::oauth::{
     application::{Access, Application, Person, PersonStatus},
     client::{Client, ClientType},
+    connections::{ConnectedApplication, ConnectedPerson},
     scope::ScopeRecord,
 };
 
@@ -138,6 +139,44 @@ impl From<Person> for ApplicationUserResponse {
             email: value.email,
             status: value.status,
             created_at: rfc3339(value.created_at),
+        }
+    }
+}
+
+/// Somebody whose consent for the application is valid.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct ConnectedPersonResponse {
+    pub user_id: String,
+    pub email: String,
+    /// When the oldest valid consent was given. Not when they last used the application.
+    pub connected_at: String,
+}
+
+impl From<ConnectedPerson> for ConnectedPersonResponse {
+    fn from(value: ConnectedPerson) -> Self {
+        Self {
+            user_id: value.user_id.to_string(),
+            email: value.email,
+            connected_at: rfc3339(value.since),
+        }
+    }
+}
+
+/// An application that a person's consent is valid for.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct ConnectedApplicationResponse {
+    pub application_id: String,
+    pub name: String,
+    /// When the oldest valid consent was given. Not when they last used the application.
+    pub connected_at: String,
+}
+
+impl From<ConnectedApplication> for ConnectedApplicationResponse {
+    fn from(value: ConnectedApplication) -> Self {
+        Self {
+            application_id: value.application_id.to_string(),
+            name: value.name,
+            connected_at: rfc3339(value.since),
         }
     }
 }

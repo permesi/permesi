@@ -13,6 +13,7 @@
 //! Answers show a client secret once, when it is created.
 
 pub(crate) mod clients;
+pub(crate) mod connections;
 pub(crate) mod credentials;
 pub(crate) mod people;
 pub(crate) mod registry;

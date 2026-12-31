@@ -349,6 +349,7 @@ async fn applications_are_managed_by_enabled_operators_only() -> Result<()> {
     let reads = [
         String::new(),
         "/users".to_owned(),
+        "/connections".to_owned(),
         "/clients".to_owned(),
         format!("/clients/{client_id}"),
         format!("/clients/{client_id}/redirect-uris"),
@@ -394,7 +395,8 @@ async fn applications_are_managed_by_enabled_operators_only() -> Result<()> {
         }
         // An ordinary account cannot tell an existing application from an unknown one.
         let unknown = format!("/v1/applications/{}", Uuid::new_v4());
-        for path in ["/v1/applications", unknown.as_str()] {
+        let connected = format!("/v1/users/{user}/applications");
+        for path in ["/v1/applications", unknown.as_str(), connected.as_str()] {
             assert_eq!(
                 request(&f.router, "GET", path, &token, None).await?.0,
                 StatusCode::FORBIDDEN
@@ -1167,6 +1169,7 @@ mod access;
 mod authority;
 mod bounds;
 mod browser;
+mod connections;
 mod credentials;
 pub(in crate::api) mod database;
 mod lifecycle;

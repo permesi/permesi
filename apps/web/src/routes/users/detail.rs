@@ -105,6 +105,7 @@ fn render_user_detail(
     let activity_id = detail.id.clone();
     let picture_id = detail.id.clone();
     let username_id = detail.id.clone();
+    let connected_id = detail.id.clone();
     let session_id = detail.id.clone();
     let session_email = detail.email.clone();
 
@@ -136,6 +137,8 @@ fn render_user_detail(
                 <super::username::UsernameCard user_id=username_id />
 
                 <super::picture::PictureCard user_id=picture_id />
+
+                <super::applications::ConnectedApplications user_id=connected_id />
 
                 <super::operator::OperatorManager user_id=operator_id email=operator_email />
 

@@ -145,3 +145,12 @@ pub struct WithdrawUsernameRequest {
     pub hold_days: u16,
     pub held_for: HeldFor,
 }
+
+/// An application that a person's consent is valid for.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ConnectedApplication {
+    pub application_id: String,
+    pub name: String,
+    /// When the oldest valid consent was given, not the last use.
+    pub connected_at: String,
+}

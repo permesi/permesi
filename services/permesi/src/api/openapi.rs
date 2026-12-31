@@ -484,6 +484,10 @@ fn application_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(applications::registry::patch_application))
         .routes(routes!(applications::registry::delete_application))
         .routes(routes!(applications::people::list_application_users))
+        .routes(routes!(
+            applications::connections::list_application_connections
+        ))
+        .routes(routes!(applications::connections::list_user_applications))
         .routes(routes!(applications::people::add_application_user))
         .routes(routes!(applications::people::put_application_user))
         .routes(routes!(applications::people::delete_application_user))

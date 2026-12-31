@@ -7,6 +7,7 @@
 //! affected sessions with this application at once. Every change needs a recent sign-in: the
 //! password dialog opens when the server asks, and the operator then repeats the change.
 
+use super::connections::ConnectedPeople;
 use crate::{
     app_lib::AppError,
     components::{
@@ -118,6 +119,7 @@ pub(crate) fn PeoplePage() -> impl IntoView {
     let reauth = RwSignal::new(false);
     let error = RwSignal::new(String::new());
     let email = RwSignal::new(String::new());
+    let decided = RwSignal::new(0_u32);
     let send = Action::new_local(move |change: &Change| {
         let change = change.clone();
         let paths = paths.get_value();
@@ -126,6 +128,7 @@ pub(crate) fn PeoplePage() -> impl IntoView {
     Effect::new(move |_| match send.value().get() {
         Some((change, Ok(()))) => {
             open.set(false);
+            decided.update(|count| *count += 1);
             match change {
                 Change::Rule(_) => changed.run(()),
                 Change::Add(..) => {
@@ -176,6 +179,7 @@ pub(crate) fn PeoplePage() -> impl IntoView {
             </Suspense>
         </section>
         <Newcomers paths />
+        <ConnectedPeople paths reload=decided.into() />
         <Dialog id="access-change" title="Change who can sign in" icon=IconName::Users open busy>
             <p class="mb-4 break-words text-sm">{move || pending.get().map(|change| change.effect(rule))}</p>
             <FormError id="access-change-error" error />

@@ -112,6 +112,15 @@ pub struct ApplicationUser {
     pub created_at: String,
 }
 
+/// A person whose consent for the application is valid.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ConnectedPerson {
+    pub user_id: String,
+    pub email: String,
+    /// When the oldest valid consent was given, not the last use.
+    pub connected_at: String,
+}
+
 /// Names a person by the address of their account.
 #[derive(Clone, Debug, Serialize)]
 pub struct AddPersonRequest {

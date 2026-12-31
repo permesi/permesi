@@ -330,6 +330,8 @@ export async function checkSignOutPerson({wait, click, requests, screenshots, pe
   const path = `/v1/users/${person}/sessions`;
   const sent = () => requests.filter(request => request.method === 'DELETE' && request.path === path).length;
   await wait(`${says('company.example')} && document.body.innerText.toLowerCase().includes('came in with')`);
+  // A name that looks like HTML stays text.
+  await wait(`document.querySelector('ul[aria-label="Connected applications"]')?.innerText.includes('<b>Shop</b>')`);
   await screenshots('person');
   await click('Sign out everywhere');
   await wait("document.getElementById('sign-out-person').innerText.includes('They can sign in again.')");
