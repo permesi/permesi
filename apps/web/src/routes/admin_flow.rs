@@ -466,13 +466,13 @@ async fn walk(test: RwSignal<Option<FlowTest>>) -> Result<(), Failure> {
     if !answer.database.ok {
         return Err((
             since,
-            "Permesi gets no answer from PostgreSQL, so nobody can sign in. Check that the server runs and accepts connections.",
+            "PostgreSQL did not answer Permesi's check in time. If that goes on, nobody can sign in. Check that the server runs and accepts connections.",
         ));
     }
     if !answer.openbao.ok {
         return Err((
             since,
-            "Permesi gets no healthy answer from OpenBao. Check that it runs and is unsealed.",
+            "Permesi got no healthy answer from OpenBao in time. Check that it runs and is unsealed.",
         ));
     }
     pass(slowest);

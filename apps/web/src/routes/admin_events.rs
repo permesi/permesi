@@ -69,10 +69,11 @@ pub(super) fn RecentEvents(monitor: AdminMonitor, infra: Signal<InfraSnapshot>) 
     });
     let known = Memo::new(move |_| {
         infra.with(|infra| {
-            infra
-                .last_good
-                .as_ref()
-                .is_some_and(|data| data.history.is_some())
+            !infra.is_stale()
+                && infra
+                    .last_good
+                    .as_ref()
+                    .is_some_and(|data| data.history.is_some())
         })
     });
     view! {
@@ -99,7 +100,7 @@ pub(super) fn RecentEvents(monitor: AdminMonitor, infra: Signal<InfraSnapshot>) 
                 if rows.is_empty() {
                     view! {
                         <p class="text-sm text-gray-600 dark:text-gray-300">
-                            {if known.get() { "Nothing went wrong in this time." } else { "Permesi has not said yet what happened." }}
+                            {if known.get() { "Nothing went wrong in this time." } else { "There is no current answer from Permesi about what happened." }}
                         </p>
                     }.into_any()
                 } else {

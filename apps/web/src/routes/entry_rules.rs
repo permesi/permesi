@@ -21,9 +21,14 @@ enum Change {
     Remove(EntryRule),
 }
 
-/// `providers` are the ones that can confirm an address; there is at least one.
+/// `providers` are the ones that can confirm an address; there is at least one. `on_change` hears of
+/// every saved rule, because removing one can end somebody's access.
 #[component]
-pub(super) fn EntryRules(owner: RuleOwner, providers: Vec<Provider>) -> impl IntoView {
+pub(super) fn EntryRules(
+    owner: RuleOwner,
+    providers: Vec<Provider>,
+    #[prop(optional)] on_change: Option<Callback<()>>,
+) -> impl IntoView {
     let everywhere = matches!(owner, RuleOwner::Provider(_));
     let owner = StoredValue::new(owner);
     let choice = RwSignal::new(providers.first().map_or_default(|first| first.id.clone()));
@@ -55,6 +60,9 @@ pub(super) fn EntryRules(owner: RuleOwner, providers: Vec<Provider>) -> impl Int
             }
             open.set(false);
             rules.refetch();
+            if let Some(on_change) = on_change {
+                on_change.run(());
+            }
         }
         Some(Err(err)) if needs_reauthentication(&err) => {
             open.set(false);

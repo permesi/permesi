@@ -361,6 +361,12 @@ fn RequestsCard(
         Some(Coping::Limiting) => (StatusTone::Warning, "Limiting".to_owned()),
         Some(Coping::Errors) => (StatusTone::Warning, "Some errors".to_owned()),
         Some(Coping::Quiet) | None => (StatusTone::Neutral, "No requests".to_owned()),
+        // The sign-ins have a card of their own; here only the requests count.
+        Some(Coping::Guessing)
+            if traffic.with(|t| t.as_ref().is_some_and(|t| t.totals.failed > 0)) =>
+        {
+            (StatusTone::Warning, "Some errors".to_owned())
+        }
         Some(Coping::Guessing | Coping::Calm) => (StatusTone::Positive, "Accepted".to_owned()),
     });
     view! {

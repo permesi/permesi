@@ -178,7 +178,7 @@ pub(crate) fn PeoplePage() -> impl IntoView {
                 }}
             </Suspense>
         </section>
-        <Newcomers paths />
+        <Newcomers paths decided />
         <ConnectedPeople paths reload=decided.into() />
         <Dialog id="access-change" title="Change who can sign in" icon=IconName::Users open busy>
             <p class="mb-4 break-words text-sm">{move || pending.get().map(|change| change.effect(rule))}</p>
@@ -198,7 +198,7 @@ pub(crate) fn PeoplePage() -> impl IntoView {
 /// Addresses and companies that may use this application without having registered. It needs a
 /// provider that hosts addresses and that the operators have set up.
 #[component]
-fn Newcomers(paths: StoredValue<ApplicationPaths>) -> impl IntoView {
+fn Newcomers(paths: StoredValue<ApplicationPaths>, decided: RwSignal<u32>) -> impl IntoView {
     let providers = LocalResource::new(|| async { providers::settings().await });
     view! {
         <Suspense>{move || providers.get().map(|result| match result {
@@ -215,7 +215,11 @@ fn Newcomers(paths: StoredValue<ApplicationPaths>) -> impl IntoView {
                         </p>
                     }.into_any()
                 } else {
-                    view! { <EntryRules owner=RuleOwner::Application(paths.get_value()) providers=ready /> }.into_any()
+                    view! { <EntryRules
+                        owner=RuleOwner::Application(paths.get_value())
+                        providers=ready
+                        on_change=Callback::new(move |()| decided.update(|count| *count = count.wrapping_add(1)))
+                    /> }.into_any()
                 }
             }
             Err(err) => view! { <Alert kind=AlertKind::Error message=error_message(&err) /> }.into_any(),

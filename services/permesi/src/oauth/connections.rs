@@ -57,7 +57,8 @@ impl FromRow<'_, PgRow> for ConnectedApplication {
 ///
 /// Ordered by account ID: that is the order of the index, so a page reads only its own entries,
 /// and nobody moves within the list while it is read. `after` is the last account of the page
-/// before; it may have been disconnected since.
+/// before; it may have been disconnected since. Whoever may no longer sign in is left out at once,
+/// also while the consent that a changed rule ends is still being withdrawn.
 pub(crate) async fn people(
     pool: &PgPool,
     application: Uuid,
@@ -68,7 +69,8 @@ pub(crate) async fn people(
         "SELECT p.user_id, u.email::text AS email, p.since
          FROM (SELECT user_id, min(created_at) AS since FROM oauth_grants
                WHERE application_id = $1 AND revoked_at IS NULL AND user_id > $2
-               GROUP BY user_id ORDER BY user_id LIMIT $3) p
+               GROUP BY user_id HAVING application_permits($1, user_id)
+               ORDER BY user_id LIMIT $3) p
          JOIN users u ON u.id = p.user_id ORDER BY p.user_id",
     )
     .bind(application)
@@ -80,8 +82,8 @@ pub(crate) async fn people(
     Ok(page(rows, |row: &ConnectedPerson| row.user_id))
 }
 
-/// One page of the applications a person is connected to, by name. An account that does not
-/// exist is `NotFound`.
+/// One page of the applications a person is connected to and may still use, by name. An account
+/// that does not exist is `NotFound`.
 pub(crate) async fn applications(
     pool: &PgPool,
     person: Uuid,
@@ -105,7 +107,8 @@ pub(crate) async fn applications(
     let rows = sqlx::query_as(
         "SELECT a.id AS application_id, a.name, p.since
          FROM (SELECT application_id, min(created_at) AS since FROM oauth_grants
-               WHERE user_id = $1 AND revoked_at IS NULL GROUP BY application_id) p
+               WHERE user_id = $1 AND revoked_at IS NULL GROUP BY application_id
+               HAVING application_permits(application_id, $1)) p
          JOIN applications a ON a.id = p.application_id
          WHERE $2::text IS NULL OR (a.name, a.id) > ($2, $3)
          ORDER BY a.name, a.id LIMIT $4",

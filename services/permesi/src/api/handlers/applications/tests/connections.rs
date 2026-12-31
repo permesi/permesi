@@ -85,8 +85,23 @@ async fn connections_show_each_person_and_application_once_while_consent_is_live
     assert_eq!(people(&f).await?, [] as [Uuid; 0]);
     assert_eq!(applications(&f, person).await?, [] as [Uuid; 0]);
 
-    // So does a block, for this person only.
+    // Lost access counts at once, before the consent is withdrawn.
     insert_grant(pool, person, first).await?;
+    assert_eq!(people(&f).await?, [person]);
+    for (access, connected) in [("assigned", false), ("everyone", true)] {
+        sqlx::query("UPDATE applications SET access=$2 WHERE id=$1")
+            .bind(f.application)
+            .bind(access)
+            .execute(pool)
+            .await?;
+        assert_eq!(people(&f).await?.contains(&person), connected, "{access}");
+        assert_eq!(
+            applications(&f, person).await?.contains(&f.application),
+            connected
+        );
+    }
+
+    // So does a block, for this person only.
     insert_grant(pool, allowed, first).await?;
     let blocked = Some(json!({"status":"blocked"}));
     let path = format!("/users/{person}");
