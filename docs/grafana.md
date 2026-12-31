@@ -1,7 +1,7 @@
 # Sign in to Grafana with Permesi
 
 People open Grafana with their Permesi account, and Grafana gives them a role by their e-mail address.
-Tested with Grafana 13.4.1. You need Permesi 0.7.7 or later: Grafana sends no nonce, and earlier versions
+Tried with Grafana 13.4.1; [what was tried](#what-was-tried) says what exactly. You need Permesi 0.7.7 or later: Grafana sends no nonce, and earlier versions
 refuse such a sign-in. You also need to be a [platform operator](operator-designation.md).
 
 The examples use `https://auth.example.com` for Permesi (the issuer) and `https://grafana.example.com` for
@@ -91,6 +91,11 @@ is after five minutes unless you changed `--oauth-access-token-ttl-seconds`, and
 Permesi gives out refresh tokens only after asking the person, so `login_prompt = consent` is required, and
 everybody confirms the access at each sign-in. Without it the sign-in fails with `invalid_scope`.
 
+**A short outage then signs people out of Grafana.** Grafana 13.4.1 ends the session after nearly every failed refresh,
+not only when Permesi says no: also when it can't reach Permesi or gets no answer within 15 seconds. It affects everybody who
+uses Grafana while their access token has run out, and they can sign in again only when Permesi is back. So keep a local
+administrator of Grafana for such a case, or leave refresh tokens off if open dashboards matter more than ending access soon.
+
 ## Signing out
 
 | What somebody does | What ends |
@@ -100,6 +105,25 @@ everybody confirms the access at each sign-in. Without it the sign-in fails with
 | Revokes the access under **Connected apps** in Permesi | With refresh tokens, the Grafana session when its access token runs out |
 
 On a shared computer, sign out of both.
+
+## What was tried
+
+With Grafana 13.4.1 in a browser, without a nonce:
+
+- The sign-in, the roles Admin and Viewer, and what happens without `email &&` or with a mistake in the expression.
+- A certificate of an own authority: trusted by the system, and with `tls_client_ca` alone.
+- Refresh tokens with access tokens of 60 seconds. Grafana ended the session of a blocked person in under a minute, and
+  after the access was revoked under **Connected apps** within 65 seconds. Without refresh tokens the session of a blocked
+  person was still open after 90 seconds.
+- Signing out of Grafana and signing out of Permesi.
+
+Not tried:
+
+- **Only people I add** in the application of Grafana.
+- **Sign out everywhere** in Permesi while Grafana is open.
+- The sign-out address of Grafana (`signout_redirect_url`).
+- Access tokens with the default life of five minutes.
+- An outage of Permesi. What this guide says about it comes from the source code of Grafana 13.4.1 (`oauth_token_sync.go`).
 
 ## If it does not work
 
