@@ -17,6 +17,7 @@ Each metric answers a question of whoever runs an instance. Nothing else is coll
 | Is OpenBao fine? | Failed requests, and when the credentials end |
 | Do the background tasks run? | The time since the last success of each |
 | Do mails go out? | [Mail delivery](authentication-operations.md#email-delivery-metrics) |
+| Are there enough places for requests at the same time? | Requests that had to wait, and how many of them were refused |
 | Is the limit of database connections close? | Connections in use compared to the maximum |
 
 ## Turn it on
@@ -46,6 +47,7 @@ The names start with `permesi_` or `genesis_`.
 | --- | --- | --- |
 | `…_http_requests_total` | `route`, `method`, `status` | Answered requests, also those a limit refused |
 | `…_http_request_seconds` | `route` | Time until the answer was ready, as a histogram |
+| `…_request_waits_total` | `result` | Requests that found all places of their budget taken and were within the rate: `admitted` after a short wait, `refused` after it, or `full` when too many were waiting already, in total or from the same client. Callers that went away are not counted. Missing when the wait is switched off |
 | `…_db_connections_open` | | Database connections this replica holds |
 | `…_db_connections_in_use` | | How many of them are working |
 | `…_db_connections_max` | | The most it may open |

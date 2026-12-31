@@ -175,7 +175,8 @@ in the answer. Passkey sign-in has its own limits and doesn't use this cookie or
 
 ## Reading request bodies
 
-A work slot stands for database or signing work, so a request gets one only after its whole
+A work slot stands for database or signing work, so a request gets one, or
+[waits a moment for one](../services/permesi/README.md#request-limits), only after its whole
 body has arrived. A body must arrive within `--header-read-timeout-seconds` (default 10) or the
 answer is `408`; more than 256 KiB is `413`. One process reads at most 128 bodies at a time
 and at most 16 for one client, counted separately for the OAuth endpoints and for the rest of

@@ -2,29 +2,51 @@
 //!
 //! ## Flow Overview
 //! Reserve one in-flight slot, then charge the bucket of the client network and the shared
-//! one. If any is exhausted, shed immediately. Dropping the permit releases capacity even on
-//! cancellation.
+//! one. If a bucket is exhausted, shed immediately. Dropping the permit releases capacity even
+//! on cancellation.
+//!
+//! A deployment can let a request wait a moment when only the slots are taken, so that a short
+//! peak is not refused. The wait is bounded in time and in the number of waiting requests, and
+//! one client gets a quarter of the places. Nothing is charged before a slot is there.
 //!
 //! One client network refills at an eighth of the shared rate and may burst to a quarter of
 //! the shared burst, so a single caller can't use up what everybody needs. An IPv6 `/48`,
 //! which one customer can hold with its 65,536 networks, gets half of both. Many callers
 //! together still can use up everything; that takes a limit in front of the service.
 
+use crate::counters::Series;
 use anyhow::{Result, ensure};
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv6Addr},
     num::NonZeroU32,
-    sync::Mutex,
+    sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
 use tokio::sync::{Semaphore, SemaphorePermit};
+
+/// Requests that found every slot taken: `admitted` or `refused` after the wait, or `full` when no
+/// waiting place was left. A caller that went away meanwhile is not counted.
+pub static REQUEST_WAITS: Series<1> = Series::counter("request_waits_total", ["result"]);
+
+/// Bounds of the waiting settings. The longest wait stays below the shortest request deadline, and
+/// a waiting request keeps its body in memory. With four places, one client's quarter is one.
+const MAX_WAIT: Duration = Duration::from_millis(500);
+const WAITING_PLACES: std::ops::RangeInclusive<u32> = 4..=256;
+
+/// How long a request may wait for a slot, and how many may do so at the same time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Waiting {
+    time: Duration,
+    places: u32,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     rate: u32,
     burst: u32,
     concurrent: u32,
+    waiting: Option<Waiting>,
 }
 
 impl Limits {
@@ -43,7 +65,29 @@ impl Limits {
             rate,
             burst,
             concurrent,
+            waiting: None,
         })
+    }
+
+    /// Let up to `places` requests wait at most `time` for a slot. No time means no waiting.
+    /// # Errors
+    /// Both must be within fixed bounds, also when the time is zero.
+    pub fn with_waiting(self, time: Duration, places: u32) -> Result<Self> {
+        ensure!(
+            time <= MAX_WAIT && WAITING_PLACES.contains(&places),
+            "invalid limits for waiting requests"
+        );
+        let waiting = (!time.is_zero()).then_some(Waiting { time, places });
+        Ok(Self { waiting, ..self })
+    }
+
+    /// The same limits for work that should be refused at once when every slot is taken.
+    #[must_use]
+    pub const fn without_waiting(self) -> Self {
+        Self {
+            waiting: None,
+            ..self
+        }
     }
 
     /// Configured requests per second, before any runtime adjustment.
@@ -125,12 +169,41 @@ pub struct Budget {
     defaults: Limits,
     slots: Semaphore,
     balances: Mutex<Balances>,
+    /// Waiting requests by client; an entry disappears with its last request.
+    waiting: Mutex<HashMap<Option<IpAddr>, u32>>,
+}
+
+/// One waiting request. Dropping it, also on cancellation, gives the place back.
+struct Place<'a> {
+    budget: &'a Budget,
+    client: Option<IpAddr>,
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        let mut waiting = self
+            .budget
+            .waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = waiting.get_mut(&self.client) {
+            *count -= 1;
+            if *count == 0 {
+                waiting.remove(&self.client);
+            }
+        }
+    }
 }
 
 impl Budget {
     #[must_use]
     pub fn new(limits: Limits) -> Self {
         let now = Instant::now();
+        if limits.waiting.is_some() {
+            for result in ["admitted", "refused", "full"] {
+                REQUEST_WAITS.expect([result]);
+            }
+        }
         Self {
             defaults: limits,
             slots: Semaphore::new(limits.concurrent as usize),
@@ -140,6 +213,7 @@ impl Budget {
                 clients: HashMap::new(),
                 swept: now,
             }),
+            waiting: Mutex::default(),
         }
     }
 
@@ -190,6 +264,61 @@ impl Budget {
         self.enter_with_clock(client, Instant::now)
     }
 
+    /// Like [`Self::enter_for`], but when only the slots are taken, wait for one as long as the
+    /// deployment allows. A free slot goes to whoever waits longest. An exhausted rate, a client
+    /// that used its share and a full waiting room are refused at once.
+    pub async fn enter_or_wait(&self, client: Option<IpAddr>) -> Option<SemaphorePermit<'_>> {
+        if let Ok(permit) = self.slots.try_acquire() {
+            return self.charge(permit, client, Instant::now);
+        }
+        let waiting = self.defaults.waiting?;
+        if !self.has_credit(client) {
+            return None;
+        }
+        let Some(place) = self.take_place(waiting.places, client) else {
+            REQUEST_WAITS.count(["full"]);
+            return None;
+        };
+        let slot = tokio::time::timeout(waiting.time, self.slots.acquire()).await;
+        drop(place);
+        // Others may have used the credit meanwhile, so it is looked at again and charged here.
+        let entered = match slot {
+            Ok(Ok(permit)) => self.charge(permit, client, Instant::now),
+            _ => None,
+        };
+        REQUEST_WAITS.count([if entered.is_some() {
+            "admitted"
+        } else {
+            "refused"
+        }]);
+        entered
+    }
+
+    /// A place to wait, unless all are taken or this client has its quarter. An IPv6 customer
+    /// counts as a whole, because the addresses are as good as free.
+    fn take_place(&self, places: u32, client: Option<IpAddr>) -> Option<Place<'_>> {
+        let client = client.map(client_site);
+        let mut waiting = self.waiting.lock().ok()?;
+        let own = waiting.get(&client).copied().unwrap_or_default();
+        let share = if client.is_some() { places / 4 } else { places };
+        if own >= share || waiting.values().sum::<u32>() >= places {
+            return None;
+        }
+        waiting.insert(client, own + 1);
+        drop(waiting);
+        Some(Place {
+            budget: self,
+            client,
+        })
+    }
+
+    /// Whether every bucket would accept one more request now. Charges nobody.
+    fn has_credit(&self, client: Option<IpAddr>) -> bool {
+        self.balances
+            .lock()
+            .is_ok_and(|balances| Self::bill(&balances, client, Instant::now()).is_some())
+    }
+
     #[cfg(test)]
     fn enter_at(&self, client: Option<IpAddr>, now: Instant) -> Option<SemaphorePermit<'_>> {
         self.enter_with_clock(client, || now)
@@ -202,6 +331,16 @@ impl Budget {
         clock: impl FnOnce() -> Instant,
     ) -> Option<SemaphorePermit<'_>> {
         let permit = self.slots.try_acquire().ok()?;
+        self.charge(permit, client, clock)
+    }
+
+    /// Charge every bucket for a request that has its slot, or give the slot back.
+    fn charge<'a>(
+        &self,
+        permit: SemaphorePermit<'a>,
+        client: Option<IpAddr>,
+        clock: impl FnOnce() -> Instant,
+    ) -> Option<SemaphorePermit<'a>> {
         let mut balances = self.balances.lock().ok()?;
         let now = clock();
         let limits = balances.limits;
@@ -212,19 +351,30 @@ impl Budget {
                 bucket.refilled(rate, burst, now).balance < u128::from(burst) * REQUEST
             });
         }
-        let mut shared = balances.shared.refilled(limits.rate, limits.burst, now);
+        // Nothing is stored until every bucket agreed, so a refusal costs nobody anything.
+        let (shared, charged) = Self::bill(&balances, client, now)?;
+        balances.clients.extend(charged);
+        balances.shared = shared;
+        Some(permit)
+    }
+
+    /// The buckets after one more request, or `None` when one of them is empty.
+    fn bill(
+        balances: &Balances,
+        client: Option<IpAddr>,
+        now: Instant,
+    ) -> Option<(Bucket, Vec<(Client, Bucket)>)> {
+        let Limits { rate, burst, .. } = balances.limits;
+        let mut shared = balances.shared.refilled(rate, burst, now);
         shared.balance = shared.balance.checked_sub(REQUEST)?;
         let site = client.filter(|address| address.to_canonical().is_ipv6());
         let charged = client
             .map(|address| Client::Network(client_network(address)))
             .into_iter()
             .chain(site.map(|address| Client::Site(client_site(address))))
-            .map(|client| Some((client, Self::charge(&balances, client, now)?)))
+            .map(|client| Some((client, Self::client_bucket(balances, client, now)?)))
             .collect::<Option<Vec<_>>>()?;
-        // Nothing is stored until every bucket agreed, so a refusal costs nobody anything.
-        balances.clients.extend(charged);
-        balances.shared = shared;
-        Some(permit)
+        Some((shared, charged))
     }
 
     /// Rate and burst that one client may use of the shared ones.
@@ -237,7 +387,7 @@ impl Budget {
     }
 
     /// The client's bucket after one more request, or `None` when it is empty.
-    fn charge(balances: &Balances, client: Client, now: Instant) -> Option<Bucket> {
+    fn client_bucket(balances: &Balances, client: Client, now: Instant) -> Option<Bucket> {
         let (rate, burst) = Self::share(balances.limits, client);
         let mut own = balances.clients.get(&client).map_or_else(
             || Bucket::full(burst, now),
@@ -428,6 +578,157 @@ mod tests {
         assert!(budget.enter_at(None, later).is_some());
         let known = budget.balances.lock().map(|b| b.clients.len()).ok();
         assert_eq!(known, Some(0));
+        Ok(())
+    }
+
+    const WAIT: Duration = Duration::from_millis(200);
+
+    fn waiting_budget(rate: u32, burst: u32, slots: u32, places: u32) -> Result<Budget> {
+        Ok(Budget::new(
+            Limits::new(rate, burst, slots)?.with_waiting(WAIT, places)?,
+        ))
+    }
+
+    fn waiting(budget: &Budget) -> u32 {
+        budget.waiting.lock().map_or(0, |all| all.values().sum())
+    }
+
+    /// Spend nothing for those who wait in vain, and leave the slot and the place to others.
+    #[tokio::test(start_paused = true)]
+    async fn budget_wait_gets_a_freed_slot_or_ends_in_time() -> Result<()> {
+        let budget = waiting_budget(1, 2, 1, 4)?;
+        let held = budget.enter().context("the only slot")?;
+        let started = tokio::time::Instant::now();
+        assert!(budget.enter_or_wait(None).await.is_none());
+        assert_eq!(started.elapsed(), WAIT);
+        assert_eq!(waiting(&budget), 0);
+
+        let release = async {
+            tokio::time::sleep(WAIT / 2).await;
+            assert_eq!(waiting(&budget), 1);
+            drop(held);
+        };
+        let (entered, ()) = tokio::join!(budget.enter_or_wait(None), release);
+        assert!(entered.is_some(), "the freed slot was not given on");
+        assert_eq!(started.elapsed(), WAIT + WAIT / 2);
+        assert_eq!(waiting(&budget), 0);
+        Ok(())
+    }
+
+    /// Only the slots are worth waiting for: a wait does not refill what somebody used up.
+    #[tokio::test(start_paused = true)]
+    async fn budget_refuses_an_exhausted_rate_without_waiting() -> Result<()> {
+        let started = tokio::time::Instant::now();
+        let shared = waiting_budget(1, 1, 1, 4)?;
+        let _held = shared.enter().context("the only slot")?;
+        assert!(shared.enter_or_wait(None).await.is_none());
+
+        // This client used its quarter of the burst; another one may still wait.
+        let budget = waiting_budget(1, 8, 2, 4)?;
+        let (own, other) = (Some("192.0.2.1".parse()?), Some("192.0.2.2".parse()?));
+        let _first = budget.enter_for(own).context("first slot")?;
+        let _second = budget.enter_for(own).context("second slot")?;
+        assert!(budget.enter_or_wait(own).await.is_none());
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert!(budget.enter_or_wait(other).await.is_none());
+        assert_eq!(started.elapsed(), WAIT);
+        Ok(())
+    }
+
+    /// Two wait for the last credit. The one that comes too late is refused and holds no slot.
+    #[tokio::test(start_paused = true)]
+    async fn budget_checks_the_rate_again_after_the_wait() -> Result<()> {
+        let budget = waiting_budget(1, 2, 1, 4)?;
+        let held = budget.enter().context("the only slot")?;
+        let one = async { budget.enter_or_wait(None).await.is_some() };
+        let two = async { budget.enter_or_wait(None).await.is_some() };
+        let release = async {
+            tokio::time::sleep(WAIT / 2).await;
+            drop(held);
+        };
+        let (first, second, ()) = tokio::join!(one, two, release);
+        assert!(first && !second, "first: {first}, second: {second}");
+        assert_eq!(budget.slots.available_permits(), 1);
+        Ok(())
+    }
+
+    /// One client, also with a whole IPv6 `/48`, leaves places for others, and all together
+    /// cannot take more than there are.
+    #[tokio::test(start_paused = true)]
+    async fn budget_wait_is_shared_between_clients() -> Result<()> {
+        let budget = waiting_budget(1024, 1024, 1, 8)?;
+        let _held = budget.enter().context("the only slot")?;
+        for clients in [
+            ["192.0.2.1", "192.0.2.1", "192.0.2.1"],
+            ["2001:db8::1", "2001:db8:0:1::1", "2001:db8:0:2::1"],
+        ] {
+            let [first, second, third] = clients.map(str::parse::<IpAddr>);
+            let started = tokio::time::Instant::now();
+            let over = async {
+                tokio::task::yield_now().await;
+                assert_eq!(waiting(&budget), 2);
+                assert!(budget.enter_or_wait(third.ok()).await.is_none());
+                assert_eq!(started.elapsed(), Duration::ZERO, "a third place");
+                assert!(
+                    budget
+                        .enter_or_wait("198.51.100.1".parse().ok())
+                        .await
+                        .is_none()
+                );
+                assert_eq!(started.elapsed(), WAIT, "no place for somebody else");
+            };
+            let (one, two, ()) = tokio::join!(
+                budget.enter_or_wait(first.ok()),
+                budget.enter_or_wait(second.ok()),
+                over
+            );
+            assert!(one.is_none() && two.is_none());
+        }
+        let places = (0..8)
+            .map(|host| budget.take_place(8, format!("192.0.2.{host}").parse().ok()))
+            .collect::<Vec<_>>();
+        assert!(places.iter().all(Option::is_some));
+        let started = tokio::time::Instant::now();
+        let late = budget.enter_or_wait("198.51.100.1".parse().ok()).await;
+        assert!(late.is_none());
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        drop(places);
+        assert_eq!(waiting(&budget), 0);
+        Ok(())
+    }
+
+    /// A caller that goes away gives its place back, and a slot freed later is not lost with it.
+    #[tokio::test(start_paused = true)]
+    async fn budget_wait_leaves_nothing_behind_when_cancelled() -> Result<()> {
+        let budget = waiting_budget(1, 2, 1, 4)?;
+        let held = budget.enter().context("the only slot")?;
+        let gone = tokio::time::timeout(WAIT / 2, budget.enter_or_wait(None)).await;
+        assert!(gone.is_err());
+        assert_eq!(waiting(&budget), 0);
+        drop(held);
+        assert!(budget.enter().is_some(), "the cancelled wait cost credit");
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn budget_without_waiting_refuses_at_once() -> Result<()> {
+        let limits = Limits::new(8, 8, 1)?;
+        let waits = limits.with_waiting(WAIT, 4)?;
+        for limits in [
+            limits,
+            limits.with_waiting(Duration::ZERO, 4)?,
+            waits.without_waiting(),
+        ] {
+            let budget = Budget::new(limits);
+            let _held = budget.enter().context("the only slot")?;
+            let started = tokio::time::Instant::now();
+            assert!(budget.enter_or_wait(None).await.is_none());
+            assert_eq!(started.elapsed(), Duration::ZERO);
+        }
+        for (time, places) in [(501, 4), (200, 3), (200, 257), (0, 0)] {
+            let refused = limits.with_waiting(Duration::from_millis(time), places);
+            assert!(refused.is_err(), "{time} ms, {places} places");
+        }
         Ok(())
     }
 }

@@ -556,6 +556,22 @@ fn work_limit_args(mut command: Command) -> Command {
         );
     }
     command
+        .arg(
+            clap::Arg::new("request-wait-milliseconds")
+                .long("request-wait-milliseconds")
+                .env("PERMESI_REQUEST_WAIT_MILLISECONDS")
+                .help("Longest a request waits for a place when as many as allowed are being answered; 0 refuses it at once")
+                .default_value("200")
+                .value_parser(clap::value_parser!(u64).range(0..=500)),
+        )
+        .arg(
+            clap::Arg::new("request-wait-places")
+                .long("request-wait-places")
+                .env("PERMESI_REQUEST_WAIT_PLACES")
+                .help("Requests that may wait at the same time, for each budget; one client gets a quarter")
+                .default_value("32")
+                .value_parser(clap::value_parser!(u32).range(4..=256)),
+        )
 }
 
 /// Defines public identity and universal avatar storage options; dispatch revalidates every bound.

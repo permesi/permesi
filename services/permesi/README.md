@@ -376,6 +376,19 @@ set the per-replica public budget. The corresponding `--protocol-*` flags set th
 protocol budget. By default each budget admits 128 requests per second with a
 burst of 128 and up to eight concurrent requests.
 
+When all concurrent requests of a budget are taken, the next ones wait a moment instead
+of being refused:
+
+- `--request-wait-milliseconds` / `PERMESI_REQUEST_WAIT_MILLISECONDS` (default `200`, range 0-500): the longest wait; `0` refuses at once
+- `--request-wait-places` / `PERMESI_REQUEST_WAIT_PLACES` (default `32`, range 4-256): how many requests may wait at the same time, for each budget
+
+One IPv4 address or IPv6 `/48` gets at most a quarter of the waiting places. Requests
+without a known address share all places. A request that does not get its turn in time is
+answered with `429` and has used up nothing. A request that is already above the rate or burst is
+refused at once, and one that waited is refused when others used up the rate meanwhile. Avatar
+images and uploads don't wait. A waiting request keeps its body in memory, at most 256 KiB each and
+32 MiB for all four budgets with the default number of places.
+
 The operator console can change each rate to 64–1024 requests per
 second. The burst scales with the deployment's burst-to-rate ratio. Fractional
 requests round down, with a minimum burst of one. Existing credit and in-flight
@@ -386,7 +399,7 @@ stored rates leave the last known policy in effect on a running replica.
 
 If a reduced budget refuses a sign-in request, the sign-in routes can use a
 fallback limited to one in-flight request and up to eight requests per second
-with a burst up to eight. Smaller configured public rates and bursts also limit
+with a burst up to eight, before it would have to wait. Smaller configured public rates and bursts also limit
 that fallback. The normal network, admission token and account restrictions
 still apply. Management uses its deployment-configured budget.
 

@@ -247,8 +247,8 @@ pub async fn new(
             config.protocol_limits,
         )?,
         public_identity_budget: make_budget(config.protocol_limits),
-        avatar_storage_budget: make_budget(config.protocol_limits),
-        avatar_mutation_budget: make_budget(config.protocol_limits),
+        avatar_storage_budget: avatar_budget(config.protocol_limits),
+        avatar_mutation_budget: avatar_budget(config.protocol_limits),
         management_budget: make_budget(config.protocol_limits),
         observation,
         traffic,
@@ -703,9 +703,21 @@ fn is_sign_in_route(path: &str) -> bool {
     ) || path.starts_with("/v1/auth/mfa/")
 }
 
+/// Reading and writing images depends on the image storage and can take long, so a request that
+/// finds every place taken is refused at once.
+fn avatar_budget(
+    limits: service_utils::work_limit::Limits,
+) -> Arc<service_utils::work_limit::Budget> {
+    Arc::new(service_utils::work_limit::Budget::new(
+        limits.without_waiting(),
+    ))
+}
+
 /// Shed work before invoking handlers, acquiring a database connection or signing.
 /// Route selection uses the router's matched path, independent of caller headers. One client
 /// network gets only its share of a budget, so a flood from it leaves the others working.
+/// When only the places are taken, the request may wait a moment. The request deadline ends that
+/// wait too, and usually so does a caller that goes away, because both drop this future.
 async fn limit_public_work(
     axum::extract::State(state): axum::extract::State<AppState>,
     request: axum::extract::Request,
@@ -746,11 +758,18 @@ async fn limit_public_work(
         _ => &state.request_limits.public,
     };
     let client = ingress::client_address(request.headers());
-    let Some(_permit) = budget.enter_for(client).or_else(|| {
+    // The reserve comes before the wait, so that signing in does not queue behind other requests,
+    // and once more after it, because another sign-in may have held it only for a moment.
+    let reserve = || {
         (is_sign_in_route(path) && budget.reduced())
             .then(|| state.request_limits.sign_in.enter_for(client))
             .flatten()
-    }) else {
+    };
+    let permit = match budget.enter_for(client).or_else(reserve) {
+        Some(permit) => Some(permit),
+        None => budget.enter_or_wait(client).await.or_else(reserve),
+    };
+    let Some(_permit) = permit else {
         tracing::debug!(route = path, "public work rejected");
         if handlers::token::answers_in_oauth_format(path) {
             return handlers::token::limited_response();
@@ -1488,6 +1507,72 @@ mod tests {
                 .await?;
             assert_eq!(response.status().as_u16(), expected, "{uri}");
         }
+        Ok(())
+    }
+
+    /// A request gets the place that becomes free in time. While it waits, signing in has its
+    /// reserve and the other budgets answer.
+    #[tokio::test]
+    async fn saturated_budget_serves_a_request_that_waited() -> Result<()> {
+        use axum::{
+            body::Body,
+            http::{Request, StatusCode},
+        };
+        use std::sync::Arc;
+        use tower::ServiceExt;
+        let pool =
+            sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/permesi")?;
+        let mut state = super::AppState::for_tests(pool)?;
+        let limits = service_utils::work_limit::Limits::new(1024, 1024, 1)?
+            .with_waiting(Duration::from_millis(500), 4)?;
+        state.request_limits = super::request_limits::RequestLimits::new(limits, limits)?;
+        let limits = Arc::clone(&state.request_limits);
+        limits.public.set_rate(std::num::NonZeroU32::new(512));
+        let busy = limits.public.enter().context("missing fixture permit")?;
+        let app = super::build_router(&state, super::test_http_limits()?)?;
+        let ask = |method: &str, uri: &str| -> Result<_> {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(Body::empty())?;
+            Ok(app.clone().oneshot(request))
+        };
+        let waiter = tokio::spawn(ask("POST", "/v1/auth/opaque/signup/start")?);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        for (method, uri) in [
+            ("POST", "/v1/auth/opaque/login/start"),
+            ("GET", "/v1/auth/session"),
+            ("GET", "/v1/applications"),
+        ] {
+            let status = ask(method, uri)?.await?.status();
+            assert_ne!(status, StatusCode::TOO_MANY_REQUESTS, "{uri}");
+        }
+        assert!(!waiter.is_finished(), "refused or served without a place");
+        drop(busy);
+        assert_ne!(waiter.await??.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        let _busy = limits.public.enter().context("missing fixture permit")?;
+        let response = ask("POST", "/v1/auth/opaque/signup/start")?.await?;
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(response.headers().contains_key("retry-after"));
+
+        // Another sign-in holds the reserve for a moment. It is asked again after the wait.
+        let reserve = limits.sign_in.enter().context("missing reserve permit")?;
+        let login = tokio::spawn(ask("POST", "/v1/auth/opaque/login/start")?);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(reserve);
+        assert_ne!(login.await??.status(), StatusCode::TOO_MANY_REQUESTS);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn avatar_budget_refuses_at_once() -> Result<()> {
+        let limits = service_utils::work_limit::Limits::new(8, 8, 1)?
+            .with_waiting(Duration::from_millis(500), 4)?;
+        let budget = super::avatar_budget(limits);
+        let _busy = budget.enter().context("missing fixture permit")?;
+        let wait = tokio::time::timeout(Duration::from_millis(250), budget.enter_or_wait(None));
+        assert!(wait.await.context("waited for a place")?.is_none());
         Ok(())
     }
 

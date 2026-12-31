@@ -272,7 +272,7 @@ pub(crate) fn openbao_auth(
     Ok(None)
 }
 
-/// Construct the service budget from clap-validated limits and recheck all three bounds.
+/// Construct the service budget from clap-validated limits and recheck every bound.
 fn work_limits(
     matches: &clap::ArgMatches,
     group: &str,
@@ -283,11 +283,20 @@ fn work_limits(
             .copied()
             .ok_or_else(|| anyhow::anyhow!("missing work limit"))
     };
+    let wait = matches
+        .get_one::<u64>("request-wait-milliseconds")
+        .copied()
+        .context("missing --request-wait-milliseconds")?;
+    let places = matches
+        .get_one::<u32>("request-wait-places")
+        .copied()
+        .context("missing --request-wait-places")?;
     service_utils::work_limit::Limits::new(
         value("requests-per-second")?,
         value("burst")?,
         value("max-in-flight")?,
-    )
+    )?
+    .with_waiting(std::time::Duration::from_millis(wait), places)
 }
 
 /// Recheck the clock-skew allowance on admission tokens: it only moves the earliest
@@ -1785,6 +1794,46 @@ mod tests {
             ])
             .is_err()
         );
+        Ok(())
+    }
+
+    /// Every budget takes both waiting settings, and zero switches the wait off.
+    #[test]
+    fn request_wait_settings_reach_the_budgets_and_are_bounded() -> Result<()> {
+        use service_utils::work_limit::Limits;
+        let parse = |options: &[&str]| {
+            let base = [
+                "permesi",
+                "--frontend-base-url=https://permesi.dev",
+                "--opaque-server-id=auth.permesi.dev",
+                "--oidc-issuer=https://auth.permesi.dev",
+                "--admission-issuer=https://genesis.permesi.dev",
+                "--dsn=postgres://localhost/app",
+                "--socket-path=/tmp/permesi-dispatch-only.sock",
+                "--openbao-url=/tmp/permesi-dispatch-only-agent.sock",
+            ];
+            smtp_fixture_command()
+                .mut_args(|arg| arg.env(None::<&str>))
+                .try_get_matches_from(base.iter().chain(options).copied())
+        };
+        let wait = "--request-wait-milliseconds";
+        let places = "--request-wait-places";
+        for (options, millis, count) in [
+            (vec![], 200, 32),
+            (vec![wait, "500", places, "4"], 500, 4),
+            (vec![wait, "0"], 0, 32),
+        ] {
+            let matches = parse(&options)?;
+            for group in ["public", "protocol"] {
+                let limits = work_limits(&matches, group)?;
+                let expected = Limits::new(limits.rate(), limits.burst(), 8)?
+                    .with_waiting(std::time::Duration::from_millis(millis), count)?;
+                assert_eq!(limits, expected, "{group} {options:?}");
+            }
+        }
+        for refused in [[wait, "501"], [wait, "-1"], [places, "3"], [places, "257"]] {
+            assert!(parse(&refused).is_err(), "{refused:?}");
+        }
         Ok(())
     }
 }

@@ -61,7 +61,8 @@ are public entry points. Network placement of Genesis grants no identity authori
 
 Genesis inserts its receipt before signing. Both services enforce local rate,
 burst and in-flight ceilings before handler work, and bound each client network to an
-eighth of the rate first. Permesi reserves an independent
+eighth of the rate first. A request that finds only the in-flight places taken may wait a
+short, bounded time for one. Permesi reserves an independent
 budget for session inspection, logout, OIDC discovery, authorization, token,
 revocation and UserInfo requests. The shared SQL abuse controls still apply.
 Health probes read background observations. A core replica with healthy SQL and

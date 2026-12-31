@@ -66,9 +66,11 @@ What follows from that:
 - **Fewer connections refuse applications first.** With 4, a replica exchanges 3 codes at a time and answers 503 to the
   others. The 503 answers in the table fit that, but the measurement does not record their cause. That can be enough
   for a small installation. Watch the `5xx` answers of `/token`.
-- **A replica that gets far too much finishes less.** Requests above the limit are refused at once and do not wait. A
-  sign-in needs several requests, and one refusal ends it: 8 people signed in 70 to 137 times a second, 32 people
-  only 47 to 63 times. Add a replica before the refusals become normal.
+- **A replica that gets far too much finishes less.** In these runs, requests above a limit were refused at
+  once. A sign-in needs several requests, and one refusal ends it: 8 people signed in 70 to 137 times a second,
+  32 people only 47 to 63 times. Since then a request that finds all places taken
+  [waits a moment](../services/permesi/README.md#request-limits). That helps with a short peak. Its effect was not
+  measured, so add a replica before the refusals become normal.
 - **Many sign-ins to one account that are never finished block it for that network for a while.** Permesi keeps 16 of them
   for an account and network (`PERMESI_AUTH_PENDING_SUBJECT_LIMIT`). The measurement forgets them between two rows.
 

@@ -155,6 +155,7 @@ pub async fn new(
         let render: metrics_listener::Render = Arc::new(move |out| {
             requests.render(out)?;
             metrics_listener::render_pool(out, "genesis", &pool)?;
+            service_utils::work_limit::REQUEST_WAITS.render(out, "genesis")?;
             counters::render_openbao(out, "genesis")
         });
         tokio::spawn(metrics_listener::serve(addr, render, stop.child_token()))
@@ -254,7 +255,8 @@ async fn limit_public_work(
     };
     let peer = peer::Peer::of(request.extensions());
     let client = state.metadata.client_address(peer, request.headers());
-    let Some(_permit) = budget.enter_for(client) else {
+    // The request deadline ends a wait too, and usually so does a caller that goes away.
+    let Some(_permit) = budget.enter_or_wait(client).await else {
         tracing::debug!(route = path, "public work rejected");
         return (
             [("Cache-Control", "no-store"), ("Retry-After", "1")],
@@ -698,6 +700,51 @@ mod tests {
             );
             assert!(counted.contains(&line), "{counted}");
         }
+        server.abort();
+        Ok(())
+    }
+
+    /// A token request gets the place that becomes free in time instead of a refusal.
+    #[tokio::test]
+    async fn saturated_minting_serves_a_request_that_waited() -> Result<()> {
+        use service_utils::work_limit::{Budget, Limits};
+        use std::sync::Arc;
+        let limits = Limits::new(16, 16, 1)?.with_waiting(Duration::from_millis(500), 4)?;
+        let budget = Arc::new(Budget::new(limits));
+        let (shutdown, _signals) = mpsc::unbounded_channel();
+        let state = super::AppState {
+            public_budget: Arc::clone(&budget),
+            key_budget: Arc::new(Budget::new(limits)),
+            observation: service_utils::health::Observation::default(),
+            admission: Arc::new(super::admission::tests::test_signer()?),
+            metadata: Arc::new(super::peer::RequestMetadataPolicy::new(
+                "x-forwarded-for",
+                "x-country",
+                Vec::new(),
+                false,
+            )?),
+            shutdown,
+            pool: sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://localhost/genesis")?,
+        };
+        let http = service_utils::http_limits::HttpLimits::new(
+            Duration::from_mins(1),
+            Duration::from_secs(10),
+            DRAIN,
+        )?;
+        let app = super::build_router(state, http);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/token", listener.local_addr()?);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let client = reqwest::Client::builder().no_proxy().build()?;
+        let busy = budget.enter().context("missing fixture permit")?;
+        let waiter = tokio::spawn(client.get(&url).send());
+        sleep(Duration::from_millis(100)).await;
+        assert!(!waiter.is_finished(), "refused or served without a place");
+        drop(busy);
+        assert_ne!(waiter.await??.status(), 429);
+        let _busy = budget.enter().context("missing fixture permit")?;
+        assert_eq!(client.get(&url).send().await?.status(), 429);
         server.abort();
         Ok(())
     }

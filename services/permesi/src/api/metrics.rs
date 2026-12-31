@@ -118,6 +118,7 @@ impl<'a> Listener<'a> {
         Arc::new(move |out| {
             requests.render(out)?;
             metrics_listener::render_pool(out, "permesi", &pool)?;
+            service_utils::work_limit::REQUEST_WAITS.render(out, "permesi")?;
             counters::render_openbao(out, "permesi")?;
             counters::TASKS.render(out, "permesi")?;
             SIGN_INS.render(out, "permesi")?;

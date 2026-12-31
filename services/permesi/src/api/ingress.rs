@@ -8,7 +8,7 @@
 //! client sending one byte at a time would hold such a slot for the whole request deadline,
 //! and eight of them would stop sign-in for everyone. Slow senders now only compete with
 //! each other: reads without a body never wait here, one client network gets a small share, and
-//! memory is bounded by the number of readers times the body limit.
+//! memory is bounded by the readers and the waiting places of the work budgets, times the body limit.
 //!
 //! The address comes from the header that `verified_peer` writes after checking the
 //! transport. When there is none, as on a Unix socket without a trusted proxy header, only
