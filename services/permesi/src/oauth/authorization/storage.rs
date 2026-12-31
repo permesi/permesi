@@ -157,7 +157,7 @@ impl AuthorizationService<'_> {
             .bind(request.context.id).bind(request.context.application_id).bind(request.redirect.as_str())
             .bind(ids).bind(names).bind(request.challenge.as_str()).bind(&request.state).bind(&request.nonce).bind(&request.prompt)
             .bind(&self.config.issuer).bind(&request.context.audience).bind(browser.hash()).bind(self.config.request_ttl)
-            .bind(provider.map(crate::api::handlers::auth::providers::Provider::id))
+            .bind(provider.as_ref().map(crate::api::handlers::auth::providers::Provider::id))
             .fetch_one(&mut **tx).await?)
     }
 

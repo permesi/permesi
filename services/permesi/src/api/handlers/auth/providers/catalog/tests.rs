@@ -106,14 +106,14 @@ fn icon_check_refuses_everything_but_drawing() {
 /// The client for entered servers checks where the name leads; the other one doesn't.
 #[test]
 fn entered_servers_get_the_guarded_client() {
-    use super::super::{Provider, wire::Destination};
+    use super::super::wire::Destination;
     let entered = Some("https://sign-in.example.test");
     for entry in Description::all() {
         let expected = match entry.server {
             Server::Fixed { .. } => Destination::Known,
             Server::Operated { .. } => Destination::Entered,
         };
-        let addresses = Provider(entry).addresses(entered);
+        let addresses = entry.addresses(entered);
         let destination = addresses.map(|addresses| addresses.destination);
         assert_eq!(destination, Some(expected), "{}", entry.id);
     }
@@ -127,6 +127,8 @@ fn every_entry_is_complete() {
         let id = entry.id;
         assert!(ids.insert(id) && names.insert(entry.name), "{id} twice");
         assert!((2..=32).contains(&id.len()), "{id}");
+        // Operators can add a server with every identifier behind this prefix.
+        assert!(!id.starts_with(super::super::custom::PREFIX), "{id}");
         assert!(id.starts_with(|first: char| first.is_ascii_lowercase()));
         assert!(
             id.bytes()
@@ -149,18 +151,15 @@ fn every_entry_is_complete() {
 /// Every provider offers public signup, but only hosts can enable address or company rules.
 #[test]
 fn every_provider_has_the_expected_entry_modes() {
-    use super::super::{
-        Provider,
-        settings::NewPeople::{Anyone, Listed, Nobody},
-    };
-    for provider in Provider::all() {
-        let modes: &[_] = if provider.id() == "google" {
+    use super::super::settings::NewPeople::{Anyone, Listed, Nobody};
+    for provider in Description::all() {
+        let modes: &[_] = if provider.id == "google" {
             &[Nobody, Listed, Anyone]
         } else {
             &[Nobody, Anyone]
         };
-        assert_eq!(provider.entry_modes(), modes, "{provider:?}");
-        assert_eq!(provider.supports_rules(), provider.id() == "google");
+        assert_eq!(provider.entry_modes(), modes, "{}", provider.id);
+        assert_eq!(provider.supports_rules(), provider.id == "google");
     }
 }
 

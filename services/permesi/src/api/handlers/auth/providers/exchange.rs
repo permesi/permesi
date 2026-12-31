@@ -8,7 +8,9 @@
 
 use super::{
     super::{AuthConfig, Client, SubjectKey, operations, rate_limit::client_subject},
-    Failure, Provider, Providers, unavailable,
+    Failure, Provider, Providers,
+    catalog::Description,
+    unavailable,
 };
 use anyhow::{Context, Result};
 use axum::http::{
@@ -150,6 +152,7 @@ pub(super) enum Starter<'a> {
 
 /// The provider's settings when the round trip started. Any change since then ends it.
 pub(super) struct Registration<'a> {
+    pub(super) description: &'a Description,
     pub(super) client_id: &'a str,
     /// The server, for a provider whose address operators enter.
     pub(super) address: Option<&'a str>,
@@ -252,7 +255,8 @@ pub(super) async fn start(
     .execute(&mut *connection)
     .await?;
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(browser.verifier()?));
-    let url = provider
+    let url = registration
+        .description
         .authorization_url(
             registration,
             &providers.redirect_uri(provider),

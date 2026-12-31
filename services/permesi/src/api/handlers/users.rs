@@ -461,7 +461,7 @@ async fn fetch_user_detail(
         login_tracking_complete: row.get("login_tracking_complete"),
         came_with: row
             .get::<Option<&str>, _>("came_with")
-            .and_then(Provider::find)
+            .and_then(Provider::stored)
             .map(|provider| provider.name().to_owned()),
         company: row.get("company"),
     }))

@@ -16,7 +16,7 @@ use super::{
         zero_token::{require_zero_token, zero_token_error_response},
     },
     Failure, Provider, ProviderRedirect, Providers, back_to,
-    catalog::{AnswersFor, Proof},
+    catalog::{AnswersFor, Description, Proof},
     connect,
     entry::{self, Address, Created, Person},
     exchange::{self, Pending, Purpose, Registration, StartError, Starter},
@@ -61,7 +61,7 @@ pub(crate) struct ProviderList {
 pub(crate) struct AvailableProvider {
     #[schema(value_type = String)]
     provider: Provider,
-    name: &'static str,
+    name: String,
     /// An SVG image as a `data:` address.
     icon: String,
     /// Whether somebody without an account here can come in with it, at least somebody whom an
@@ -94,20 +94,23 @@ pub(crate) async fn list_providers(
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         };
-        for provider in Provider::all() {
-            match Stored::enabled(&pool, provider).await {
-                Ok(Some(_)) => list.push(AvailableProvider {
-                    provider,
-                    name: provider.name(),
-                    icon: provider.icon(),
-                    accepts_new_people: open.iter().any(|open| open.id() == provider.id()),
-                }),
-                Ok(None) => {}
-                Err(error) => {
-                    error!("Failed to list the sign-in providers: {error}");
-                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
-                }
+        let all = match Stored::all(&pool).await {
+            Ok(all) => all,
+            Err(error) => {
+                error!("Failed to list the sign-in providers: {error}");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
+        };
+        for stored in all.iter().filter(|stored| stored.enabled) {
+            let Some(description) = stored.description() else {
+                continue;
+            };
+            list.push(AvailableProvider {
+                provider: stored.provider,
+                name: description.name.to_owned(),
+                icon: description.icon(),
+                accepts_new_people: open.contains(&stored.provider),
+            });
         }
     }
     (
@@ -249,13 +252,13 @@ impl LoginStart<'_> {
             tx.commit().await.map_err(StartError::from)?;
             return Ok(None);
         }
-        let Some(stored) = Stored::enabled(&mut *tx, self.provider)
+        let Some((stored, description)) = Stored::enabled(&mut *tx, self.provider)
             .await
             .map_err(StartError::from)?
         else {
             return Ok(None);
         };
-        let with_email = settings::admits_people(&mut *tx, self.provider)
+        let with_email = settings::admits_people(&mut *tx, description)
             .await
             .map_err(StartError::from)?;
         let round_trip = exchange::start(
@@ -264,6 +267,7 @@ impl LoginStart<'_> {
             config,
             self.provider,
             &Registration {
+                description,
                 client_id: &stored.client_id,
                 address: stored.address.as_deref(),
                 revision: stored.revision,
@@ -426,11 +430,11 @@ impl Visit<'_> {
 
     /// Returns the cookies of the new session, or none after connecting.
     async fn finish(&self, answer: Answer, pending: Pending) -> Result<HeaderMap, Failure> {
-        let person = self.redeem(answer, &pending).await?;
+        let (person, description) = self.redeem(answer, &pending).await?;
         match pending.purpose {
-            Purpose::Login => self.sign_in(&person, &pending).await,
+            Purpose::Login => self.sign_in(description, &person, &pending).await,
             Purpose::Connect => {
-                connect::store(self, &person.subject, &pending).await?;
+                connect::store(self, description, &person.subject, &pending).await?;
                 Ok(HeaderMap::new())
             }
         }
@@ -438,14 +442,18 @@ impl Visit<'_> {
 
     /// Checks who answered and exchanges the code outside any transaction. Check the purpose
     /// and current policy again before accepting unsolicited email or requesting any extra data.
-    async fn redeem(&self, answer: Answer, pending: &Pending) -> Result<Person, Failure> {
-        let stored = Stored::enabled(self.pool, self.provider)
+    async fn redeem(
+        &self,
+        answer: Answer,
+        pending: &Pending,
+    ) -> Result<(Person, &'static Description), Failure> {
+        let (stored, description) = Stored::enabled(self.pool, self.provider)
             .await
             .map_err(|error| unavailable("read the settings", &error))?
-            .filter(|stored| stored.revision == pending.revision)
+            .filter(|(stored, _)| stored.revision == pending.revision)
             .ok_or(Failure::Failed)?;
         let address = stored.address.as_deref();
-        if !self.provider.answers(address, answer.issuer.as_deref()) {
+        if !description.answers(address, answer.issuer.as_deref()) {
             return Err(Failure::Failed);
         }
         let code = answer.result?;
@@ -457,12 +465,12 @@ impl Visit<'_> {
         let derived =
             |value: anyhow::Result<String>| value.map_err(|error| unavailable("derive", &error));
         let with_email = matches!(pending.purpose, Purpose::Login)
-            && settings::admits_people(self.pool, self.provider)
+            && settings::admits_people(self.pool, description)
                 .await
                 .map_err(|error| unavailable("read provider entry settings", &error))?;
         let redemption = Redemption {
             answers: if with_email {
-                &self.provider.0.answers_for
+                &description.answers_for
             } else {
                 &AnswersFor::Nobody
             },
@@ -475,9 +483,9 @@ impl Visit<'_> {
         };
         let redeemed = self
             .providers
-            .redeem(self.provider, address, &redemption)
+            .redeem(description, address, &redemption)
             .await;
-        redeemed.map_err(|error| match error {
+        let person = redeemed.map_err(|error| match error {
             RedeemError::Refused(reason) => {
                 warn!(
                     provider = self.provider.id(),
@@ -486,18 +494,24 @@ impl Visit<'_> {
                 Failure::Failed
             }
             RedeemError::Unavailable(reason) => {
-                PROVIDER_FAILURES.count([self.provider.id()]);
+                PROVIDER_FAILURES.count([self.provider.label()]);
                 unavailable("exchange the code", &reason)
             }
-        })
+        })?;
+        Ok((person, description))
     }
 
     /// Issues a session, or the limited one that leads to the second factor.
-    async fn sign_in(&self, person: &Person, pending: &Pending) -> Result<HeaderMap, Failure> {
+    async fn sign_in(
+        &self,
+        description: &Description,
+        person: &Person,
+        pending: &Pending,
+    ) -> Result<HeaderMap, Failure> {
         let checked = self.limit_newcomers(person, pending).await?;
         let mut attributed = None;
         let locked = self
-            .lock_account(person, pending, checked, &mut attributed)
+            .lock_account(description, person, pending, checked, &mut attributed)
             .await;
         let (user, first, tx) = match locked {
             Ok(locked) => locked,
@@ -564,9 +578,13 @@ impl Visit<'_> {
     }
 
     /// Refuse missing proof without disclosing any address or local account information.
-    fn required_address<'a>(&self, person: &'a Person) -> Result<&'a Address, Failure> {
+    fn required_address<'a>(
+        &self,
+        description: &Description,
+        person: &'a Person,
+    ) -> Result<&'a Address, Failure> {
         person.address.as_ref().map_err(|failure| {
-            let reason = match (failure, &self.provider.0.answers_for) {
+            let reason = match (failure, &description.answers_for) {
                 (Failure::NoNewPeople, _) => "nobody connected this account and new entry is off",
                 (_, AnswersFor::Verified(Proof::DomainOwner)) => {
                     "a usable email with xms_edov=true is required"
@@ -584,6 +602,7 @@ impl Visit<'_> {
     /// Finds the account, or creates it for somebody who may enter, and leaves it locked.
     async fn lock_account(
         &self,
+        description: &Description,
         person: &Person,
         pending: &Pending,
         checked: Checked,
@@ -595,16 +614,16 @@ impl Visit<'_> {
             .map_err(|error| unavailable("sign in", &error))?;
         let mut owner = entry::owner(&mut *tx, self.provider, &person.subject).await?;
         if owner.is_none() {
-            let address = self.required_address(person)?;
+            let address = self.required_address(description, person)?;
             let policy = self.auth.config().registration();
             let subject = &person.subject;
             let revision = pending.revision;
             match entry::create(&mut tx, policy, self.provider, subject, address, revision).await? {
                 Created::Account(user) => {
-                    if !entry::admitted(&mut tx, user, self.provider).await? {
+                    if !entry::admitted(&mut tx, user, description).await? {
                         return Err(self.refused("no rule lets this address in"));
                     }
-                    if !entry::named(&mut tx, user, self.provider).await? {
+                    if !entry::named(&mut tx, user, description).await? {
                         self.accept_stranger(address, checked)?;
                     }
                     return Ok((user, FirstFactor::Origin, tx));
@@ -624,7 +643,7 @@ impl Visit<'_> {
             )
         })?;
         let first = self
-            .lock_owner(&mut tx, owner, person, pending, attributed)
+            .lock_owner(description, &mut tx, owner, person, pending, attributed)
             .await?;
         Ok((owner, first, tx))
     }
@@ -647,6 +666,7 @@ impl Visit<'_> {
     /// does. A round trip from before a suspension or containment of the account is refused.
     async fn lock_owner(
         &self,
+        description: &Description,
         tx: &mut Transaction<'static, Postgres>,
         owner: Uuid,
         person: &Person,
@@ -688,10 +708,10 @@ impl Visit<'_> {
             .await
             .map_err(|error| storage(&error))?;
         let allowed = if came_this_way {
-            let address = self.required_address(person)?;
+            let address = self.required_address(description, person)?;
             let policy = self.auth.config().registration();
             entry::confirm(tx, policy, owner, address).await?
-                && entry::admitted(tx, owner, self.provider).await?
+                && entry::admitted(tx, owner, description).await?
         } else {
             entry::own_sign_in_allowed(&mut **tx, owner)
                 .await

@@ -77,11 +77,11 @@ pub(crate) enum ProviderChoice {
     Normal,
     SignIn,
     Start {
-        provider: &'static str,
+        provider: String,
         csrf: String,
     },
     Choose {
-        provider: &'static str,
+        provider: String,
         account: String,
         csrf: String,
     },
@@ -294,7 +294,7 @@ async fn pending_choice(
         return Err(ChoiceError::Invalid);
     }
     let csrf = csrf.expose().to_owned();
-    let provider = provider.id();
+    let provider = provider.id().to_owned();
     Ok(if let Some(account) = account {
         ProviderChoice::Choose {
             provider,

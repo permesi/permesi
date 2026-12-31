@@ -60,7 +60,7 @@ const PROVIDER_PREFIX: &str = "provider:";
 pub(crate) fn provider_name(method: &str) -> Option<&str> {
     let id = method.strip_prefix(PROVIDER_PREFIX)?;
     match super::providers::Provider::find(id) {
-        Some(provider) => Some(provider.name()),
+        Some(provider) => Some(provider.catalog_name().unwrap_or(id)),
         None => Some(id),
     }
 }
@@ -86,7 +86,7 @@ impl Method {
             Self::Totp => "totp",
             Self::SecurityKey => "security_key",
             Self::RecoveryCode => "recovery_code",
-            Self::Provider(provider) => provider.id(),
+            Self::Provider(provider) => provider.label(),
         }
     }
 

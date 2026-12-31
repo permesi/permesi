@@ -263,7 +263,9 @@ impl Case {
 /// Adding a provider means adding its case here.
 #[test]
 fn every_provider_has_a_case() {
-    let catalog: Vec<_> = Provider::all().map(Provider::id).collect();
+    let catalog: Vec<_> = Provider::all()
+        .map(|provider| provider.id().to_owned())
+        .collect();
     let cases: Vec<_> = CASES.iter().map(|case| case.id).collect();
     assert_eq!(catalog, cases);
 }
@@ -318,7 +320,7 @@ async fn every_provider_connects_and_signs_in() -> Result<()> {
             .iter()
             .find(|entry| entry.get("method") == Some(&json!(method)))
             .with_context(|| format!("no activity of {}", case.id))?;
-        let name = Provider::find(case.id).map(Provider::name);
+        let name = Provider::find(case.id).map(|provider| provider.name().to_owned());
         assert_eq!(entry.get("provider_name"), Some(&json!(name)));
     }
     Ok(())

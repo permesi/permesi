@@ -165,7 +165,9 @@ impl Wanted {
     /// Only hosts can authorize a rule, for either an instance or an application.
     /// Reads `alice@example.com` or `@example.com`. A domain can be written without the `@`.
     pub(crate) fn parse(provider: Provider, text: &str) -> Result<Self, Refused> {
-        let AnswersFor::Hosted { own } = &provider.0.answers_for else {
+        let Some(AnswersFor::Hosted { own }) =
+            provider.known().map(|description| &description.answers_for)
+        else {
             return Err(Refused::Provider);
         };
         let text = normalize_email(text);
@@ -207,7 +209,7 @@ pub(crate) async fn list(
          ORDER BY created_at DESC,id DESC",
     )
     .bind(application)
-    .bind(provider.map(Provider::id))
+    .bind(provider.as_ref().map(Provider::id))
     .fetch_all(executor)
     .await
 }

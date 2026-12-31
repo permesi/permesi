@@ -15,7 +15,11 @@
 //! to that company: only the provider signs it in, so that somebody who left cannot come back with a
 //! passkey. The rules themselves are functions of the database, which applications ask too.
 
-use super::{Failure, Provider, catalog::AnswersFor, settings, unavailable};
+use super::{
+    Failure, Provider,
+    catalog::{AnswersFor, Description},
+    settings, unavailable,
+};
 use crate::api::handlers::auth::{
     authority_guard::FACTOR_RECENT_AUTH_SECONDS,
     registration::{Policy, parse_domain},
@@ -336,10 +340,10 @@ pub(super) async fn confirm(
 pub(super) async fn admitted(
     connection: &mut PgConnection,
     user: Uuid,
-    provider: Provider,
+    description: &Description,
 ) -> Result<bool, Failure> {
     let storage = |error: sqlx::Error| unavailable("read who may enter", &error);
-    if provider.supports_rules() {
+    if description.supports_rules() {
         sqlx::query(
             "UPDATE entry_rules r SET subject=o.subject FROM user_origins o
              WHERE o.user_id=$1 AND r.provider=o.provider AND r.kind='address' AND r.value=o.address
@@ -363,9 +367,9 @@ pub(super) async fn admitted(
 pub(super) async fn named(
     connection: &mut PgConnection,
     user: Uuid,
-    provider: Provider,
+    description: &Description,
 ) -> Result<bool, Failure> {
-    if !provider.supports_rules() {
+    if !description.supports_rules() {
         return Ok(false);
     }
     sqlx::query_scalar(
@@ -456,6 +460,7 @@ pub(in crate::api::handlers::auth) async fn exercise(
     use anyhow::{Context as _, anyhow, ensure};
     let failed = |failure: Failure| anyhow!("{failure:?}");
     let google = Provider::find("google").context("Google")?;
+    let description = google.known().context("Google")?;
     let address = Address {
         email: "alice@gmail.com".into(),
         organization: None,
@@ -473,7 +478,7 @@ pub(in crate::api::handlers::auth) async fn exercise(
     let Created::Account(user) = created.map_err(failed)? else {
         anyhow::bail!("no account");
     };
-    ensure!(admitted(&mut tx, user, google).await.map_err(failed)?);
+    ensure!(admitted(&mut tx, user, description).await.map_err(failed)?);
     ensure!(
         confirm(&mut tx, &policy, user, &address)
             .await

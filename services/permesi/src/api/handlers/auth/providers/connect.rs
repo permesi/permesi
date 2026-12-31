@@ -15,7 +15,9 @@ use super::{
         security_notice,
         session::extract_session_token,
     },
-    Failure, Provider, ProviderRedirect, entry,
+    Failure, Provider, ProviderRedirect,
+    catalog::Description,
+    entry,
     exchange::{self, Pending, Registration, Starter},
     login::{Visit, start_refused},
     settings::{self, Stored},
@@ -40,7 +42,7 @@ use utoipa::ToSchema;
 pub(crate) struct ConnectedProvider {
     #[schema(value_type = String)]
     provider: Provider,
-    name: &'static str,
+    name: String,
     /// An SVG image as a `data:` address.
     icon: String,
     /// Whether people can use it now. A connection outlives an operator disabling the provider.
@@ -67,38 +69,44 @@ pub(crate) async fn list_my_providers(
         Err(status) => return status.into_response(),
     };
     let mut list = Vec::new();
-    for provider in Provider::all() {
-        let found = async {
-            let enabled =
-                auth.providers().is_some() && Stored::enabled(&pool, provider).await?.is_some();
-            let connection: Option<(jiff_sqlx::Timestamp, Option<jiff_sqlx::Timestamp>)> =
-                sqlx::query_as(
-                    "SELECT created_at,last_used_at FROM user_identities WHERE user_id=$1 AND provider=$2",
-                )
-                .bind(principal.user_id)
-                .bind(provider.id())
-                .fetch_optional(&pool)
-                .await?;
-            Ok::<_, sqlx::Error>((enabled, connection))
+    let found = async {
+        let all = Stored::all(&pool).await?;
+        let connected: Vec<(String, jiff_sqlx::Timestamp, Option<jiff_sqlx::Timestamp>)> =
+            sqlx::query_as(
+                "SELECT provider,created_at,last_used_at FROM user_identities WHERE user_id=$1",
+            )
+            .bind(principal.user_id)
+            .fetch_all(&pool)
+            .await?;
+        Ok::<_, sqlx::Error>((all, connected))
+    };
+    let (all, connected) = match found.await {
+        Ok(found) => found,
+        Err(error) => {
+            error!("Failed to list the providers of an account: {error}");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+    let time = |at: jiff_sqlx::Timestamp| at.to_jiff().to_string();
+    // A connection refers to the registration of its provider, so every one of them is in it.
+    for stored in &all {
+        let Some(description) = stored.description() else {
+            continue;
         };
-        match found.await {
-            Ok((false, None)) => {}
-            Ok((enabled, connection)) => {
-                let time = |at: jiff_sqlx::Timestamp| at.to_jiff().to_string();
-                list.push(ConnectedProvider {
-                    provider,
-                    name: provider.name(),
-                    icon: provider.icon(),
-                    enabled,
-                    connected: connection.is_some(),
-                    connected_at: connection.map(|(at, _)| time(at)),
-                    last_used_at: connection.and_then(|(_, used)| used).map(time),
-                });
-            }
-            Err(error) => {
-                error!("Failed to list the providers of an account: {error}");
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
-            }
+        let enabled = auth.providers().is_some() && stored.enabled;
+        let connection = connected
+            .iter()
+            .find(|(provider, ..)| provider == stored.provider.id());
+        if enabled || connection.is_some() {
+            list.push(ConnectedProvider {
+                provider: stored.provider,
+                name: description.name.to_owned(),
+                icon: description.icon(),
+                enabled,
+                connected: connection.is_some(),
+                connected_at: connection.map(|(_, at, _)| time(*at)),
+                last_used_at: connection.and_then(|(_, _, used)| *used).map(time),
+            });
         }
     }
     Json(list).into_response()
@@ -175,7 +183,8 @@ pub(crate) async fn connect_provider(
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let result = async {
-        let Some(stored) = Stored::enabled(guard.connection(), provider).await? else {
+        let Some((stored, description)) = Stored::enabled(guard.connection(), provider).await?
+        else {
             return Ok(Err(StatusCode::NOT_FOUND));
         };
         let connected: bool = sqlx::query_scalar(
@@ -194,6 +203,7 @@ pub(crate) async fn connect_provider(
             auth.config(),
             provider,
             &Registration {
+                description,
                 client_id: &stored.client_id,
                 address: stored.address.as_deref(),
                 revision: stored.revision,
@@ -220,6 +230,7 @@ pub(crate) async fn connect_provider(
 /// hold the session that started it, with a recent password or passkey.
 pub(super) async fn store(
     visit: &Visit<'_>,
+    description: &Description,
     subject: &str,
     pending: &Pending,
 ) -> Result<(), Failure> {
@@ -275,7 +286,7 @@ pub(super) async fn store(
     )
     .await
     .map_err(storage)?;
-    let notice = Notice::ProviderConnected(visit.provider.name().into());
+    let notice = Notice::ProviderConnected(description.name.into());
     let queued = security_notice::queue(guard.connection(), visit.auth.config(), *user, &notice)
         .await
         .map_err(|error| unavailable("queue the notice of a connection", &error))?;
@@ -328,7 +339,7 @@ pub(crate) async fn disconnect_provider(
             activity::Attempt::new(provider.method(), &Client::of(&headers)),
         )
         .await?;
-        let notice = Notice::ProviderDisconnected(provider.name().into());
+        let notice = Notice::ProviderDisconnected(provider.name().to_owned().into());
         let user = principal.user_id;
         let queued =
             security_notice::queue_if_possible(guard.connection(), auth.config(), user, &notice)

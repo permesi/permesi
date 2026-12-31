@@ -14,7 +14,9 @@ use super::{
         principal::{Permission, require_auth},
         registration::{self, SignupRule},
     },
-    Provider, Providers, rules,
+    Provider, Providers,
+    catalog::Description,
+    rules,
     settings::{self, NewPeople, Stored},
 };
 use axum::{
@@ -101,26 +103,29 @@ pub(crate) struct ProviderChange {
 fn answer(
     providers: &Providers,
     policy: &registration::Policy,
-    provider: Provider,
+    description: &'static Description,
     stored: Option<Stored>,
 ) -> ProviderSettings {
+    let provider = Provider::from(description);
     ProviderSettings {
-        entry_modes: provider.entry_modes().to_vec(),
-        signup: provider.confirms_addresses().then(|| policy.signup_rule()),
+        entry_modes: description.entry_modes().to_vec(),
+        signup: description
+            .confirms_addresses()
+            .then(|| policy.signup_rule()),
         provider,
-        name: provider.name(),
-        icon: provider.icon(),
-        summary: provider.0.summary,
-        setup: provider.0.setup,
-        console: provider.0.console,
-        asks_address: provider.0.asks_address(),
+        name: description.name,
+        icon: description.icon(),
+        summary: description.summary,
+        setup: description.setup,
+        console: description.console,
+        asks_address: description.asks_address(),
         address: stored
             .as_ref()
             .and_then(|stored| stored.address.clone())
-            .or_else(|| provider.0.usual_address().map(str::to_owned)),
+            .or_else(|| description.usual_address().map(str::to_owned)),
         enabled: stored.as_ref().is_some_and(|stored| stored.enabled),
         has_secret: stored.is_some(),
-        entry: provider.confirms_addresses().then(|| EntrySettings {
+        entry: description.confirms_addresses().then(|| EntrySettings {
             new_people: stored
                 .as_ref()
                 .map_or(NewPeople::Nobody, |stored| stored.new_people),
@@ -168,12 +173,12 @@ pub(crate) async fn list_provider_settings(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let mut list = Vec::new();
-    for provider in Provider::all() {
-        match Stored::read(&pool, provider).await {
+    for description in Description::all() {
+        match Stored::read(&pool, description.into()).await {
             Ok(stored) => list.push(answer(
                 providers,
                 auth.config().registration(),
-                provider,
+                description,
                 stored,
             )),
             Err(error) => return storage("read", &error),
@@ -214,6 +219,9 @@ pub(crate) async fn put_provider_settings(
     let Some(providers) = auth.providers() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let Some(description) = provider.known() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     let secret = change.client_secret.as_ref();
     if !usable(&change.client_id) || secret.is_some_and(|secret| !usable(secret.expose_secret())) {
         return ApiError::new(
@@ -223,12 +231,12 @@ pub(crate) async fn put_provider_settings(
         )
         .into_response();
     }
-    if let Some(refused) = invalid_entry(provider, &change) {
+    if let Some(refused) = invalid_entry(description, &change) {
         return refused;
     }
     let address = change.address.as_deref();
     let accepted = address.is_none_or(|address| providers.accepts_address(address));
-    if address.is_some() != provider.0.asks_address() || (change.enabled && !accepted) {
+    if address.is_some() != description.asks_address() || (change.enabled && !accepted) {
         return invalid_address();
     }
     // Encrypted before any lock: OpenBao may be slow.
@@ -269,7 +277,7 @@ pub(crate) async fn put_provider_settings(
         Json(answer(
             providers,
             auth.config().registration(),
-            provider,
+            description,
             stored,
         )),
     )
@@ -284,9 +292,9 @@ fn usable(value: &str) -> bool {
 }
 
 /// Refuses a setting that this provider can't honour, or a time out of range.
-fn invalid_entry(provider: Provider, change: &ProviderChange) -> Option<Response> {
+fn invalid_entry(description: &Description, change: &ProviderChange) -> Option<Response> {
     let entry = change.entry?;
-    if !provider.entry_modes().contains(&entry.new_people) {
+    if !description.entry_modes().contains(&entry.new_people) {
         return Some(rules::Refused::Provider.into_response());
     }
     (!COMPANY_HOURS.contains(&entry.company_hours)).then(|| {

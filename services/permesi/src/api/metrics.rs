@@ -100,7 +100,7 @@ impl<'a> Listener<'a> {
             SIGN_INS.expect(["password", result]);
         }
         for provider in Provider::all() {
-            PROVIDER_FAILURES.expect([provider.id()]);
+            PROVIDER_FAILURES.expect([provider.label()]);
         }
         let sampling = stop.child_token();
         tokio::join!(

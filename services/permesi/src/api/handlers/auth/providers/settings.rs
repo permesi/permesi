@@ -6,7 +6,7 @@
 //! Login requests address proof when entry depends on it. Only hosted providers can
 //! need that proof for a list. Existing origins still need it after entry closes.
 
-use super::{Failure, Provider, unavailable};
+use super::{Failure, Provider, catalog::Description, unavailable};
 use crate::cli::globals::GlobalArgs;
 use anyhow::{Context, Result, ensure};
 use base64ct::{Base64, Encoding as _};
@@ -45,6 +45,7 @@ impl NewPeople {
 
 /// The stored registration. The secret in it is encrypted.
 pub(super) struct Stored {
+    pub(super) provider: Provider,
     pub(super) client_id: String,
     pub(super) client_secret: String,
     /// The server, for a provider whose address operators enter.
@@ -58,7 +59,10 @@ pub(super) struct Stored {
 
 impl FromRow<'_, PgRow> for Stored {
     fn from_row(row: &PgRow) -> Result<Self, sqlx::Error> {
+        let provider = Provider::stored(row.try_get("provider")?)
+            .ok_or_else(|| sqlx::Error::Decode("unknown provider".into()))?;
         Ok(Self {
+            provider,
             client_id: row.try_get("client_id")?,
             client_secret: row.try_get("client_secret")?,
             address: row.try_get("address")?,
@@ -76,12 +80,47 @@ impl FromRow<'_, PgRow> for Stored {
 }
 
 impl Stored {
+    /// What decides about a sign-in with it. Nothing for an added server: this version stores no
+    /// facts about one, so nobody can use it.
+    pub(super) const fn description(&self) -> Option<&'static Description> {
+        self.provider.known()
+    }
+
+    /// Reads a row, or nothing if this version doesn't know its provider.
+    pub(super) fn of_row(row: &PgRow) -> Result<Option<Self>, sqlx::Error> {
+        if Provider::stored(row.try_get("provider")?).is_none() {
+            return Ok(None);
+        }
+        Self::from_row(row).map(Some)
+    }
+
+    /// Every registration: the built-in providers in the order of the catalog, then added servers.
+    pub(super) async fn all<'e>(
+        executor: impl sqlx::PgExecutor<'e>,
+    ) -> Result<Vec<Self>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT provider,client_id,client_secret,address,enabled,revision,new_people,company_hours
+             FROM identity_providers ORDER BY provider",
+        )
+        .fetch_all(executor)
+        .await?;
+        let mut list = Vec::new();
+        for row in &rows {
+            list.extend(Self::of_row(row)?);
+        }
+        list.sort_by_key(|stored| {
+            let position = Provider::all().position(|known| known == stored.provider);
+            position.unwrap_or(usize::MAX)
+        });
+        Ok(list)
+    }
+
     pub(super) async fn read<'e>(
         executor: impl sqlx::PgExecutor<'e>,
         provider: Provider,
     ) -> Result<Option<Self>, sqlx::Error> {
         sqlx::query_as(
-            "SELECT client_id,client_secret,address,enabled,revision,new_people,company_hours
+            "SELECT provider,client_id,client_secret,address,enabled,revision,new_people,company_hours
              FROM identity_providers WHERE provider=$1",
         )
         .bind(provider.id())
@@ -89,14 +128,16 @@ impl Stored {
         .await
     }
 
-    /// The registration if operators enabled it.
+    /// The registration if operators enabled it, with what this version knows about the provider.
     pub(super) async fn enabled<'e>(
         executor: impl sqlx::PgExecutor<'e>,
         provider: Provider,
-    ) -> Result<Option<Self>, sqlx::Error> {
-        Ok(Self::read(executor, provider)
-            .await?
-            .filter(|stored| stored.enabled))
+    ) -> Result<Option<(Self, &'static Description)>, sqlx::Error> {
+        let stored = Self::read(executor, provider).await?;
+        Ok(stored.filter(|stored| stored.enabled).and_then(|stored| {
+            let description = stored.description()?;
+            Some((stored, description))
+        }))
     }
 }
 
@@ -105,9 +146,9 @@ impl Stored {
 /// was removed: an operator may have allowed them by name.
 pub(super) async fn admits_people<'e>(
     executor: impl sqlx::PgExecutor<'e>,
-    provider: Provider,
+    description: &Description,
 ) -> Result<bool, sqlx::Error> {
-    if !provider.confirms_addresses() {
+    if !description.confirms_addresses() {
         return Ok(false);
     }
     sqlx::query_scalar(
@@ -115,8 +156,8 @@ pub(super) async fn admits_people<'e>(
              OR ($2 AND EXISTS(SELECT FROM entry_rules WHERE provider=$1))
              OR EXISTS(SELECT FROM user_origins WHERE provider=$1)",
     )
-    .bind(provider.id())
-    .bind(provider.supports_rules())
+    .bind(description.id)
+    .bind(description.supports_rules())
     .fetch_one(executor)
     .await
 }

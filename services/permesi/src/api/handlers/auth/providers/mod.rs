@@ -1,4 +1,5 @@
-//! Signing in with an account at an outside provider. [`catalog`] says which ones there are.
+//! Signing in with an account at an outside provider. [`catalog`] says which ones are built in, and
+//! [`custom`] what identifies a server that is not.
 //!
 //! An operator enters the registration of this instance at the provider. A person who already has
 //! an account connects it to theirs while signed in, and can use it to sign in from then on. It
@@ -26,6 +27,7 @@
 pub(crate) mod admin;
 mod catalog;
 pub(crate) mod connect;
+mod custom;
 pub(crate) mod entry;
 mod exchange;
 pub(crate) mod login;
@@ -37,8 +39,10 @@ mod wire;
 
 use self::{
     catalog::{AnswersFor, Description, Identity, Server},
+    custom::CustomId,
     entry::Person,
     oidc::ExpectedIssuer,
+    settings::{NewPeople, Stored},
     wire::{Destination, RedeemError, Redemption, Wire},
 };
 use crate::cli::globals::GlobalArgs;
@@ -52,14 +56,22 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Row as _};
 use std::time::Duration;
 use utoipa::ToSchema;
 
-/// A provider of the catalog. In addresses, answers and stored rows it is its identifier, and an
-/// unknown one is refused before anything else happens.
+/// A provider that people can sign in with: a built-in one, or a server that operators added. In
+/// addresses, answers and stored rows it is its identifier.
 #[derive(Clone, Copy)]
-pub(crate) struct Provider(&'static Description);
+pub(crate) struct Provider(Kind);
+
+#[derive(Clone, Copy)]
+enum Kind {
+    /// The catalog has everything about it but the registration.
+    Known(&'static Description),
+    /// Its row has everything about it.
+    Custom(CustomId),
+}
 
 impl std::fmt::Debug for Provider {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -81,6 +93,8 @@ impl Serialize for Provider {
     }
 }
 
+/// Reads what a request names, so it accepts what [`Provider::find`] does. An unknown one is refused
+/// before anything else happens.
 impl<'de> Deserialize<'de> for Provider {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let id = String::deserialize(deserializer)?;
@@ -88,37 +102,79 @@ impl<'de> Deserialize<'de> for Provider {
     }
 }
 
+impl From<&'static Description> for Provider {
+    fn from(description: &'static Description) -> Self {
+        Self(Kind::Known(description))
+    }
+}
+
 impl Provider {
+    /// The built-in ones, in the order people see them.
     pub(crate) fn all() -> impl Iterator<Item = Self> {
-        Description::all().iter().map(Self)
+        Description::all().iter().map(Self::from)
     }
 
+    /// The provider that a request names. Only built-in ones can be used so far.
     pub(crate) fn find(id: &str) -> Option<Self> {
         Self::all().find(|provider| provider.id() == id)
     }
 
+    /// The provider of a stored row. Never use it for text from a request: it accepts every
+    /// well-formed identifier of an added server.
+    pub(crate) fn stored(id: &str) -> Option<Self> {
+        Self::find(id).or_else(|| CustomId::parse(id).map(|id| Self(Kind::Custom(id))))
+    }
+
     /// Stable value in addresses and the database.
-    pub(crate) const fn id(self) -> &'static str {
-        self.0.id
+    pub(crate) fn id(&self) -> &str {
+        match &self.0 {
+            Kind::Known(description) => description.id,
+            Kind::Custom(id) => id.as_str(),
+        }
     }
 
-    /// The name people know.
-    pub(crate) const fn name(self) -> &'static str {
-        self.0.name
+    /// The name people know, or the identifier of an added server, whose name is in its row.
+    pub(crate) fn name(&self) -> &str {
+        self.catalog_name().unwrap_or_else(|| self.id())
     }
 
-    /// The icon as an address for an image. An image never runs scripts and loads nothing.
-    fn icon(self) -> String {
-        format!("data:image/svg+xml;base64,{}", STANDARD.encode(self.0.icon))
+    /// The name of a built-in provider.
+    pub(crate) fn catalog_name(self) -> Option<&'static str> {
+        self.known().map(|description| description.name)
+    }
+
+    /// The value in the metrics. Those are written in the code, so that nothing stored can become
+    /// one: all added servers share theirs.
+    pub(crate) const fn label(self) -> &'static str {
+        match self.0 {
+            Kind::Known(description) => description.id,
+            Kind::Custom(_) => "custom",
+        }
+    }
+
+    /// What the catalog says about it. Nothing for an added server.
+    const fn known(self) -> Option<&'static Description> {
+        match self.0 {
+            Kind::Known(description) => Some(description),
+            Kind::Custom(_) => None,
+        }
     }
 
     const fn method(self) -> super::activity::Method {
         super::activity::Method::Provider(self)
     }
+}
+
+/// What the facts about a provider mean for a sign-in.
+impl Description {
+    /// The icon as an address for an image. An image never runs scripts and loads nothing.
+    fn icon(&self) -> String {
+        format!("data:image/svg+xml;base64,{}", STANDARD.encode(self.icon))
+    }
 
     /// The address of the provider for one of its paths, with the server that operators entered.
-    fn addresses(self, entered: Option<&str>) -> Option<Addresses> {
-        match &self.0.server {
+    fn addresses(&self, entered: Option<&str>) -> Option<Addresses> {
+        match &self.server {
             Server::Fixed {
                 authorize, token, ..
             } => Some(Addresses {
@@ -138,8 +194,8 @@ impl Provider {
         }
     }
 
-    fn issuer(self, entered: Option<&str>) -> Option<ExpectedIssuer<'_>> {
-        match &self.0.server {
+    fn issuer<'a>(&'a self, entered: Option<&'a str>) -> Option<ExpectedIssuer<'a>> {
+        match &self.server {
             Server::Fixed { issuer, .. } => Some(ExpectedIssuer::Known(issuer)),
             Server::Operated { .. } => entered.map(ExpectedIssuer::Entered),
         }
@@ -148,29 +204,29 @@ impl Provider {
     /// Whether a response with this `iss` can come from the provider (RFC 9207). It has to be right
     /// whenever it is there. A provider that never sends one is told apart by its own return address
     /// here, which the consumed round trip is bound to.
-    fn answers(self, entered: Option<&str>, issuer: Option<&str>) -> bool {
+    fn answers(&self, entered: Option<&str>, issuer: Option<&str>) -> bool {
         match issuer {
             Some(issuer) => self
                 .issuer(entered)
                 .is_some_and(|expected| expected.answers(issuer)),
-            None => !self.0.names_issuer,
+            None => !self.names_issuer,
         }
     }
 
     /// Whether the provider has a source of address evidence for new accounts.
-    const fn confirms_addresses(self) -> bool {
-        !matches!(self.0.answers_for, AnswersFor::Nobody)
+    const fn confirms_addresses(&self) -> bool {
+        !matches!(self.answers_for, AnswersFor::Nobody)
     }
 
     /// Only a mailbox host can authorize address and company rules for operators.
-    const fn supports_rules(self) -> bool {
-        matches!(self.0.answers_for, AnswersFor::Hosted { .. })
+    const fn supports_rules(&self) -> bool {
+        matches!(self.answers_for, AnswersFor::Hosted { .. })
     }
 
     /// The same choices drive validation and the operator console.
-    const fn entry_modes(self) -> &'static [settings::NewPeople] {
+    const fn entry_modes(&self) -> &'static [settings::NewPeople] {
         use settings::NewPeople::{Anyone, Listed, Nobody};
-        match self.0.answers_for {
+        match self.answers_for {
             AnswersFor::Nobody => &[],
             AnswersFor::Verified(_) => &[Nobody, Anyone],
             AnswersFor::Hosted { .. } => &[Nobody, Listed, Anyone],
@@ -180,7 +236,7 @@ impl Provider {
     /// The sign-in page. It asks for the permanent identifier, and for the address only while it
     /// can decide whether somebody may enter.
     fn authorization_url(
-        self,
+        &self,
         registration: &exchange::Registration<'_>,
         redirect_uri: &str,
         state: &str,
@@ -195,7 +251,7 @@ impl Provider {
             .append_pair("state", state)
             .append_pair("code_challenge", challenge)
             .append_pair("code_challenge_method", "S256");
-        match self.0.identity {
+        match self.identity {
             Identity::IdToken { .. } => {
                 query
                     .append_pair(
@@ -221,7 +277,7 @@ impl Provider {
                 }
             }
         }
-        if self.0.choose_account {
+        if self.choose_account {
             query.append_pair("prompt", "select_account");
         }
         let address = self.addresses(registration.address)?.authorize;
@@ -354,12 +410,13 @@ impl Providers {
         client_id: &str,
         nonce: &str,
     ) -> Result<(String, Option<String>)> {
+        let description = provider.known().context("no built-in provider")?;
         let person = self
             .redeem(
-                provider,
+                description,
                 entered,
                 &Redemption {
-                    answers: &provider.0.answers_for,
+                    answers: &description.answers_for,
                     code: "fixture",
                     client_id,
                     client_secret: &secrecy::SecretString::from("fixture"),
@@ -386,38 +443,37 @@ impl Providers {
         connection: &mut PgConnection,
         strangers: bool,
     ) -> Result<Vec<Provider>, sqlx::Error> {
-        let hosts: Vec<&str> = Provider::all()
-            .filter(|provider| provider.supports_rules())
-            .map(Provider::id)
-            .collect();
-        let responsible: Vec<&str> = Provider::all()
-            .filter(|provider| provider.confirms_addresses())
-            .map(Provider::id)
-            .collect();
-        let servers: Vec<(String, Option<String>)> = sqlx::query_as(
-            "SELECT p.provider,p.address FROM identity_providers p
-             WHERE p.enabled AND p.provider=ANY($1) AND ((p.new_people='anyone' AND $2)
-                 OR EXISTS(SELECT FROM entry_rules r LEFT JOIN applications a ON a.id=r.application_id
-                     WHERE r.provider=p.provider AND r.provider=ANY($3) AND CASE WHEN r.application_id IS NULL
+        let rows = sqlx::query(
+            "SELECT p.provider,p.client_id,p.client_secret,p.address,p.enabled,p.revision,p.new_people,
+                 p.company_hours,EXISTS(SELECT FROM entry_rules r LEFT JOIN applications a ON a.id=r.application_id
+                     WHERE r.provider=p.provider AND CASE WHEN r.application_id IS NULL
                          THEN p.new_people<>'nobody'
-                         ELSE a.disabled_at IS NULL AND a.deleted_at IS NULL END))",
+                         ELSE a.disabled_at IS NULL AND a.deleted_at IS NULL END) AS has_rules
+             FROM identity_providers p WHERE p.enabled",
         )
-        .bind(responsible)
-        .bind(strangers)
-        .bind(hosts)
         .fetch_all(connection)
         .await?;
-        // Such a server is refused at every sign-in once the options of this one exclude it.
-        Ok(Provider::all()
-            .filter(|provider| {
-                servers.iter().any(|(id, address)| {
-                    id == provider.id()
-                        && address
-                            .as_deref()
-                            .is_none_or(|address| self.accepts_address(address))
-                })
-            })
-            .collect())
+        let mut open = Vec::new();
+        for row in &rows {
+            let Some(stored) = Stored::of_row(row)? else {
+                continue;
+            };
+            let has_rules: bool = row.try_get("has_rules")?;
+            let lets_in = stored.description().is_some_and(|description| {
+                description.confirms_addresses()
+                    && ((strangers && stored.new_people == NewPeople::Anyone)
+                        || (has_rules && description.supports_rules()))
+            });
+            // Such a server is refused at every sign-in once the options of this one exclude it.
+            let allowed = stored
+                .address
+                .as_deref()
+                .is_none_or(|address| self.accepts_address(address));
+            if lets_in && allowed {
+                open.push(stored.provider);
+            }
+        }
+        Ok(open)
     }
 
     /// The return address that has to be registered at the provider, character by character.
@@ -441,21 +497,21 @@ impl Providers {
     /// Exchanges a code and returns whose account at the provider it is.
     async fn redeem(
         &self,
-        provider: Provider,
+        description: &Description,
         entered: Option<&str>,
         redemption: &Redemption<'_>,
     ) -> Result<Person, RedeemError> {
         let missing = || RedeemError::Unavailable("the server address is missing".to_owned());
-        let addresses = provider.addresses(entered).ok_or_else(missing)?;
+        let addresses = description.addresses(entered).ok_or_else(missing)?;
         // The option may have changed since the address was stored.
         if entered.is_some_and(|address| !self.accepts_address(address)) {
             return Err(RedeemError::Unavailable(
                 "the server address is not allowed".to_owned(),
             ));
         }
-        match provider.0.identity {
+        match description.identity {
             Identity::IdToken { client, .. } => {
-                let issuer = provider.issuer(entered).ok_or_else(missing)?;
+                let issuer = description.issuer(entered).ok_or_else(missing)?;
                 let Addresses {
                     token, destination, ..
                 } = &addresses;
