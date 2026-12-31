@@ -12,7 +12,10 @@ use utoipa::IntoParams;
 use uuid::Uuid;
 
 use super::{Error, ProtocolError, crypto::PkceChallenge, storage::ClientContext};
-use crate::oauth::{redirect_uri::RedirectUri, scope::OAuthScope};
+use crate::{
+    api::handlers::auth::providers::Provider,
+    oauth::{redirect_uri::RedirectUri, scope::OAuthScope},
+};
 
 /// Decoded authorization parameters. Duplicate known parameters fail in Axum's parser;
 /// unrecognized extensions are ignored, while unsupported authority inputs fail closed.
@@ -34,6 +37,8 @@ pub(crate) struct AuthorizationInput {
     pub code_challenge_method: Option<String>,
     pub nonce: Option<String>,
     pub prompt: Option<String>,
+    /// Optional sign-in provider from the instance catalog. Ignored for prompt=none.
+    pub provider: Option<String>,
     pub response_mode: Option<String>,
     pub request: Option<String>,
     pub request_uri: Option<String>,
@@ -54,6 +59,7 @@ pub(super) struct ValidatedRequest {
     pub challenge: PkceChallenge,
     pub nonce: Option<String>,
     pub prompt: String,
+    pub provider: Option<Provider>,
 }
 
 /// Registry-derived authority and description, never a Principal capability.
@@ -171,6 +177,11 @@ impl AuthorizationInput {
         if openid != nonce_valid || (!openid && self.nonce.is_some()) {
             return Err(Error::protocol(ProtocolError::InvalidRequest));
         }
+        let provider = if prompt == "none" {
+            None
+        } else {
+            self.provider.as_deref().and_then(Provider::find)
+        };
         Ok(ValidatedRequest {
             context,
             redirect,
@@ -179,6 +190,7 @@ impl AuthorizationInput {
             challenge,
             nonce: self.nonce.clone(),
             prompt,
+            provider,
         })
     }
 }

@@ -675,6 +675,7 @@ fn is_protocol_route(path: &str) -> bool {
             | "/authorize"
             | "/authorize/resume"
             | "/authorize/consent"
+            | "/v1/auth/authorization-provider"
     )
 }
 
@@ -683,6 +684,7 @@ fn is_sign_in_route(path: &str) -> bool {
     matches!(
         path,
         "/v1/auth/settings"
+            | "/v1/auth/authorization-provider"
             | "/v1/auth/session"
             | "/v1/auth/logout"
             | "/v1/auth/opaque/login/start"

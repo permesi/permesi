@@ -54,6 +54,22 @@ sign in. Permesi asks for your consent, and your app shows up under **Connected 
 
 Store the account ID (`sub`) as the identity, never the e-mail address: an address can belong to somebody else later.
 
+### Add a provider button
+
+To add a Sign in with Google button, build the same `/authorize` request and add
+`provider=google`. Use the provider ID from `GET /v1/auth/providers`. For example
+
+```text
+https://auth.example.com/authorize?client_id=…&response_type=code&scope=openid&redirect_uri=…&state=…&nonce=…&code_challenge=…&code_challenge_method=S256&provider=google
+```
+
+Generate the state, nonce and PKCE verifier for each request as usual. Keep a
+regular Sign in button that omits `provider`. If the provider is unavailable or
+the person cancels, the regular sign-in page lets them choose another method.
+People must first connect their provider account in Permesi when that provider
+allows no new people. A person already signed in to Permesi sees which account
+would be used and can choose to continue with it or sign in through the provider.
+
 ## 5. Decide how fast access must end
 
 If your app has an API that accepts access tokens, checking the signature is enough for ordinary requests.

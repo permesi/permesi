@@ -24,7 +24,10 @@ use super::{
     started, unavailable,
     wire::{RedeemError, Redemption},
 };
-use crate::api::handlers::AdmissionVerifier;
+use crate::{
+    api::handlers::{AdmissionVerifier, authorize::provider_hint::HintStart},
+    oauth::{authorization::provider_hint::ProviderStart, oidc::OAuthState},
+};
 use admission_token::AdmissionPurpose;
 use axum::{
     Json,
@@ -122,6 +125,11 @@ pub(crate) struct ProviderLogin {
     new_account: bool,
     /// Token of the human check, after this route answered `challenge_required`.
     challenge_token: Option<String>,
+    /// Browser-bound authorization locator for an automatic or explicitly chosen provider.
+    #[schema(value_type = Option<String>, format = "uuid")]
+    oauth_request: Option<Uuid>,
+    /// Current authorization provider-choice proof; required when the locator is supplied.
+    oauth_csrf: Option<String>,
 }
 
 /// Starts to sign in. The page then opens the returned address.
@@ -133,6 +141,7 @@ pub(crate) struct ProviderLogin {
         (status = 400, description = "Invalid admission token."),
         (status = 403, description = "Somebody new has to pass the human check first.", body = ChallengeEnvelope),
         (status = 404, description = "This provider is not enabled."),
+        (status = 409, description = "The authorization provider choice is stale or already used."),
         (status = 429, description = "Rate limited."),
         (status = 503, description = "Database or human check unavailable.")),
     tag = "auth")]
@@ -142,6 +151,7 @@ pub(crate) async fn start_login(
     State(pool): State<PgPool>,
     State(auth): State<Arc<AuthState>>,
     State(admission): State<Arc<AdmissionVerifier>>,
+    State(oauth): State<Arc<OAuthState>>,
     body: Option<Json<ProviderLogin>>,
 ) -> Response {
     let client = Client::of(&headers);
@@ -159,6 +169,16 @@ pub(crate) async fn start_login(
         return StatusCode::NOT_FOUND.into_response();
     };
     let Json(wanted) = body.unwrap_or_default();
+    let hint = match (wanted.oauth_request, wanted.oauth_csrf.as_deref()) {
+        (Some(id), Some(csrf)) => {
+            match HintStart::prepare(&pool, &auth, &headers, id, csrf).await {
+                Ok(hint) => Some(hint),
+                Err(status) => return status.into_response(),
+            }
+        }
+        (None, None) => None,
+        _ => return StatusCode::BAD_REQUEST.into_response(),
+    };
     let human = if wanted.new_account {
         let token = wanted.challenge_token.as_deref();
         match auth.require_human(&client, Check::Provider, token).await {
@@ -169,18 +189,80 @@ pub(crate) async fn start_login(
     } else {
         false
     };
-    let result = async {
-        let timeout = auth.config().opaque_exchange_timeout_ms();
-        let mut tx = operations::begin(&pool, timeout).await?;
-        let Some(stored) = Stored::enabled(&mut *tx, provider).await? else {
+    let start = LoginStart {
+        provider,
+        auth: &auth,
+        providers,
+        client: &client,
+        human,
+        hint,
+    };
+    match start.open(&pool, &oauth).await {
+        Ok(Some(round_trip)) => started(round_trip),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(LoginStartError::Choice(status)) => status.into_response(),
+        Err(LoginStartError::Exchange(error)) => start_refused(&error),
+    }
+}
+
+/// Existing provider start inputs plus an optional, verified authorization request locator.
+struct LoginStart<'a> {
+    provider: Provider,
+    auth: &'a AuthState,
+    providers: &'a Providers,
+    client: &'a Client,
+    human: bool,
+    hint: Option<HintStart>,
+}
+
+enum LoginStartError {
+    Choice(StatusCode),
+    Exchange(StartError),
+}
+
+impl From<StartError> for LoginStartError {
+    fn from(error: StartError) -> Self {
+        Self::Exchange(error)
+    }
+}
+
+impl LoginStart<'_> {
+    /// Consume a matching hint and create the same exchange as ordinary provider sign-in.
+    /// Both writes commit together. A disabled provider retires the hint without an exchange.
+    async fn open(
+        self,
+        pool: &PgPool,
+        oauth: &OAuthState,
+    ) -> Result<Option<exchange::Started>, LoginStartError> {
+        let config = self.auth.config();
+        let mut tx = operations::begin(pool, config.opaque_exchange_timeout_ms())
+            .await
+            .map_err(StartError::from)?;
+        if let Some(hint) = self.hint
+            && matches!(
+                hint.claim(&mut tx, pool, &oauth.config, self.provider)
+                    .await
+                    .map_err(LoginStartError::Choice)?,
+                ProviderStart::Disabled
+            )
+        {
+            tx.commit().await.map_err(StartError::from)?;
+            return Ok(None);
+        }
+        let Some(stored) = Stored::enabled(&mut *tx, self.provider)
+            .await
+            .map_err(StartError::from)?
+        else {
             return Ok(None);
         };
-        let with_email = settings::admits_people(&mut *tx, provider).await?;
+        let with_email = settings::admits_people(&mut *tx, self.provider)
+            .await
+            .map_err(StartError::from)?;
         let round_trip = exchange::start(
             &mut tx,
-            providers,
-            auth.config(),
-            provider,
+            self.providers,
+            config,
+            self.provider,
             &Registration {
                 client_id: &stored.client_id,
                 address: stored.address.as_deref(),
@@ -188,19 +270,13 @@ pub(crate) async fn start_login(
                 with_email,
             },
             &Starter::Anyone {
-                client: &client,
-                human,
+                client: self.client,
+                human: self.human,
             },
         )
         .await?;
-        tx.commit().await?;
+        tx.commit().await.map_err(StartError::from)?;
         Ok(Some(round_trip))
-    }
-    .await;
-    match result {
-        Ok(Some(round_trip)) => started(round_trip),
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(error) => start_refused(&error),
     }
 }
 

@@ -7,6 +7,8 @@
 //! Redirects use the exact registered string plus encoded protocol parameters only.
 //! No submitted URL, code, cookie, nonce, SQL error, or authorization context is logged.
 
+pub(crate) mod provider_hint;
+
 use super::auth::{
     AuthConfig, AuthState, Client, RateLimitAction, SessionKind, extract_client_ip,
     hash_session_token,
@@ -172,7 +174,7 @@ pub(crate) async fn authorize(
     if let Some(status) = oauth_rate_limited(&auth, &headers, RateLimitAction::Authorize).await {
         return secured(status.into_response());
     }
-    let Ok(Query(input)) = input else {
+    let Ok(Query(mut input)) = input else {
         return direct_invalid();
     };
     let Ok(browser) = browser_token(&headers).map_or_else(SecretValue::generate, Ok) else {
@@ -182,6 +184,9 @@ pub(crate) async fn authorize(
         pool: &pool,
         config: &oauth.config,
     };
+    if auth.providers().is_none() {
+        input.provider = None;
+    }
     let id = match service.start(input, &browser).await {
         Ok(id) => id,
         Err(error) => return error_response(error, &oauth.config.issuer),
@@ -340,15 +345,7 @@ async fn advance(
     auth: &AuthState,
 ) -> Response {
     let issuer = &service.config.issuer;
-    if let Some(status) = auth
-        .rate_limiter()
-        .check_email(
-            &format!("oauth-request/{id}/{}", hex::encode(browser.hash())),
-            RateLimitAction::Authorize,
-        )
-        .await
-        .denial_status()
-    {
+    if let Some(status) = request_rate_limited(auth, id, browser).await {
         return secured(status.into_response());
     }
     let session = match session_binding(headers, service.pool).await {
@@ -362,10 +359,12 @@ async fn advance(
         Ok(Outcome::Login {
             request_id,
             expires_at,
+            provider_flow,
         }) => login_redirect(
             auth.config(),
             request_id,
             expires_at.to_jiff().as_millisecond(),
+            provider_flow,
         ),
         Ok(Outcome::Consent {
             request_id,
@@ -400,6 +399,21 @@ async fn advance(
     }
 }
 
+/// Apply the shared per-authorization budget scoped to the browser binding.
+async fn request_rate_limited(
+    auth: &AuthState,
+    id: Uuid,
+    browser: &SecretValue,
+) -> Option<StatusCode> {
+    auth.rate_limiter()
+        .check_email(
+            &format!("oauth-request/{id}/{}", hex::encode(browser.hash())),
+            RateLimitAction::Authorize,
+        )
+        .await
+        .denial_status()
+}
+
 /// Extracts a canonical host-only browser-binding cookie, rejecting duplicate occurrences.
 fn browser_token(headers: &HeaderMap) -> Option<SecretValue> {
     let cookie = headers.get(axum::http::header::COOKIE)?.to_str().ok()?;
@@ -432,9 +446,19 @@ fn error_response(error: Error, issuer: &str) -> Response {
 }
 
 /// Send the pending authorization to the configured frontend origin, never the mail path.
-fn login_redirect(auth: &AuthConfig, request_id: Uuid, expires_ms: i64) -> Response {
+fn login_redirect(
+    auth: &AuthConfig,
+    request_id: Uuid,
+    expires_ms: i64,
+    provider_flow: bool,
+) -> Response {
+    let hint = if provider_flow {
+        "&oauth_provider=1"
+    } else {
+        ""
+    };
     redirect_response(&format!(
-        "{}/login?oauth_request={request_id}&oauth_expires={expires_ms}",
+        "{}/login?oauth_request={request_id}&oauth_expires={expires_ms}{hint}",
         auth.frontend_origin()
     ))
 }
@@ -592,7 +616,7 @@ mod frontend_tests {
     fn authorize_frontend_login_location_ignores_mail_prefix() {
         let auth = AuthConfig::new("https://frontend.test:8443/console".to_owned());
         let request_id = Uuid::nil();
-        let response = login_redirect(&auth, request_id, 100);
+        let response = login_redirect(&auth, request_id, 100, false);
 
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         assert_eq!(

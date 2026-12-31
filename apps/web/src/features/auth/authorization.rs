@@ -82,6 +82,43 @@ pub fn expired_request_hint() -> bool {
 const STORAGE_KEY: &str = "permesi_oauth_request";
 #[cfg(target_arch = "wasm32")]
 const DEADLINE_KEY: &str = "permesi_oauth_expires";
+#[cfg(target_arch = "wasm32")]
+const CHOICE_KEY: &str = "permesi_oauth_provider";
+
+/// Whether the sign-in page has to ask the server about a wanted provider before the pending
+/// authorization goes on by itself. It only holds this page back; the server decides on its own.
+#[cfg(target_arch = "wasm32")]
+#[must_use]
+pub fn choice_waits() -> bool {
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    window.location().pathname().as_deref() == Ok("/login")
+        && window
+            .session_storage()
+            .ok()
+            .flatten()
+            .is_some_and(|storage| storage.get_item(CHOICE_KEY).ok().flatten().is_some())
+}
+
+/// Lets the pending authorization go on by itself again.
+#[cfg(target_arch = "wasm32")]
+pub fn release_choice() {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.session_storage().ok().flatten())
+    {
+        let _ = storage.remove_item(CHOICE_KEY);
+    }
+}
+
+/// The locator of the authorization that waits in this tab.
+#[cfg(target_arch = "wasm32")]
+#[must_use]
+pub fn pending_request() -> Option<String> {
+    let storage = web_sys::window()?.session_storage().ok()??;
+    let value = storage.get_item(STORAGE_KEY).ok()??;
+    request_handle(&value).map(str::to_owned)
+}
 
 /// Clears the locator and nonauthoritative deadline together when login is abandoned.
 #[cfg(target_arch = "wasm32")]
@@ -91,6 +128,7 @@ fn clear_request() {
     {
         let _ = storage.remove_item(STORAGE_KEY);
         let _ = storage.remove_item(DEADLINE_KEY);
+        let _ = storage.remove_item(CHOICE_KEY);
     }
 }
 
@@ -138,6 +176,12 @@ pub fn capture_request() {
             ) && storage.set_item(STORAGE_KEY, id).is_ok()
                 && storage.set_item(DEADLINE_KEY, expiry).is_ok()
             {
+                // Without the mark this is another authorization than the one a mark was for.
+                let _ = if params.get("oauth_provider").as_deref() == Some("1") {
+                    storage.set_item(CHOICE_KEY, "1")
+                } else {
+                    storage.remove_item(CHOICE_KEY)
+                };
                 return;
             }
             clear_request();

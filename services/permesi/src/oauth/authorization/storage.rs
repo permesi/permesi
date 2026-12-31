@@ -16,6 +16,7 @@ use uuid::Uuid;
 use super::{
     Error, ProtocolError,
     crypto::SecretValue,
+    provider_hint::{self, RequestHint},
     request::{AuthorizationInput, RequestedScope, ValidatedRequest},
 };
 use crate::api::handlers::auth::activity;
@@ -52,6 +53,7 @@ pub(crate) enum Outcome {
     Login {
         request_id: Uuid,
         expires_at: Timestamp,
+        provider_flow: bool,
     },
     Consent {
         request_id: Uuid,
@@ -97,6 +99,7 @@ pub(super) struct RequestRecord {
     pub session_hash: Option<Vec<u8>>,
     pub csrf_hash: Option<Vec<u8>>,
     pub expires_at: Timestamp,
+    pub(super) hint: RequestHint,
 }
 
 impl RequestRecord {
@@ -119,6 +122,7 @@ impl RequestRecord {
             session_hash: row.try_get("session_hash")?,
             csrf_hash: row.try_get("csrf_hash")?,
             expires_at: row.try_get("expires_at")?,
+            hint: RequestHint::decode(row)?,
         })
     }
 }
@@ -148,10 +152,12 @@ impl AuthorizationService<'_> {
     ) -> Result<Uuid, Error> {
         let ids: Vec<_> = request.scopes.iter().map(|s| s.id).collect();
         let names: Vec<_> = request.scopes.iter().map(|s| s.name.as_str()).collect();
-        Ok(sqlx::query_scalar("INSERT INTO oauth_authorization_requests (client_id,application_id,redirect_uri,scope_ids,scope_names,code_challenge,state,nonce,prompt,issuer,audience,browser_hash,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,statement_timestamp()+($13::bigint * INTERVAL '1 second')) RETURNING id")
+        let provider = provider_hint::enabled(tx, request.provider).await?;
+        Ok(sqlx::query_scalar("INSERT INTO oauth_authorization_requests (client_id,application_id,redirect_uri,scope_ids,scope_names,code_challenge,state,nonce,prompt,issuer,audience,browser_hash,expires_at,provider_hint) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,statement_timestamp()+($13::bigint * INTERVAL '1 second'),$14) RETURNING id")
             .bind(request.context.id).bind(request.context.application_id).bind(request.redirect.as_str())
             .bind(ids).bind(names).bind(request.challenge.as_str()).bind(&request.state).bind(&request.nonce).bind(&request.prompt)
             .bind(&self.config.issuer).bind(&request.context.audience).bind(browser.hash()).bind(self.config.request_ttl)
+            .bind(provider.map(crate::api::handlers::auth::providers::Provider::id))
             .fetch_one(&mut **tx).await?)
     }
 
@@ -166,24 +172,36 @@ impl AuthorizationService<'_> {
     ) -> Result<Outcome, Error> {
         let mut tx = service_utils::database::begin(self.pool).await?;
         set_lock_timeout(&mut tx, self.config).await?;
-        let initial = self.load_request(&mut tx, id, browser, false).await?;
-        let context = lock_client(&mut tx, initial.public_id).await?;
-        let request = self.load_request(&mut tx, id, browser, true).await?;
-        let redirect = RedirectUri::parse(request.redirect.clone(), context.client_type)
-            .map_err(|_| Error::protocol(ProtocolError::InvalidRequest))?;
-        if request.client_id != context.id
-            || request.application_id != context.application_id
-            || request.audience != context.audience
-            || !registered_redirect(&mut tx, &context, redirect.as_str()).await?
-        {
-            return Err(Error::protocol(ProtocolError::InvalidRequest));
-        }
+        let (request, context, redirect) = self.lock_bound_request(&mut tx, id, browser).await?;
         let result = self
             .advance_locked(&mut tx, &request, &context, session, decision, &redirect)
             .await
             .map_err(|err| err.with_redirect(redirect, request.state.clone()))?;
         tx.commit().await?;
         Ok(result)
+    }
+
+    /// Lock an open request and recheck its live client registration and exact redirect.
+    /// This is shared by normal advancement and the provider choice. It grants no account access.
+    pub(super) async fn lock_bound_request(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: Uuid,
+        browser: &SecretValue,
+    ) -> Result<(RequestRecord, ClientContext, RedirectUri), Error> {
+        let initial = self.load_request(tx, id, browser, false).await?;
+        let context = lock_client(tx, initial.public_id).await?;
+        let request = self.load_request(tx, id, browser, true).await?;
+        let redirect = RedirectUri::parse(request.redirect.clone(), context.client_type)
+            .map_err(|_| Error::protocol(ProtocolError::InvalidRequest))?;
+        if request.client_id != context.id
+            || request.application_id != context.application_id
+            || request.audience != context.audience
+            || !registered_redirect(tx, &context, redirect.as_str()).await?
+        {
+            return Err(Error::protocol(ProtocolError::InvalidRequest));
+        }
+        Ok((request, context, redirect))
     }
 
     /// Filters request handles with browser binding and database clock before decoding.
@@ -228,6 +246,11 @@ impl AuthorizationService<'_> {
             &request.scope_names,
         )
         .await?;
+        if let Some(outcome) =
+            provider_hint::before_advance(tx, request, session, &decision).await?
+        {
+            return Ok(outcome);
+        }
         let Some(session) = session else {
             if !matches!(decision, Decision::Resume) {
                 return Err(Error::protocol(ProtocolError::AccessDenied));
@@ -238,6 +261,7 @@ impl AuthorizationService<'_> {
                 Ok(Outcome::Login {
                     request_id: request.id,
                     expires_at: request.expires_at,
+                    provider_flow: false,
                 })
             };
         };
@@ -450,7 +474,7 @@ pub(crate) async fn current_scopes(
 
 /// Accepts only a live full session of an active account and holds both rows. It says who is
 /// asking; whether they may use the application is [`access_allowed`].
-async fn lock_session(
+pub(super) async fn lock_session(
     tx: &mut Transaction<'_, Postgres>,
     session: &SessionBinding,
 ) -> Result<(Timestamp, String), Error> {
@@ -531,7 +555,7 @@ async fn complete_request(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Resul
 }
 
 /// Binds the first successful full session permanently, including when saved consent skips UI.
-async fn bind_session(
+pub(super) async fn bind_session(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
     session: &SessionBinding,

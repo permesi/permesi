@@ -10,6 +10,7 @@
 //! that client's application; downstream APIs still enforce resource/object policy.
 
 pub(crate) mod crypto;
+pub(crate) mod provider_hint;
 pub mod redemption;
 pub(crate) mod request;
 pub(crate) mod storage;

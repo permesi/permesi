@@ -257,6 +257,21 @@ also look at **Security** and disconnect a provider and remove passkeys that are
 
 Connecting and disconnecting appear in the [activity](sign-in-activity.md) of the account.
 
+## Provider buttons in an application
+
+An application can add `provider=google` or another enabled provider ID to its
+ordinary `/authorize` request. A person without a session goes to the provider
+automatically. A person with a session can continue with the displayed account
+or sign in through the provider. The application's access and consent rules
+apply in either case.
+
+When the provider allows no new people, each person must first connect the
+provider to their Permesi account. If a provider cancels or refuses the sign-in,
+the person can choose another way to sign in. If a new person needs the human
+check, they complete it on Permesi and then resume the same application request.
+
+See [Add a provider button](connect-your-first-app.md#add-a-provider-button).
+
 ## How it works
 
 1. The page asks the server to start. The server stores one row in `provider_exchanges`, sets a cookie for this

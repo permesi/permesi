@@ -68,11 +68,12 @@ pub(crate) fn ProviderSignIn(
         let login = Login {
             new_account,
             challenge_token: token.clone(),
+            wish: None,
         };
         async move {
             let result = async {
                 let zero_token = token::fetch_zero_token(token::Purpose::Login).await?;
-                providers::leave(&providers::start_login(&provider, &login, &zero_token).await?)
+                providers::leave(&providers::start_login(&provider.id, &login, &zero_token).await?)
             };
             if let Err(err) = result.await {
                 error.try_set(Some(err));

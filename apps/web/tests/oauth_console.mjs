@@ -10,7 +10,7 @@ import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {createBrowserWorkspace,devToolsListUrl,devToolsReady} from './browser_files.mjs';
 import {checkSecuritySettings} from './security_settings.mjs';
-import {checkProviderConnection, checkProviderSettings, checkProviderSignIn, checkApplicationRules, checkWithoutPassword, checkSignOutPerson, providerReply} from './providers.mjs';
+import {checkProviderConnection, checkProviderChoice, checkProviderSettings, checkProviderSignIn, checkApplicationRules, checkWithoutPassword, checkSignOutPerson, providerReply} from './providers.mjs';
 import {checkRegistrationCard, checkSignupSettings, emailRegistrationSetting, registrationReply} from './email_registration.mjs';
 import {checkMonitor, flowReply, monitorInfra, monitorReply} from './monitor.mjs';
 import {requestLimitsReply} from './traffic.mjs';
@@ -776,6 +776,7 @@ try {
  await checkPasskeyRegistration({goto,wait,click,fill,evaluate,requests});
  sessionKind='none';await checkPasskeySignIn({goto,wait,click,evaluate,requests});sessionKind='full';
  await checkProviderSignIn({goto,wait,click,evaluate,requests,session:kind=>{sessionKind=kind;}});
+ await checkProviderChoice({goto,wait,click,evaluate,requests,screenshots,session:kind=>{sessionKind=kind;}});
  await checkProviderConnection({goto,wait,click,evaluate,requests});
  sessionIsOperator=true;await checkProviderSettings({goto,wait,click,fill,evaluate,call,requests,screenshots});sessionIsOperator=false;
  await checkWithoutPassword({goto,wait,click,evaluate,requests,screenshots,account:kind=>{sessionAccount=kind;}});

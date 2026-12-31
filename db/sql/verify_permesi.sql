@@ -1154,6 +1154,63 @@ BEGIN
     END LOOP;
 END $$;
 
+-- A provider hint is part of the immutable request. Only its choice can change,
+-- and a consumed hint cannot be restored. Silent authorization has no hint.
+DO $$
+DECLARE
+    account UUID;
+    app UUID;
+    client UUID;
+    audience_name TEXT;
+    openid_scope UUID;
+    pending UUID;
+BEGIN
+    INSERT INTO users (email, opaque_registration_record, status)
+        VALUES ('provider-hint-'||uuidv4()::text||'@test.invalid', decode('01','hex'), 'active')
+        RETURNING id INTO account;
+    INSERT INTO applications (name, access, issuer, created_by)
+        VALUES ('Provider hint check', 'everyone', 'https://issuer.test', account)
+        RETURNING id, audience INTO app, audience_name;
+    INSERT INTO oauth_clients (application_id, client_id, name, client_type)
+        VALUES (app, uuidv4(), 'Provider hint check', 'public')
+        RETURNING id INTO client;
+    INSERT INTO oauth_client_redirect_uris (client_id, redirect_uri)
+        VALUES (client, 'https://client.test/callback');
+    SELECT id INTO STRICT openid_scope FROM oauth_scopes WHERE name='openid' AND application_id=app;
+    INSERT INTO oauth_authorization_requests (client_id, application_id, redirect_uri, scope_ids, scope_names,
+        code_challenge, nonce, prompt, issuer, audience, browser_hash, expires_at, provider_hint)
+        VALUES (client, app, 'https://client.test/callback', ARRAY[openid_scope], ARRAY['openid'],
+            repeat('A',43), 'nonce', 'default', 'https://issuer.test', audience_name,
+            sha256('test browser'), now()+interval '5 minutes', 'google')
+        RETURNING id INTO pending;
+    BEGIN
+        UPDATE oauth_authorization_requests SET provider_hint='github' WHERE id=pending;
+        RAISE EXCEPTION 'provider hint could change';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    UPDATE oauth_authorization_requests
+        SET provider_hint_used=TRUE WHERE id=pending;
+    BEGIN
+        UPDATE oauth_authorization_requests SET provider_hint_used=FALSE WHERE id=pending;
+        RAISE EXCEPTION 'provider hint could be used again';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    INSERT INTO oauth_authorization_requests (client_id, application_id, redirect_uri, scope_ids, scope_names,
+        code_challenge, nonce, prompt, issuer, audience, browser_hash, expires_at)
+        VALUES (client, app, 'https://client.test/callback', ARRAY[openid_scope], ARRAY['openid'],
+            repeat('A',43), 'nonce', 'none', 'https://issuer.test', audience_name,
+            sha256('test browser'), now()+interval '5 minutes');
+    BEGIN
+        INSERT INTO oauth_authorization_requests (client_id, application_id, redirect_uri, scope_ids, scope_names,
+            code_challenge, nonce, prompt, issuer, audience, browser_hash, expires_at, provider_hint)
+            VALUES (client, app, 'https://client.test/callback', ARRAY[openid_scope], ARRAY['openid'],
+                repeat('A',43), 'nonce', 'none', 'https://issuer.test', audience_name,
+                sha256('test browser'), now()+interval '5 minutes', 'google');
+        RAISE EXCEPTION 'silent authorization could store a provider hint';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+END $$;
+
 ROLLBACK TO SAVEPOINT verification;
 \if :{?verify_inside}
 \else

@@ -87,13 +87,13 @@ pub(super) async fn challenge(
 }
 
 /// Google and a stand-in for the provider of the check.
-struct Checked {
-    lab: Lab,
+pub(super) struct Checked {
+    pub(super) lab: Lab,
     turnstile: MockServer,
 }
 
 impl Checked {
-    async fn new(mode: Mode, automatic_after: i64) -> Result<Self> {
+    pub(super) async fn new(mode: Mode, automatic_after: i64) -> Result<Self> {
         let mut lab = Lab::new().await?;
         lab.run(ANYONE).await?;
         let turnstile = MockServer::start().await;
@@ -120,7 +120,7 @@ impl Checked {
     }
 
     /// Starts as the page does, and returns the round trip or the reason for none.
-    async fn start(&self, body: &Value) -> Result<std::result::Result<Trip, String>> {
+    pub(super) async fn start(&self, body: &Value) -> Result<std::result::Result<Trip, String>> {
         let request = Request::builder()
             .method("POST")
             .uri(LOGIN)

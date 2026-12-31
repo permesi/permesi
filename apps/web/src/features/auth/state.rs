@@ -84,7 +84,8 @@ impl AuthContext {
     }
 
     /// Updates the session and resumes a pending OAuth login before route navigation.
-    /// Only full sessions on login/challenge resume; MFA setup waits for recovery-code acknowledgement.
+    /// Only full sessions on login/challenge resume; MFA setup waits for recovery-code acknowledgement,
+    /// and the sign-in page for the answer about a wanted provider.
     /// Returns `true` when browser navigation to `/authorize/resume` was started so callers and
     /// reactive layout guards do not redirect the user to the account home during a third-party
     /// authentication flow. The backend validates every stored binding.
@@ -96,13 +97,20 @@ impl AuthContext {
                     .location()
                     .pathname()
                     .is_ok_and(|path| super::authorization::automatic_resume_path(&path))
-            }) && super::authorization::resume_after_authentication(
-                &crate::app_lib::config::AppConfig::load().api_base_url,
-            );
+            }) && !super::authorization::choice_waits()
+                && self.resume_authorization();
+        self.set_session_preserving_mfa(session);
+        resuming
+    }
+
+    /// Leaves for the pending authorization and says whether there was one. The server checks it.
+    pub fn resume_authorization(&self) -> bool {
+        let resuming = super::authorization::resume_after_authentication(
+            &crate::app_lib::config::AppConfig::load().api_base_url,
+        );
         if resuming {
             self.oauth_resuming.set(true);
         }
-        self.set_session_preserving_mfa(session);
         resuming
     }
 

@@ -4,8 +4,10 @@
 //!
 //! Flow Overview: Start OPAQUE with the server, finish the exchange, then fetch
 //! the session and redirect to the home route. A provider such as Google leaves this app and
-//! returns to this page with a session that the server already set.
+//! returns to this page with a session that the server already set. An application can ask for a
+//! provider; `choice` then comes before the form.
 
+mod choice;
 mod passkey;
 mod password;
 mod provider;
@@ -18,6 +20,7 @@ use crate::{
     },
     routes::paths,
 };
+use choice::{ProviderChoice, ProviderWish};
 use leptos::prelude::*;
 use password::LoginForm;
 pub(super) use provider::ProviderSignIn;
@@ -37,10 +40,14 @@ pub fn LoginPage() -> impl IntoView {
     // Read before anything clears the address, and kept while the form comes and goes.
     provide_context(Newcomer::from_address());
     let expired_authorization = crate::features::auth::authorization::expired_request_hint();
+    let wish = ProviderWish::from_page();
     view! {
         <ProviderReturn />
+        <ProviderChoice wish />
         {move || {
-            if auth.is_full_session.get() {
+            if wish.is_open() {
+                ().into_any()
+            } else if auth.is_full_session.get() && !wish.wants_sign_in() {
                 view! {
                     {expired_authorization.then(|| view! { <Alert kind=AlertKind::Info message="The authorization request expired. Start sign-in again from the application; this login cannot resume it.".to_owned() /> })}
                     <AlreadySignedInPanel />
@@ -61,6 +68,8 @@ fn accept_login<N>(
 ) where
     N: Fn(&str, leptos_router::NavigateOptions),
 {
+    // Somebody signed in just now, so nothing holds the application back any longer.
+    crate::features::auth::authorization::release_choice();
     let resumed_oauth = auth.set_session(session.clone());
     match session.session_kind {
         SessionKind::Full => {

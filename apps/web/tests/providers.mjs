@@ -17,6 +17,12 @@ let rules = [];
 let ruleNumber = 0;
 // What the sign-in page sent when it left for the provider.
 let starts = [];
+// What is left to choose for an application that asked for a provider, one answer per read, the
+// last one again and again. `decisions` is what the page sent back.
+let choices = [];
+let decisions = [];
+let decided = 204;
+let starting = 200;
 const icon = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#4285F4"/></svg>').toString('base64');
 const google = {provider: 'google', name: 'Google', icon};
 let settings = {...google, entry_modes: ['nobody', 'listed', 'anyone'], summary: 'Personal Gmail accounts.', setup: ['Create a client.', 'Copy the client ID and secret.'], console: 'https://provider.invalid/console', asks_address: false, address: null, enabled: false, client_id: null, has_secret: false, redirect_uri: returnAddress, entry: {new_people: 'nobody', company_hours: 24}, signup: {mode: 'restricted', allowed_domains: ['one.example', 'two.example']}};
@@ -44,8 +50,16 @@ export function providerReply(method, path, input) {
     case 'GET /v1/auth/providers': return [200, {providers: [google]}];
     case 'POST /v1/auth/provider/google/login':
       starts.push(input);
+      if (starting !== 200) return [starting, ''];
       if (input.new_account && input.challenge_token !== 'good') return [403, {error: {code: input.challenge_token ? 'challenge_failed' : 'challenge_required', message: 'Fixture refusal.'}, human_check: {provider: 'turnstile', site_key: 'fixture-site-key'}}];
       return [200, {url: elsewhere}];
+    case 'GET /v1/auth/authorization-provider': {
+      const answer = choices.length > 1 ? choices.shift() : choices[0];
+      return typeof answer === 'number' ? [answer, ''] : [200, answer];
+    }
+    case 'POST /v1/auth/authorization-provider':
+      decisions.push(input);
+      return [decided, ''];
     case 'POST /v1/auth/mfa/recovery': return [403, {error: {code: 'password_needed', message: 'Sign in with your passkey or password to use a recovery code.'}}];
     case 'GET /v1/me/providers': return [200, [{...google, enabled: true, connected, connected_at: connected ? time : null, last_used_at: null}]];
     case 'POST /v1/me/providers/google': return recent ? [200, {url: elsewhere}] : reauthenticate;
@@ -148,6 +162,105 @@ export async function checkProviderSignIn({goto, wait, click, evaluate, requests
   // Without one, the account opens.
   await goto('/login?provider=done');
   await wait("location.pathname==='/account'");
+  active = false;
+}
+
+/** An application asked for a provider: opened once by itself, or a choice for whoever is signed in. */
+export async function checkProviderChoice({goto, wait, click, evaluate, requests, screenshots, session}) {
+  active = true;
+  const marked = () => goto(`/login?oauth_request=${handle}&oauth_expires=${Date.now() + 600000}&oauth_provider=1`);
+  const resumed = () => requests.filter(request => request.path === '/authorize/resume').length;
+  const signedIn = async () => {
+    await goto('/health');
+    await evaluate("localStorage.setItem('permesi_logged_in','true')");
+    session('full');
+  };
+  const reset = (...answers) => { choices = answers; decisions = []; starts = []; decided = 204; starting = 200; };
+  const wanted = {provider: 'google', csrf: 'proof-1'};
+  const account = 'somebody.with.a.very.long.address.that.has.no.natural.place.to.break@subdomain.example.test';
+  const choose = {state: 'choose', ...wanted, account};
+  const before = resumed();
+
+  // Nobody is signed in: the provider opens without a click, with the proof, and only once.
+  session('none');
+  reset({state: 'start', ...wanted}, {state: 'normal'});
+  await marked();
+  await wait(left);
+  assert.deepEqual(starts, [{new_account: false, oauth_request: handle, oauth_csrf: 'proof-1'}]);
+  await marked();
+  await wait(says('Continue with Google'));
+  assert.equal(starts.length, 1, 'A used wish opens nothing');
+
+  // It can't be opened: the form takes over, says why, and the server stops waiting.
+  reset({state: 'start', ...wanted});
+  starting = 503;
+  await marked();
+  await wait(says("We couldn't open Google. Sign in below"));
+  await wait("document.querySelector('main input[type=email]')");
+  assert.equal(starts.length, 1);
+  for (let tries = 0; tries < 50 && !decisions.length; tries++) await new Promise(resolve => setTimeout(resolve, 100));
+  assert.deepEqual(decisions, [{request_id: handle, csrf: 'proof-1', decision: 'dismiss'}]);
+
+  // Somebody is signed in: nothing goes on without them, whatever the browser remembers.
+  await signedIn();
+  reset({...choose, account: '<b>x</b>@example.test'}, choose);
+  await marked();
+  await wait(says('Choose how to continue'));
+  assert(await evaluate(says('<b>x</b>@example.test')), 'An address is text');
+  await marked();
+  await wait(says(account));
+  assert.deepEqual([resumed(), starts.length], [before, 0]);
+  assert(!await evaluate('document.documentElement.scrollWidth>innerWidth'));
+  await screenshots('provider-choice');
+
+  // A session that changed meanwhile is read again, and the old answer decides nothing.
+  decided = 409;
+  await click('Continue with this account');
+  await wait(`document.activeElement.id==='provider-choice-heading' && ${says(account)}`);
+  assert.equal(resumed(), before);
+  decided = 503;
+  await click('Continue with this account');
+  await wait(says("That didn't work. Try again, or choose another way."));
+  decided = 204;
+  await click('Continue with this account');
+  await wait(says('Authorization resume reached'));
+  assert.equal(resumed(), before + 1);
+  assert.equal(decisions.at(-1).decision, 'continue');
+
+  // The provider instead, and cancelled there: the form, and no silent return to the old account.
+  await signedIn();
+  reset(choose, {state: 'sign_in'});
+  await marked();
+  await wait(says('Use Google'));
+  await click('Use Google');
+  await wait(left);
+  assert.deepEqual(starts, [{new_account: false, oauth_request: handle, oauth_csrf: 'proof-1'}]);
+  await goto('/login?provider_error=cancelled');
+  await wait(says('You cancelled.'));
+  await wait("document.querySelector('main input[type=email]')");
+  assert.equal(resumed(), before + 1);
+
+  // Another way: the same form, and the server hears of it.
+  reset(choose);
+  await marked();
+  await wait(says('Sign in another way'));
+  await click('Sign in another way');
+  await wait("document.querySelector('main input[type=email]')");
+  assert.equal(resumed(), before + 1);
+  // Whoever signs in there goes on to the application.
+  await goto('/login?provider=done');
+  await wait(says('Authorization resume reached'));
+  assert.equal(resumed(), before + 2);
+
+  // The server can't say it: a way to try again, and no loop through the application.
+  await signedIn();
+  reset(503, {state: 'normal'});
+  await marked();
+  await wait(says("We couldn't check how to continue."));
+  assert.equal(resumed(), before + 2);
+  await click('Try again');
+  await wait(says('Authorization resume reached'));
+  assert.equal(resumed(), before + 3);
   active = false;
 }
 
@@ -318,7 +431,13 @@ export async function checkApplicationRules({goto, wait, click, fill, evaluate, 
   await wait(says('turn on Google under'));
   settings = {...ready, enabled: true};
   await goto(`${route}/people`);
+  const lists = () => requests.filter(request => request.method === 'GET' && request.path.endsWith('/connections')).length;
+  await wait(says('Connected since'));
+  const before = lists();
   await checkRules({wait, click, fill, evaluate, requests, api, sent: {provider: 'google', value: '@company.example'}});
+  // Two rules were added and one removed. Each can change who is connected.
+  for (let tries = 0; tries < 50 && lists() < before + 3; tries++) await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(lists(), before + 3);
   await screenshots('application-newcomers');
   settings = ready;
   active = false;

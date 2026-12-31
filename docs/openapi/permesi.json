@@ -368,6 +368,15 @@
             }
           },
           {
+            "name": "provider",
+            "in": "query",
+            "description": "Optional sign-in provider from the instance catalog. Ignored for prompt=none.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "response_mode",
             "in": "query",
             "required": false,
@@ -6904,6 +6913,160 @@
         ]
       }
     },
+    "/v1/auth/authorization-provider": {
+      "get": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Read a pending preference and a proof scoped to the current session state.",
+        "operationId": "get_choice",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current provider choice; no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderChoice"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid, expired, finished or foreign authorization.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The session changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Shared authorization rate limit exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authorization storage unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "authorization_browser_cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Retire the preference without substituting for consent or creating a code.",
+        "operationId": "post_choice",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderDecisionInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Choice committed; no-store."
+          },
+          "400": {
+            "description": "Invalid request or malformed proof.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale proof, changed session or choice already used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Shared authorization rate limit exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authorization storage unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "authorization_browser_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/auth/logout": {
       "post": {
         "tags": [
@@ -8894,6 +9057,16 @@
           },
           "404": {
             "description": "This provider is not enabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The authorization provider choice is stale or already used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13305,6 +13478,14 @@
           }
         }
       },
+      "ChoiceDecision": {
+        "type": "string",
+        "description": "A browser can continue with the shown full session or abandon the hint.",
+        "enum": [
+          "continue",
+          "dismiss"
+        ]
+      },
       "ClientResponse": {
         "type": "object",
         "required": [
@@ -15971,6 +16152,109 @@
         },
         "additionalProperties": false
       },
+      "ProviderChoice": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "normal"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "sign_in"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "provider",
+              "csrf",
+              "state"
+            ],
+            "properties": {
+              "csrf": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "start"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "provider",
+              "account",
+              "csrf",
+              "state"
+            ],
+            "properties": {
+              "account": {
+                "type": "string"
+              },
+              "csrf": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "choose"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Presentation states returned only after the request and browser binding are\nverified. Provider names and account display data come from server records."
+      },
+      "ProviderDecisionInput": {
+        "type": "object",
+        "description": "A choice uses only the browser-bound locator and the current proof.",
+        "required": [
+          "request_id",
+          "csrf",
+          "decision"
+        ],
+        "properties": {
+          "csrf": {
+            "type": "string"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/ChoiceDecision"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
       "ProviderList": {
         "type": "object",
         "description": "Providers that people can use here.",
@@ -16002,6 +16286,23 @@
             "type": "boolean",
             "description": "The visitor came back with `check_needed`: ask for the human check now, if it is needed.",
             "default": false
+          },
+          "oauth_csrf": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Current authorization provider-choice proof; required when the locator is supplied.",
+            "default": null
+          },
+          "oauth_request": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Browser-bound authorization locator for an automatic or explicitly chosen provider.",
+            "default": null
           }
         }
       },

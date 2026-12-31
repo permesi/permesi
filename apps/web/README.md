@@ -440,6 +440,12 @@ the backend, with read-only registry descriptions and Allow/Cancel. Users can re
 and revoke their saved grants under Connected apps; broader administrator grant
 management is tracked in [the grant administration issue](https://github.com/permesi/permesi/issues/45).
 
+With `oauth_provider=1` the application asked for a sign-in provider. The page then holds the
+automatic resume back and reads `/v1/auth/authorization-provider`. If nobody is signed in, it opens
+that provider once by itself. Otherwise it shows the account and asks whether to continue with it,
+use the provider, or sign in another way. Any failure leads to the usual form. The server decides
+and remembers all of it; see [provider buttons](../../docs/connect-your-first-app.md).
+
 `just web-test-browser` runs both the compiled console/login-resume fixtures and
 a real Chromium consent flow against an isolated PostgreSQL-backed authorization
 handler. The latter uses distinct trusted loopback HTTP origins for issuer and client, without any

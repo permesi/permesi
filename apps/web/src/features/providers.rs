@@ -11,6 +11,7 @@ use crate::{
         AppError,
         api::{
             delete_json_with_headers_with_credentials, get_json_with_credentials, get_public_json,
+            post_json_with_headers_with_credentials,
             post_json_with_headers_with_credentials_response, put_json_with_credentials,
         },
     },
@@ -302,16 +303,59 @@ pub struct Login {
     /// Token of that check, once it is passed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub challenge_token: Option<String>,
+    /// The application's wish for this provider, which is used up by this start.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub wish: Option<Wish>,
+}
+
+/// Names an authorization that waits for a provider, with the proof from its [`Choice`].
+#[derive(Clone, Debug, Serialize)]
+pub struct Wish {
+    pub oauth_request: String,
+    pub oauth_csrf: String,
+}
+
+/// What the server says about the provider an application asked for.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Choice {
+    /// Nothing is left to choose.
+    Normal,
+    /// Somebody has to sign in, also when a session is still open.
+    SignIn,
+    /// Nobody is signed in, so the page opens the provider by itself.
+    Start { provider: String, csrf: String },
+    /// Somebody is signed in and says how to go on.
+    Choose {
+        provider: String,
+        account: String,
+        csrf: String,
+    },
+}
+
+const CHOICE: &str = "/v1/auth/authorization-provider";
+
+/// Reads what is left to choose for a pending authorization.
+pub async fn choice(request: &str) -> Result<Choice, AppError> {
+    get_json_with_credentials(&format!("{CHOICE}?request_id={}", segment(request))).await
+}
+
+/// Continues with the shown account, or gives up the wish for the provider without `stay`.
+pub async fn decide(wish: &Wish, stay: bool) -> Result<(), AppError> {
+    let decision = if stay { "continue" } else { "dismiss" };
+    let body =
+        json!({"request_id": wish.oauth_request, "csrf": wish.oauth_csrf, "decision": decision});
+    post_json_with_headers_with_credentials(CHOICE, &body, &[]).await
 }
 
 /// Starts to sign in and returns where to go. The answer sets the cookie that the return needs.
 pub async fn start_login(
-    provider: &Provider,
+    provider: &str,
     login: &Login,
     zero_token: &str,
 ) -> Result<String, AppError> {
     let headers = [("X-Permesi-Zero-Token".to_owned(), zero_token.to_owned())];
-    let path = format!("/v1/auth/provider/{}/login", provider.id);
+    let path = format!("/v1/auth/provider/{}/login", segment(provider));
     let answer: Redirect =
         post_json_with_headers_with_credentials_response(&path, login, &headers).await?;
     Ok(answer.url)

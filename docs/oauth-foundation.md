@@ -253,6 +253,23 @@ OPAQUE password login/reauthentication exchanges use shared encrypted PostgreSQL
 WebAuthn/passkey ceremonies also use [shared sealed PostgreSQL state](webauthn-exchanges.md).
 No OAuth request/code state depends on process-local state or requires sticky routing.
 
+An optional `provider` parameter names an enabled sign-in provider from
+`GET /v1/auth/providers`. The server stores the canonical provider ID with the
+request and ignores unknown, malformed or disabled values. The frontend can
+start the provider automatically for a person without a session. If a full
+session already exists, authorization pauses before consulting saved consent
+until the person has chosen the displayed account or the provider.
+`prompt=none` ignores the provider preference.
+
+The browser-bound decision uses a CSRF proof scoped to the current session.
+Starting the provider commits the one-use decision with its existing provider
+exchange. Continuing with the displayed account binds that exact full session
+and resumes ordinary access and consent checks. Cancelled or refused provider
+sign-in falls back to ordinary sign-in. The authorization locator also survives
+a required human check. After choosing the provider from a full session, that
+same session cannot silently complete the request while the person is signing
+in again. See [Add a provider button](connect-your-first-app.md#add-a-provider-button).
+
 The first authorized full session is bound permanently by user and session hash.
 Resume and consent recheck an active user/session, the application and its access rule,
 redirect and every original registry ID. Deleting/recreating a scope cannot revive the
