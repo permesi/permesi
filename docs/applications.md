@@ -85,6 +85,28 @@ This version stores machines but does not give them tokens yet.
 
 Give each program its own machine. A shared one can't be stopped for one of them alone.
 
+Adding a machine needs a recent sign-in, but the machine is not tied to it: it keeps working after the
+operator signed out, was disabled or was deleted. When somebody misused the account of an operator, look
+at what it added or changed:
+
+1. End its access first: disable the operator and end its sessions.
+2. List what the account did with machines since the misuse began. No page shows it, so ask the database, with the
+   ID of the account and the time:
+
+   ```sql
+   SELECT l.created_at, l.action, a.name AS application, l.target_id AS machine, m.name
+   FROM application_audit_log l
+   LEFT JOIN applications a ON a.id = l.application_id
+   LEFT JOIN application_machines m ON m.id = l.target_id
+   WHERE l.actor_id = '<account ID>' AND l.created_at >= '<time>'
+     AND l.action IN ('machine_create', 'machine_start', 'machine_scopes', 'machine_secret_create')
+   ORDER BY l.created_at;
+   ```
+
+3. Delete machines that nobody knows. For the others, take away scopes that were added, and replace every
+   secret that this account made: whoever saw it once can still use it. When you are not sure, stop the
+   machine, which ends all its secrets.
+
 ## Pausing and deleting
 
 Pausing (`disabled: true`) refuses every sign-in and ends open requests, refresh families and saved
@@ -176,6 +198,7 @@ Lists that must be read whole have a fixed size instead:
 | --- | --- |
 | Name of an application, OAuth client, machine or security key | 255 characters without control characters |
 | Redirect URIs of one client, scopes of one client or machine, scopes an application defines | 100 each |
+| Machines of one application, stopped ones included | 5,000 |
 | Passkeys and security keys of one account | 20 each |
 | Email address | 255 characters |
 | Request body, unless a route sets its own limit | 256 KiB |
@@ -187,7 +210,6 @@ Application names are unique among applications that are not deleted.
 
 Operators find applications under Platform admin → Applications (`/console/applications`). The page
 for a new one asks for the name, who can sign in, the kind of client and its callback address, and shows
-| Machines of one application, stopped ones included | 5,000 |
 beside the form what people will see. Afterwards it shows the client ID, issuer, audience and, once, the
 secret. An application has pages for Overview, Who can sign in, Clients and Scopes. The Activity
 link opens [sign-in activity](sign-in-activity.md) filtered by this application.
