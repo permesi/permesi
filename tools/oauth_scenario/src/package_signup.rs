@@ -27,7 +27,7 @@ use tokio::io::{AsyncBufReadExt as _, BufReader};
 use url::Url;
 
 /// Accepts only an origin (no path, query or credentials) on a loopback host over HTTPS.
-pub(crate) fn loopback_origin(value: &str) -> Result<String> {
+fn loopback_origin(value: &str) -> Result<String> {
     let url = Url::parse(value).safe("Package origin is not a URL.")?;
     check(
         url.scheme() == "https"
@@ -76,9 +76,6 @@ pub async fn run(options: &Options) -> Result<()> {
             link_origin: loopback_origin(link)?,
         },
     );
-    if package.second_instance {
-        return crate::second_instance::run(api).await;
-    }
     let (actor, binding) = Actor::register(&api).await?;
     emit(&json!({"event": "signed_up", "email": actor.email}));
     let mut binding: Option<SecretString> = Some(binding);

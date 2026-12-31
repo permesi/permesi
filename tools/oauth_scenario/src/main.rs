@@ -28,7 +28,6 @@ mod registry;
 mod report;
 mod resource;
 mod runtime;
-mod second_instance;
 mod services;
 mod tls;
 mod topology;

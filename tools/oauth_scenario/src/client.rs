@@ -167,11 +167,6 @@ impl Api {
         }
     }
 
-    /// Borrow the real session header for a controlled cross-instance check on loopback.
-    pub(crate) fn session_header(&self) -> &str {
-        self.cookie.expose_secret()
-    }
-
     /// Populate user identity only after the server reports full session authority.
     async fn verify_full_session(&mut self) -> Result<()> {
         let session: Value = self

@@ -50,5 +50,3 @@ config/haproxy/*.key
 *.tfvars
 *.tfvars.json
 tfplan
-
-/openbao/contrib/opentofu/.instance-state/
