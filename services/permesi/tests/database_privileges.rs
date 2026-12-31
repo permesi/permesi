@@ -748,3 +748,105 @@ async fn runtime_adds_no_secret_to_a_client_that_authenticates_otherwise() -> Re
     rejected(added, "23514")?;
     Ok(())
 }
+
+/// The service can do all that managing machines and issuing tokens needs with its own role, and
+/// can't change what a machine is, rewrite its permissions or remove what happened.
+#[tokio::test]
+async fn runtime_manages_machines_but_never_rewrites_their_identity_or_history() -> Result<()> {
+    let (postgres, mut admin) = database().await?;
+    receipt_fixture(&mut admin).await?;
+    let mut runtime =
+        PgConnection::connect_with(&runtime_options(&postgres, &mut admin).await?).await?;
+    let (application, audience): (Uuid, String) =
+        sqlx::query_as("SELECT id, audience FROM applications")
+            .fetch_one(&mut runtime)
+            .await?;
+    let scope: Uuid = sqlx::query_scalar(
+        "INSERT INTO oauth_scopes(application_id,name,kind) VALUES($1,'metrics:write','application')
+         RETURNING id",
+    )
+    .bind(application)
+    .fetch_one(&mut runtime)
+    .await?;
+    let machine: Uuid = sqlx::query_scalar(
+        "INSERT INTO application_machines(application_id,name) VALUES($1,'collector') RETURNING id",
+    )
+    .bind(application)
+    .fetch_one(&mut runtime)
+    .await?;
+    sqlx::query("INSERT INTO application_machine_scopes(machine_id,application_id,scope_id) VALUES($1,$2,$3)")
+        .bind(machine)
+        .bind(application)
+        .bind(scope)
+        .execute(&mut runtime)
+        .await?;
+    let secret: Uuid = sqlx::query_scalar(
+        "INSERT INTO application_machine_secrets(machine_id,secret_hash)
+         VALUES($1,decode(repeat('ab',32),'hex')) RETURNING id",
+    )
+    .bind(machine)
+    .fetch_one(&mut runtime)
+    .await?;
+    for lock in [
+        "SELECT 1 FROM application_machines WHERE id=$1 FOR SHARE",
+        "SELECT 1 FROM application_machine_secrets WHERE machine_id=$1 FOR SHARE",
+        "SELECT 1 FROM application_machine_scopes ms JOIN oauth_scopes s ON s.id=ms.scope_id
+         WHERE ms.machine_id=$1 FOR SHARE OF ms, s",
+    ] {
+        sqlx::query(lock)
+            .bind(machine)
+            .fetch_one(&mut runtime)
+            .await?;
+    }
+    sqlx::query(
+        "INSERT INTO application_machine_tokens(access_jti,token_hash,machine_id,application_id,
+             secret_id,issuer,audience,scope_names,issued_at,expires_at)
+         VALUES(uuidv4(),decode(repeat('cd',32),'hex'),$1,$2,$3,'https://issuer.example',$4,
+             '{metrics:write}',now(),now()+interval '5 minutes')",
+    )
+    .bind(machine)
+    .bind(application)
+    .bind(secret)
+    .bind(&audience)
+    .execute(&mut runtime)
+    .await?;
+    sqlx::query("SELECT record_application_machine_use($1,$2,'192.0.2.1')")
+        .bind(machine)
+        .bind(secret)
+        .execute(&mut runtime)
+        .await?;
+    for (statement, code) in [
+        (
+            "UPDATE application_machines SET auth_method='client_secret_basic'",
+            "42501",
+        ),
+        (
+            "UPDATE application_machines SET application_id=application_id",
+            "42501",
+        ),
+        ("DELETE FROM application_machines", "42501"),
+        (
+            "UPDATE application_machine_scopes SET scope_id=uuidv4()",
+            "23514",
+        ),
+        (
+            "UPDATE application_machine_secrets SET secret_hash=secret_hash",
+            "42501",
+        ),
+        ("DELETE FROM application_machine_secrets", "42501"),
+        (
+            "UPDATE application_machine_tokens SET expires_at=expires_at",
+            "42501",
+        ),
+        ("DELETE FROM application_machine_tokens", "42501"),
+        ("UPDATE application_machine_use SET times=1", "42501"),
+        ("DELETE FROM application_machine_use", "42501"),
+    ] {
+        rejected(sqlx::query(statement).execute(&mut runtime).await, code)
+            .with_context(|| statement.to_owned())?;
+    }
+    sqlx::query("DELETE FROM application_machine_scopes")
+        .execute(&mut runtime)
+        .await?;
+    Ok(())
+}

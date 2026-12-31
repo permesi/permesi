@@ -1515,6 +1515,171 @@ BEGIN
     END LOOP;
 END $$;
 
+-- Machines have their own tables. Their rules hold for direct SQL too, and the service can neither
+-- change what a machine is nor erase what it got.
+DO $$
+DECLARE
+    account UUID;
+    app UUID;
+    other UUID;
+    app_audience TEXT;
+    own_scope UUID;
+    foreign_scope UUID;
+    openid_scope UUID;
+    machine UUID;
+    old_secret UUID;
+    new_secret UUID;
+    receipt UUID := uuidv4();
+    broken TEXT;
+BEGIN
+    INSERT INTO users (email, opaque_registration_record, status)
+        VALUES ('machine-'||uuidv4()::text||'@test.invalid', decode('01','hex'), 'active')
+        RETURNING id INTO account;
+    INSERT INTO applications (name, access, issuer, created_by)
+        VALUES ('Machine check', 'everyone', 'https://issuer.test', account) RETURNING id, audience INTO app, app_audience;
+    INSERT INTO applications (name, access, issuer, created_by)
+        VALUES ('Machine check 2', 'everyone', 'https://issuer.test', account) RETURNING id INTO other;
+    INSERT INTO oauth_scopes (application_id, name, kind) VALUES (app, 'metrics:write', 'application')
+        RETURNING id INTO own_scope;
+    INSERT INTO oauth_scopes (application_id, name, kind) VALUES (other, 'metrics:write', 'application')
+        RETURNING id INTO foreign_scope;
+    SELECT id INTO STRICT openid_scope FROM oauth_scopes WHERE application_id = app AND name = 'openid';
+
+    INSERT INTO application_machines (application_id, name, created_by) VALUES (app, 'Schema check', account)
+        RETURNING id INTO machine;
+    BEGIN
+        INSERT INTO application_machines (application_id, name) VALUES (app, 'Schema check');
+        RAISE EXCEPTION 'two living machines have one name';
+    EXCEPTION WHEN unique_violation THEN NULL; END;
+    FOREACH broken IN ARRAY ARRAY['name=''''','name='' a''','name=''a''||chr(10)','name=repeat(''a'',1021)',
+        'auth_method=''none''','id=uuidv4()','application_id='''||other||'''','created_at=NOW()-INTERVAL ''1 day''',
+        'deleted_at=NOW()'] LOOP
+        BEGIN
+            EXECUTE pg_catalog.format('UPDATE application_machines SET %s WHERE id=$1', broken) USING machine;
+            RAISE EXCEPTION 'a machine accepted %', broken;
+        EXCEPTION WHEN check_violation THEN NULL; END;
+    END LOOP;
+    -- 255 characters of four bytes, as the service sends them.
+    UPDATE application_machines SET name = convert_from(decode(repeat('f09f9880',255),'hex'),
+        current_setting('server_encoding')) WHERE id = machine;
+
+    INSERT INTO application_machine_scopes (machine_id, application_id, scope_id) VALUES (machine, app, own_scope);
+    FOREACH broken IN ARRAY ARRAY[openid_scope::text, foreign_scope::text] LOOP
+        BEGIN
+            INSERT INTO application_machine_scopes (machine_id, application_id, scope_id)
+                VALUES (machine, app, broken::uuid);
+            RAISE EXCEPTION 'a machine got a permission about people or of another application';
+        EXCEPTION WHEN foreign_key_violation THEN NULL; END;
+    END LOOP;
+    BEGIN
+        INSERT INTO application_machine_scopes (machine_id, application_id, scope_id, scope_kind)
+            VALUES (machine, app, openid_scope, 'protocol');
+        RAISE EXCEPTION 'a machine got a permission about people';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    BEGIN
+        UPDATE application_machine_scopes SET scope_id = foreign_scope WHERE machine_id = machine;
+        RAISE EXCEPTION 'a permission of a machine was rewritten';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+
+    INSERT INTO application_machine_secrets (machine_id, secret_hash) VALUES (machine, sha256('1'))
+        RETURNING id INTO old_secret;
+    BEGIN
+        INSERT INTO application_machine_secrets (machine_id, secret_hash) VALUES (machine, sha256('2'));
+        RAISE EXCEPTION 'a machine has two secrets without an end';
+    EXCEPTION WHEN unique_violation THEN NULL; END;
+    BEGIN
+        UPDATE application_machine_secrets SET expires_at = NOW()+INTERVAL '8 days' WHERE id = old_secret;
+        RAISE EXCEPTION 'an old secret works longer than a week';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    UPDATE application_machine_secrets SET expires_at = NOW()+INTERVAL '1 day' WHERE id = old_secret;
+    INSERT INTO application_machine_secrets (machine_id, secret_hash) VALUES (machine, sha256('2'))
+        RETURNING id INTO new_secret;
+    UPDATE application_machine_secrets SET expires_at = NOW()+INTERVAL '1 day' WHERE id = new_secret;
+    BEGIN
+        INSERT INTO application_machine_secrets (machine_id, secret_hash) VALUES (machine, sha256('3'));
+        RAISE EXCEPTION 'a machine has three valid secrets';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    UPDATE application_machine_secrets SET revoked_at = NOW() WHERE id = old_secret;
+    FOREACH broken IN ARRAY ARRAY['revoked_at=NULL','expires_at=NULL','expires_at=expires_at+INTERVAL ''1 second''',
+        'secret_hash=sha256(''4'')','machine_id=uuidv4()','created_at=NOW()-INTERVAL ''1 day'''] LOOP
+        BEGIN
+            EXECUTE pg_catalog.format('UPDATE application_machine_secrets SET %s WHERE id=$1', broken) USING old_secret;
+            RAISE EXCEPTION 'an ended secret accepted %', broken;
+        EXCEPTION WHEN check_violation THEN NULL; END;
+    END LOOP;
+
+    BEGIN
+        INSERT INTO application_machine_tokens (access_jti, token_hash, machine_id, application_id, secret_id, issuer,
+            audience, scope_names, issued_at, expires_at)
+            VALUES (uuidv4(), sha256('long'), machine, app, new_secret, 'https://issuer.test', app_audience,
+                ARRAY['metrics:write'], NOW(), NOW()+INTERVAL '61 minutes');
+        RAISE EXCEPTION 'a token of a machine lives longer than an hour';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    INSERT INTO application_machine_tokens (access_jti, token_hash, machine_id, application_id, secret_id, issuer,
+        audience, scope_names, issued_at, expires_at)
+        VALUES (receipt, sha256('token'), machine, app, new_secret, 'https://issuer.test', app_audience,
+            ARRAY['metrics:write'], NOW(), NOW()+INTERVAL '5 minutes');
+
+    FOR address IN 1..60 LOOP
+        PERFORM record_application_machine_use(machine, new_secret, ('192.0.2.'||address)::cidr);
+    END LOOP;
+    PERFORM record_application_machine_use(machine, new_secret, NULL);
+    PERFORM record_application_machine_use(machine, new_secret, NULL);
+    IF (SELECT count(*) FROM application_machine_use WHERE machine_id = machine) <> 50
+        OR (SELECT times FROM application_machine_use WHERE machine_id = machine AND network IS NULL) <> 2
+        OR EXISTS (SELECT FROM application_machine_use WHERE machine_id = machine AND network = '192.0.2.11') THEN
+        RAISE EXCEPTION 'the last 50 networks of a machine are not kept';
+    END IF;
+    BEGIN
+        PERFORM record_application_machine_use(machine, new_secret, '2001:db8::/48');
+        RAISE EXCEPTION 'a network of another size was stored';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+
+    UPDATE application_machines SET disabled_at = NOW(), deleted_at = NOW() WHERE id = machine;
+    BEGIN
+        UPDATE application_machines SET deleted_at = NULL WHERE id = machine;
+        RAISE EXCEPTION 'a deleted machine came back';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    BEGIN
+        INSERT INTO application_machine_secrets (machine_id, secret_hash) VALUES (machine, sha256('5'));
+        RAISE EXCEPTION 'a stopped machine got a secret';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    -- Its name is free again.
+    INSERT INTO application_machines (application_id, name)
+        SELECT application_id, name FROM application_machines WHERE id = machine;
+    -- Whoever created it can still delete their account.
+    UPDATE application_machines SET created_by = NULL WHERE id = machine;
+END $$;
+
+DO $$
+DECLARE
+    runtime TEXT := pg_temp.runtime_role();
+    relation TEXT;
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = runtime) THEN RETURN; END IF;
+    FOREACH relation IN ARRAY ARRAY['application_machines','application_machine_scopes','application_machine_secrets',
+        'application_machine_tokens','application_machine_use'] LOOP
+        IF NOT has_table_privilege(runtime, relation, 'SELECT') OR has_table_privilege(runtime, relation, 'UPDATE')
+            OR has_table_privilege(runtime, relation, 'DELETE') <> (relation = 'application_machine_scopes')
+            OR has_table_privilege(runtime, relation, 'INSERT') = (relation = 'application_machine_use') THEN
+            RAISE EXCEPTION 'invalid runtime privileges on %', relation;
+        END IF;
+    END LOOP;
+    IF (SELECT string_agg(holder||'.'||attname, ' ' ORDER BY (holder||'.'||attname) COLLATE "C")
+            FROM (SELECT attname, attrelid, attnum, attrelid::regclass::text AS holder FROM pg_attribute
+                WHERE attrelid IN (SELECT oid FROM pg_class WHERE relnamespace = 'public'::regnamespace
+                    AND relkind = 'r' AND relname LIKE 'application\_machine%') AND attnum > 0 AND NOT attisdropped) own
+            WHERE has_column_privilege(runtime, attrelid, attnum, 'UPDATE'))
+        IS DISTINCT FROM 'application_machine_scopes.scope_id application_machine_secrets.expires_at '
+            'application_machine_secrets.revoked_at application_machines.deleted_at '
+            'application_machines.disabled_at application_machines.name' THEN
+        RAISE EXCEPTION 'the runtime role may change other columns of a machine';
+    END IF;
+    IF NOT has_function_privilege(runtime, 'record_application_machine_use(uuid,uuid,cidr)', 'EXECUTE') THEN
+        RAISE EXCEPTION 'the runtime role cannot note where a machine was seen';
+    END IF;
+END $$;
+
 ROLLBACK TO SAVEPOINT verification;
 \if :{?verify_inside}
 \else

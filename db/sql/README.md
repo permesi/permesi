@@ -141,6 +141,15 @@ the way they use. 0.7.6 does not know the column; when it adds a client, a trigg
 kind. Another trigger refuses a secret for a client that does not authenticate with one. The service
 cannot change the method.
 
+It also adds the machines of an application: `application_machines`, `application_machine_scopes` and
+`application_machine_secrets`, `application_machine_tokens` with the hashes of issued tokens and
+`application_machine_use` with the networks that used a secret. Foreign keys let a machine have only
+scopes that its own application defines. Triggers keep an end from being undone and allow two valid
+secrets at most. The service can delete rows only of `application_machine_scopes` and writes
+`application_machine_use` through `record_application_machine_use`, which keeps 50 networks for each
+machine. The daily cleanup removes tokens a day after their end, networks after 30 days and ended
+secrets after 90. 0.7.6 ignores all of these tables.
+
 Revision 9 prepares `identity_providers` for servers that operators add; the service can't add one
 yet. Their `provider` starts with `oidc_`, and they need every new column except `userinfo_endpoint`.
 All other rows have none of them. `address` is the exact issuer, which only one added server can have.
