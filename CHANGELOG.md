@@ -2,6 +2,37 @@
 
 Releases before 0.7.0 are described on the [releases page](https://github.com/permesi/permesi/releases).
 
+## Unreleased
+
+**Apply the SQL before starting the new Permesi.** Stop every replica and run `db/sql/upgrade_permesi.sql` as
+`openbao_permesi` on the database of 0.7.4. Permesi needs revision 8 to start. Genesis needs no SQL.
+See [Upgrading the database](SETUP.md#upgrading-the-database).
+
+Update Genesis, Permesi and the web app together. Set no new option unless you want the puzzle below.
+
+What changed
+
+- **Admin Dashboard** shows the way to a sign-in step by step, traffic, response times and recent events. Every
+  enabled operator can read it without elevation. A test on that page asks Genesis for a real token, only when you
+  press it. The numbers are those of the replica that answers.
+  [#90](https://github.com/permesi/permesi/issues/90)
+- Elevated operators can change the public and protocol request limits (64 to 1024 per second) without a restart.
+  Every change is kept in the audit history. A small reserve keeps operators able to sign in while a lowered limit
+  is reached.
+- **Connections**: an application shows who is connected to it, and a person's page shows the applications they are
+  connected to. [#98](https://github.com/permesi/permesi/issues/98)
+- An application can send people straight to a [sign-in provider](docs/sign-in-providers.md) with the parameter
+  `provider`. Somebody who is signed in already chooses how to go on. Use it only after Permesi and the web app
+  run 0.7.5. [#97](https://github.com/permesi/permesi/issues/97)
+- The [human check](docs/human-check.md) can be a puzzle that the browser solves by itself, without Cloudflare. Set
+  `PERMESI_PROOF_OF_WORK_DIFFICULTY`, 20 to begin with. It makes mass requests slower and does not show that a
+  person is there. Nothing changes for installations with Turnstile or without a check.
+  [#88](https://github.com/permesi/permesi/issues/88)
+- The [load guide](docs/load.md) shows what one replica does and how to measure your own.
+  [#52](https://github.com/permesi/permesi/issues/52)
+- The registration switch and the sign-up page say so when an answer is late or missing.
+- The log says when the email outbox ran into its deadline. [#104](https://github.com/permesi/permesi/issues/104)
+
 ## [0.7.4] - 2026-12-30
 
 **Apply the SQL before starting the new Permesi.** Stop every replica and run `db/sql/upgrade_permesi.sql` as
