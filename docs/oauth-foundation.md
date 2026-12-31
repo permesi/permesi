@@ -402,9 +402,10 @@ signing keys or local authoritative active-version caches. Selecting a different
 key/mount requires the corresponding operator-provisioned read policy.
 
 Operators can rotate the transit key using the existing OpenBao management workflow;
-old public versions remain published for verification. Do not trim/retire previous
-versions until all signed-token lifetimes and downstream cache windows expire,
-including rollback requirements. A [leaked key](ending-access.md#if-the-signing-key-leaks) is the exception:
+old public versions remain published for verification. A new version
+[signs only 15 minutes after it was made](oauth-token-exchange.md), and until then the previous one does. Do not
+trim/retire previous versions until, counted from the first use of the new one, all signed-token lifetimes and
+downstream cache windows expired, including rollback requirements. A [leaked key](ending-access.md#if-the-signing-key-leaks) is the exception:
 withdraw it at once. Runtime cannot perform these operations. Each exchange resolves a fresh shared signing
 version and derives its matching published kid, then verifies OpenBao's signature locally.
 Unknown-kid clients can force a rate-limited fresh JWKS read using `Cache-Control: no-cache`.
@@ -625,5 +626,5 @@ itself still authenticates with a secret, too.
 - **Per-request rate-limit keying:** The authorization request budget keys on both the opaque request ID and the browser-binding digest before HMAC hashing, preventing a leaked locator from exhausting another browser's budget. NAT-heavy deployments should size IP quotas for multi-step start/resume/consent traffic.
 - **Reverse-proxy log hygiene:** Consent's `Referrer-Policy: same-origin` preserves incoming query parameters on same-origin POSTs (without carrying authorization codes); configure reverse-proxy access logs to strip query strings and `Referer` headers.
 - **Ambiguous commit acknowledgements:** If a connection drops during a credential-issuance or token-exchange `COMMIT`, the server may have committed without delivering the response. Clients must not blindly retry issuance; refresh credential metadata (or start a fresh authorization flow) to reconcile state.
-- **Key retirement:** Never trim or retire previous `oidc-signing` versions in OpenBao until all issued token lifetimes, downstream JWKS caches, and rollback windows have elapsed. Only a [leaked key](ending-access.md#if-the-signing-key-leaks) is withdrawn at once.
+- **Key retirement:** Never trim or retire previous `oidc-signing` versions in OpenBao until all issued token lifetimes, downstream JWKS caches, and rollback windows have elapsed. Count from the first use of the new version, which is `--oidc-signing-key-delay-seconds` (15 minutes) after its creation. Only a [leaked key](ending-access.md#if-the-signing-key-leaks) is withdrawn at once.
 - **Application lock contention:** Authorization and redemption take the application row with a `SHARE` lock; sustained overlapping readers can hold back a change to that application until `--application-lock-timeout-ms` returns `503`. Fair coordination remains planned.

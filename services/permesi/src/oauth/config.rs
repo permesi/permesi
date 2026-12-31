@@ -18,6 +18,8 @@ pub struct OAuthConfig {
     pub request_ttl: i64,
     pub lock_timeout_ms: i64,
     pub jwks_cache_ttl: i64,
+    /// How long a new signing key is published before it signs.
+    pub signing_key_delay: i64,
     /// Whether applications may be told about ended access at an address in a private network.
     pub logout_private_addresses: bool,
     pub credentials: super::credentials::CredentialConfig,
@@ -49,6 +51,14 @@ impl OAuthConfig {
         let jwks_cache_ttl = *matches
             .get_one::<i64>("oidc-jwks-cache-ttl-seconds")
             .context("missing JWKS cache TTL")?;
+        let signing_key_delay = *matches
+            .get_one::<i64>("oidc-signing-key-delay-seconds")
+            .context("missing signing key delay")?;
+        // A key that signs before every replica publishes it would break tokens for everybody.
+        ensure!(
+            (jwks_cache_ttl..=86_400).contains(&signing_key_delay),
+            "--oidc-signing-key-delay-seconds must be at least --oidc-jwks-cache-ttl-seconds and at most one day"
+        );
         ensure!(
             (1..=300).contains(&code_ttl)
                 && (1..=1800).contains(&request_ttl)
@@ -63,6 +73,7 @@ impl OAuthConfig {
             request_ttl,
             lock_timeout_ms,
             jwks_cache_ttl,
+            signing_key_delay,
             logout_private_addresses: matches.get_flag("logout-private-addresses"),
             credentials: super::credentials::CredentialConfig::from_matches(matches)?,
             tokens: super::tokens::TokenConfig::from_matches(matches)?,
@@ -79,6 +90,7 @@ impl OAuthConfig {
             request_ttl: 600,
             lock_timeout_ms: 1000,
             jwks_cache_ttl: 30,
+            signing_key_delay: 900,
             logout_private_addresses: false,
             credentials: super::credentials::CredentialConfig::for_tests(),
             tokens: super::tokens::TokenConfig::for_tests(),
@@ -172,6 +184,26 @@ mod cli_tests {
         ]
     }
     #[test]
+    fn oidc_signing_key_delay_covers_the_cache_time() -> Result<()> {
+        for (cache, delay, accepted) in [
+            ("60", "59", false),
+            ("60", "60", true),
+            ("300", "900", true),
+            ("1", "86400", true),
+        ] {
+            let mut args = arguments();
+            args.extend(["--oidc-jwks-cache-ttl-seconds", cache]);
+            args.extend(["--oidc-signing-key-delay-seconds", delay]);
+            let matches = crate::cli::commands::new()
+                .mut_args(|arg| arg.env(None::<&str>))
+                .try_get_matches_from(args)?;
+            let parsed = OAuthConfig::from_matches(&matches);
+            assert_eq!(parsed.is_ok(), accepted, "{cache} and {delay}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn oauth_clap_and_dispatch_require_explicit_identity_and_bounded_ttls() -> Result<()> {
         temp_env::with_vars(
             [
@@ -182,6 +214,7 @@ mod cli_tests {
                 ("PERMESI_OAUTH_REQUEST_TTL_SECONDS", None),
                 ("PERMESI_OAUTH_LOCK_TIMEOUT_MS", None),
                 ("PERMESI_OIDC_JWKS_CACHE_TTL_SECONDS", None),
+                ("PERMESI_OIDC_SIGNING_KEY_DELAY_SECONDS", None),
                 ("PERMESI_OAUTH_ACCESS_TOKEN_TTL_SECONDS", None),
                 ("PERMESI_OIDC_ID_TOKEN_TTL_SECONDS", None),
                 ("PERMESI_OAUTH_TOKEN_TIMEOUT_MS", None),
@@ -250,6 +283,8 @@ mod cli_tests {
                     ("--oauth-lock-timeout-ms", "10001"),
                     ("--oidc-jwks-cache-ttl-seconds", "0"),
                     ("--oidc-jwks-cache-ttl-seconds", "301"),
+                    ("--oidc-signing-key-delay-seconds", "0"),
+                    ("--oidc-signing-key-delay-seconds", "86401"),
                 ] {
                     let mut args = arguments();
                     args.extend([option, value]);

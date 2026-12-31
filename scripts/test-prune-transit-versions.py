@@ -4,6 +4,7 @@
 The stand-in keeps the versions of one key and refuses what OpenBao refuses.
 """
 
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -36,8 +37,18 @@ json.dump(key, open(path, "w"))
 
 
 class PruneTests(unittest.TestCase):
-    def prune(self, latest, minimum=1, encryption=0, available=0, kind="rsa-2048", **env):
-        """Return the exit code, then the minimums and the oldest version left."""
+    def prune(self, latest, minimum=1, encryption=0, available=0, kind="rsa-2048", ages=None, zone=0, **env):
+        """Return the exit code, then the minimums and the oldest version left.
+
+        `ages` has seconds since a version was made, a day for all others. OpenBao writes the times
+        with the offset `zone`, in minutes, and nine digits after the second.
+        """
+        now, offset = datetime.now(timezone.utc), timezone(timedelta(minutes=zone))
+        def created(version):
+            time = now - timedelta(seconds=(ages or {}).get(version, 86_400))
+            text = time.astimezone(offset).strftime("%Y-%m-%dT%H:%M:%S.%f789%z")
+            return text[:-5] + "Z" if zone == 0 else f"{text[:-2]}:{text[-2:]}"
+
         with tempfile.TemporaryDirectory() as folder:
             bao, state = Path(folder, "bao"), Path(folder, "state")
             bao.write_text(f"#!{sys.executable}\n{BAO}")
@@ -45,6 +56,10 @@ class PruneTests(unittest.TestCase):
             state.write_text(json.dumps({
                 "type": kind,
                 "latest_version": latest,
+                "keys": {
+                    str(version): {"creation_time": created(version)}
+                    for version in range(max(minimum, 1), (latest or 0) + 1)
+                },
                 "min_decryption_version": minimum,
                 "min_encryption_version": encryption,
                 "min_available_version": available,
@@ -87,6 +102,29 @@ class PruneTests(unittest.TestCase):
                 self.assertEqual(
                     self.prune(4, OPENBAO_TRANSIT_VERSION_IN_USE=version, **genesis), minimums
                 )
+
+    def test_version_that_still_signs_stays(self):
+        one = {"OPENBAO_TRANSIT_KEEP_VERSIONS": "1"}
+        for ages, encryption, floor in (
+            ({6: 1_000}, 0, 6),
+            ({6: 800}, 0, 5),
+            ({5: 850, 6: 10}, 0, 4),
+            ({5: 850, 6: 10}, 5, 5),
+            ({5: 850, 6: 10}, 6, 6),
+            ({version: version for version in range(3, 7)}, 0, 2),
+        ):
+            for zone in (0, 60, -330):
+                with self.subTest(ages=ages, encryption=encryption, zone=zone):
+                    done = self.prune(6, minimum=2, encryption=encryption, ages=ages, zone=zone, **one)
+                    self.assertEqual(done, (0, floor, max(encryption, floor), floor))
+        # A leaked key was withdrawn a moment ago: its versions never come back.
+        self.assertEqual(self.prune(6, minimum=6, encryption=6, ages={6: 10}, **one), (0, 6, 6, 6))
+        self.assertEqual(
+            self.prune(6, ages={6: 800}, OPENBAO_TRANSIT_SIGNING_DELAY_SECONDS="700", **one),
+            (0, 6, 6, 6),
+        )
+        for delay in ("x", "-1", "9" * 20):
+            self.assertEqual(self.prune(6, OPENBAO_TRANSIT_SIGNING_DELAY_SECONDS=delay), (1, 1, 0, 0))
 
     def test_impossible_version_changes_nothing(self):
         for version in ("0", "5", "2", "02", "v3", "-3", "9" * 20):

@@ -10,6 +10,9 @@ set -euo pipefail
 : "${OPENBAO_TRANSIT_VERSION_IN_USE:=}"
 # "true" confirms that an RSA key only signs.
 : "${OPENBAO_TRANSIT_SIGNING_ONLY:=}"
+# Otherwise a new version signs only after this many seconds, and an older one is in use until then.
+# At least PERMESI_OIDC_SIGNING_KEY_DELAY_SECONDS.
+: "${OPENBAO_TRANSIT_SIGNING_DELAY_SECONDS:=900}"
 
 export BAO_ADDR BAO_TOKEN
 
@@ -47,11 +50,19 @@ case "$OPENBAO_TRANSIT_VERSION_IN_USE" in
     ;;
 esac
 
+case "$OPENBAO_TRANSIT_SIGNING_DELAY_SECONDS" in
+'' | *[!0-9]* | ??????????*)
+    echo "OPENBAO_TRANSIT_SIGNING_DELAY_SECONDS must be a number of seconds." >&2
+    exit 1
+    ;;
+esac
+
 key_path="${OPENBAO_TRANSIT_MOUNT}/keys/${OPENBAO_TRANSIT_KEY}"
+key="$(bao read -format=json "$key_path")" || key=
 read -r type latest decryption encryption available < <(
-    bao read -format=json "$key_path" | jq -r '.data
+    jq -r '.data
         | [.type, .latest_version, .min_decryption_version, .min_encryption_version, .min_available_version // 0]
-        | map(tostring) | join(" ")'
+        | map(tostring) | join(" ")' <<<"$key"
 ) || true
 
 for version in "$latest" "$decryption" "$encryption" "$available"; do
@@ -86,6 +97,34 @@ if [ -n "$OPENBAO_TRANSIT_VERSION_IN_USE" ]; then
     fi
     if [ "$floor" -gt "$OPENBAO_TRANSIT_VERSION_IN_USE" ]; then
         floor="$OPENBAO_TRANSIT_VERSION_IN_USE"
+    fi
+else
+    # The newest version that is older than the delay, or the oldest one when all are new. It may be
+    # the one that signs, so it stays, however few versions should be kept. OpenBao signs with none
+    # below min_encryption_version, and writes times in its own time zone.
+    signing="$(
+        jq -r --argjson delay "$OPENBAO_TRANSIT_SIGNING_DELAY_SECONDS" '
+            def seconds: capture("^(?<time>[0-9T:-]{19})(\\.[0-9]+)?(Z|(?<sign>[+-])(?<hours>[0-9]{2}):(?<minutes>[0-9]{2}))$")
+                | (.time + "Z" | fromdateiso8601)
+                    - (if .sign == null then 0
+                        else ((.hours | tonumber) * 3600 + (.minutes | tonumber) * 60)
+                            * (if .sign == "-" then -1 else 1 end) end);
+            .data.min_encryption_version as $usable
+            | [.data.keys | to_entries[]
+                | {version: (.key | tonumber), age: (now - (.value.creation_time | seconds))}
+                | select(.version >= $usable)]
+            | sort_by(.version)
+            | ([.[] | select(.age >= $delay)] | last) // first
+            | .version' <<<"$key"
+    )" || signing=
+    case "$signing" in
+    '' | *[!0-9]*)
+        echo "Failed to find the version of ${key_path} that signs." >&2
+        exit 1
+        ;;
+    esac
+    if [ "$floor" -gt "$signing" ]; then
+        floor="$signing"
     fi
 fi
 

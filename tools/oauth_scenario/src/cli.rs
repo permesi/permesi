@@ -97,6 +97,10 @@ pub struct Options {
     /// Overrides the owned issuer through its existing clap/dispatch policy, including real expiry tests.
     #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(i64).range(1..=3600))]
     pub access_token_ttl_seconds: i64,
+    /// How long a new signing key is published before it signs; the JWKS cache time of the fixture
+    /// is the least that the product takes.
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(i64).range(2..=86_400))]
+    pub signing_key_delay_seconds: i64,
     /// Gives bulk fixture traffic a finite shared budget without changing product defaults.
     #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(i64).range(1..=100_000))]
     pub auth_rate_limit_ip_attempts: i64,

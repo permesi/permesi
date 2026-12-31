@@ -177,6 +177,10 @@ The key never leaves OpenBao. Somebody else can sign if OpenBao or an unprotecte
 if they hold an OpenBao login of Permesi, which may ask for signatures. Close that first and revoke such logins.
 Then, with an operator token of OpenBao. If you changed the mount or `PERMESI_OIDC_SIGNING_KEY`, use your names:
 
+Do the first two steps together. A new version signs only 15 minutes after it was made
+(`PERMESI_OIDC_SIGNING_KEY_DELAY_SECONDS`), so after the first step alone the leaked key goes on signing for all
+that time.
+
 1. Make a new version and note its number, `latest_version`:
 
    ```sh
@@ -191,7 +195,9 @@ Then, with an operator token of OpenBao. If you changed the mount or `PERMESI_OI
    ```
 
    For as long as `PERMESI_OIDC_JWKS_CACHE_TTL_SECONDS`, 30 seconds by default, applications get no new tokens.
-   Permesi signs with a new version only after every server has published it.
+   Then Permesi signs with the new version, because every server has published it and no older one is left.
+   A gateway may still trust the leaked key and refuse the new one for its own cache time, five minutes for
+   Envoy Gateway. Restart it if you can't wait.
 3. Check that `/.well-known/jwks.json` lists one key.
 4. [Sign everybody out](#sign-everybody-out), and ask the people who run applications to load the published keys again.
 

@@ -64,8 +64,12 @@ impl OAuthState {
                 .is_some_and(|(version, _)| *version == latest),
             "inconsistent active key"
         );
-        let (version, record) =
-            published_signing_version(ordered, self.config.jwks_cache_ttl, jiff::Timestamp::now())?;
+        let (version, record) = published_signing_version(
+            ordered,
+            self.config.signing_key_delay,
+            self.config.jwks_cache_ttl,
+            jiff::Timestamp::now(),
+        )?;
         let pem = record
             .get("public_key")
             .and_then(Value::as_str)
@@ -129,26 +133,86 @@ impl OAuthState {
     }
 }
 
-/// Keep using a published predecessor for a full cache window after rotation.
-/// OpenBao supplies the creation time, so a restarted replica makes the same selection.
+/// Chooses the version that signs now, among those that are published. Gateways keep the published keys
+/// for some minutes and refuse a token with a key that they don't know, so a new one waits:
+/// 1. the newest version that is older than `delay`;
+/// 2. otherwise the oldest one that every replica publishes by now, which is older than `cache`. That is
+///    the case after a leaked key was withdrawn and only the new one is left;
+/// 3. otherwise none.
+///
+/// The first version of a key counts as old. `OpenBao` supplies the creation time, so a restarted
+/// replica makes the same choice.
 fn published_signing_version(
     versions: Vec<(u64, &Value)>,
-    cache_seconds: i64,
+    delay: i64,
+    cache: i64,
     now: jiff::Timestamp,
 ) -> Result<(u64, &Value)> {
-    for (version, record) in versions.into_iter().rev() {
-        if version == 1 {
-            return Ok((version, record));
-        }
-        let created = record
-            .get("creation_time")
-            .and_then(Value::as_str)
-            .context("missing OpenBao key creation time")?
-            .parse::<jiff::Timestamp>()?;
-        let activation = created.checked_add(jiff::SignedDuration::from_secs(cache_seconds))?;
-        if activation <= now {
-            return Ok((version, record));
-        }
+    let mut ages = Vec::new();
+    for (version, record) in versions {
+        let age = if version == 1 {
+            i64::MAX
+        } else {
+            let created = record
+                .get("creation_time")
+                .and_then(Value::as_str)
+                .context("missing OpenBao key creation time")?
+                .parse::<jiff::Timestamp>()?;
+            now.duration_since(created).as_secs()
+        };
+        ages.push((age, version, record));
     }
-    anyhow::bail!("No signing version has completed the JWKS cache window")
+    let settled = ages.iter().rev().find(|(age, ..)| *age >= delay);
+    settled
+        .or_else(|| ages.iter().find(|(age, ..)| *age >= cache))
+        .map(|(_, version, record)| (*version, *record))
+        .context("no signing version is published everywhere yet")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The version that signs, for versions with these ages in seconds, with the default times.
+    fn chosen(ages: &[(u64, i64)]) -> Result<Option<u64>> {
+        let now = jiff::Timestamp::from_second(2_000_000_000)?;
+        let records = ages
+            .iter()
+            .map(|(version, age)| {
+                let created = now.checked_sub(jiff::SignedDuration::from_secs(*age))?;
+                Ok((*version, json!({"creation_time": created.to_string()})))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let versions = records.iter().map(|(version, record)| (*version, record));
+        Ok(published_signing_version(versions.collect(), 900, 30, now)
+            .ok()
+            .map(|(version, _)| version))
+    }
+
+    #[test]
+    fn signing_version_waits_until_gateways_know_it() -> Result<()> {
+        for (ages, expected) in [
+            // An ordinary rotation.
+            (vec![(4, 90_000), (5, 0)], Some(4)),
+            (vec![(4, 90_000), (5, 899)], Some(4)),
+            (vec![(4, 90_000), (5, 900)], Some(5)),
+            // Rotated twice within the delay: neither new one signs before its time.
+            (vec![(4, 90_000), (5, 600), (6, 10)], Some(4)),
+            (vec![(4, 90_000), (5, 1_000), (6, 410)], Some(5)),
+            // A leaked key was withdrawn, so only new ones are left.
+            (vec![(5, 0)], None),
+            (vec![(5, 29)], None),
+            (vec![(5, 30)], Some(5)),
+            (vec![(5, 60), (6, 40)], Some(5)),
+            (vec![(5, 60), (6, 10)], Some(5)),
+            (vec![(5, 20), (6, 10)], None),
+            // The first version of a new installation signs at once.
+            (vec![(1, 0)], Some(1)),
+            (vec![(1, 100), (2, 50)], Some(1)),
+            (vec![(1, 1_000), (2, 900)], Some(2)),
+        ] {
+            assert_eq!(chosen(&ages)?, expected, "{ages:?}");
+        }
+        Ok(())
+    }
 }

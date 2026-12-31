@@ -136,9 +136,12 @@ OPENBAO_TRANSIT_VERSION_IN_USE=1 \
 `OPENBAO_TRANSIT_VERSION_IN_USE` is the version that signs now, `GENESIS_ADMISSION_SIGNING_VERSION` for Genesis. It and
 all newer versions stay. The script stops without it for `genesis-signing`, because Genesis keeps signing with the version
 you set, however many newer ones there are. During a rollout, or while you may have to go back, use the oldest version that
-any Genesis server still signs with. Leave it out for `oidc-signing`: Permesi changes to a new version by itself. Keep two
-versions or more there, because the previous one still signs for a moment after a rotation. If you rotate twice in a row,
-run the script only after the new version signs.
+any Genesis server still signs with. Leave it out for `oidc-signing`: Permesi changes to a new version by itself.
+
+There a new version starts to sign only after `OPENBAO_TRANSIT_SIGNING_DELAY_SECONDS`, 900 by default. Set it to at least
+`PERMESI_OIDC_SIGNING_KEY_DELAY_SECONDS` if you changed that. Until then the script keeps the version before it, whatever
+`OPENBAO_TRANSIT_KEEP_VERSIONS` says. Keep two versions or more, so that tokens signed just before the change can still
+be checked.
 
 The keys `totp` and `identity-providers` encrypt stored secrets, which need the old versions. The script refuses them.
 An RSA key can sign or encrypt, and OpenBao doesn't say which. So the script trims one only with

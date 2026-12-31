@@ -211,6 +211,9 @@ impl Services {
                     origin.into(),
                     "--oidc-jwks-cache-ttl-seconds".into(),
                     crate::infrastructure::JWKS_CACHE_SECONDS.to_string(),
+                    // The relying parties here ask again for a key that they do not know.
+                    "--oidc-signing-key-delay-seconds".into(),
+                    options.signing_key_delay_seconds.to_string(),
                     "--oauth-access-token-ttl-seconds".into(),
                     options.access_token_ttl_seconds.to_string(),
                     "--auth-rate-limit-ip-attempts".into(),

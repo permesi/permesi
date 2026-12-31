@@ -91,11 +91,13 @@ SHA-256/PKCS#1 v1.5, and locally verifies every returned signature/version. It n
 uses a cached active signing version or exports private keys. Signing reads never write
 the public JWKS cache, so delayed metadata cannot replace a newer refresh. Ordinary JWKS reads
 retain the bounded public cache and advertise only the snapshot's remaining lifetime.
-New key versions are published before use. Issuers continue using the previous
-retained signing version for one configured JWKS cache window after OpenBao
-creates the new version. Keep the previous signing version enabled during that
-window, use the same JWKS TTL on all issuer replicas, and synchronize their clocks
-with OpenBao. On an unknown kid, clients can request the advertised `jwks_uri` (`/.well-known/jwks.json`, or its `/jwks.json` alias)
+New key versions are published before use, because a gateway such as Envoy keeps the published keys for
+minutes and refuses a token whose key it doesn't know. Issuers sign with the newest version that is older
+than `PERMESI_OIDC_SIGNING_KEY_DELAY_SECONDS` / `--oidc-signing-key-delay-seconds`: 900 seconds by default, at
+least the JWKS TTL and at most a day. When there is none, because the older versions were withdrawn, they sign
+with the oldest one that is older than the JWKS TTL, and with none before that. Keep the previous version
+enabled during the delay, use the same two settings on all issuer replicas, and synchronize their clocks with
+OpenBao. Keys that applications and gateways cache longer than the delay need a longer one. On an unknown kid, clients can request the advertised `jwks_uri` (`/.well-known/jwks.json`, or its `/jwks.json` alias)
 with `Cache-Control: no-cache` or `max-age=0`; that forces a fresh read under a separate
 shared `jwks_refresh` IP budget. Directive names are case-insensitive; repeated header
 fields and quoted zero are accepted. Retained old versions verify already-issued tokens.

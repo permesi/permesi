@@ -909,6 +909,14 @@ fn oauth_secret_args(command: Command) -> Command {
                 .default_value("30")
                 .value_parser(clap::value_parser!(i64).range(1..=300)),
         )
+        .arg(
+            Arg::new("oidc-signing-key-delay-seconds")
+                .long("oidc-signing-key-delay-seconds")
+                .env("PERMESI_OIDC_SIGNING_KEY_DELAY_SECONDS")
+                .default_value("900")
+                .value_parser(clap::value_parser!(i64).range(1..=86_400))
+                .help("How long a new signing key is published before it signs, so that gateways know it (at least the JWKS cache time)"),
+        )
 }
 
 #[cfg(test)]
