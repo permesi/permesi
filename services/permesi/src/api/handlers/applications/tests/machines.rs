@@ -715,3 +715,21 @@ async fn application_with_all_its_machines_is_deleted_in_time() -> Result<()> {
     assert!(took < std::time::Duration::from_millis(2_500), "{took:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn machine_renames_from_an_old_session_do_not_fill_the_history() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    let made = f.machine("collector", &[]).await?;
+    sqlx::query(AGED).execute(&f.db.pool).await?;
+    for name in ["a", "b", "a", "b", "collector"] {
+        let (status, _) = f
+            .send("PATCH", &made.path, Some(json!({"name":name})))
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+    }
+    assert_eq!(
+        f.history(made.id).await?,
+        ["machine_create", "machine_rename"]
+    );
+    Ok(())
+}

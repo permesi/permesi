@@ -12,7 +12,7 @@ use super::{
     secret::{generate, holds_secret},
 };
 use crate::{
-    api::mutation::{MutationPolicy, lock_application, record_transition},
+    api::mutation::{MutationPolicy, lock_application, record_change, record_transition},
     oauth::{
         ValidationError,
         application::{Actor, finish, limit, page},
@@ -230,7 +230,15 @@ pub(crate) async fn update(
             .bind(name)
             .execute(&mut *tx)
             .await?;
-        audit(&mut tx, context, "machine_rename", id).await?;
+        // A rename gives nothing and needs no recent sign-in, so repeats don't fill the log.
+        record_change(
+            &mut tx,
+            context.application_id,
+            context.user_id,
+            "machine_rename",
+            id,
+        )
+        .await?;
     }
     match change.disabled {
         Some(true) if !before.stopped => {
@@ -581,7 +589,7 @@ async fn end_secrets(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<(),
     Ok(())
 }
 
-/// Every change of a machine is kept, however quickly they follow each other.
+/// Every change that gives or takes access is kept, however quickly they follow each other.
 async fn audit(
     tx: &mut Transaction<'_, Postgres>,
     context: &ApplicationContext,
