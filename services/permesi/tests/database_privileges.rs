@@ -618,3 +618,48 @@ async fn runtime_erases_issuance_history_only_with_the_account() -> Result<()> {
     ensure!(after == 0, "{after} rows outlived the account");
     Ok(())
 }
+
+/// The service may delete rows of this table, but the database gives up only an added server that is
+/// off, has no rules, and that nobody is connected to.
+#[tokio::test]
+async fn runtime_removes_only_an_added_server_that_nobody_uses() -> Result<()> {
+    let (_postgres, mut admin) = database().await?;
+    sqlx::raw_sql(
+        "SET ROLE permesi_runtime;
+         INSERT INTO identity_providers (provider,client_id,client_secret,enabled)
+         VALUES ('google','client','vault:v1:x',FALSE);
+         INSERT INTO identity_providers (provider,client_id,client_secret,enabled,address,name,domains,
+             authorization_endpoint,token_endpoint,jwks_uri,client_auth,names_issuer,pairwise,discovered_at)
+         VALUES ('oidc_ab','client','vault:v1:x',TRUE,'https://a.example','Example','{company.example}',
+             'https://a.example/auth','https://a.example/token','https://a.example/keys','post',TRUE,TRUE,NOW());
+         INSERT INTO users (email,status) VALUES ('alice@company.example','active');
+         INSERT INTO user_identities (user_id,provider,subject) SELECT id,'oidc_ab','1' FROM users;
+         INSERT INTO entry_rules (provider,kind,value) VALUES ('oidc_ab','domain','company.example')",
+    )
+    .execute(&mut admin)
+    .await?;
+    let remove = "DELETE FROM identity_providers WHERE provider='oidc_ab'";
+    rejected(
+        sqlx::query("DELETE FROM identity_providers WHERE provider='google'")
+            .execute(&mut admin)
+            .await,
+        "23514",
+    )?;
+    for (state, next) in [
+        (
+            "23514",
+            "UPDATE identity_providers SET enabled=FALSE WHERE provider='oidc_ab'",
+        ),
+        ("23514", "DELETE FROM entry_rules"),
+        ("23001", "DELETE FROM user_identities"),
+    ] {
+        rejected(sqlx::query(remove).execute(&mut admin).await, state)?;
+        sqlx::query(next).execute(&mut admin).await?;
+    }
+    let removed = sqlx::query(remove).execute(&mut admin).await?;
+    ensure!(
+        removed.rows_affected() == 1,
+        "an unused server can be removed"
+    );
+    Ok(())
+}

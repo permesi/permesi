@@ -403,7 +403,13 @@ BEGIN
             OR NOT has_column_privilege(pg_temp.runtime_role(),'identity_providers','client_secret','UPDATE')
             OR NOT has_column_privilege(pg_temp.runtime_role(),'identity_providers','address','UPDATE')
             OR has_column_privilege(pg_temp.runtime_role(),'identity_providers','provider','UPDATE')
-            OR has_table_privilege(pg_temp.runtime_role(),'identity_providers','DELETE')
+            OR EXISTS (SELECT 1 FROM unnest(ARRAY['name','domains','authorization_endpoint','token_endpoint','jwks_uri',
+                'userinfo_endpoint','client_auth','names_issuer','pairwise','discovered_at']) AS added
+                WHERE NOT has_column_privilege(pg_temp.runtime_role(),'identity_providers',added,'UPDATE'))
+            -- The trigger protect_identity_provider limits it to servers that nobody uses.
+            OR NOT has_table_privilege(pg_temp.runtime_role(),'identity_providers','DELETE')
+            OR has_function_privilege(pg_temp.runtime_role(),'protect_identity_provider()','EXECUTE')
+            OR has_table_privilege(pg_temp.runtime_role(),'identity_providers','TRUNCATE')
             OR NOT has_table_privilege(pg_temp.runtime_role(),'identity_provider_audit_log','INSERT')
             OR has_any_column_privilege(pg_temp.runtime_role(),'identity_provider_audit_log','UPDATE')
             OR has_table_privilege(pg_temp.runtime_role(),'identity_provider_audit_log','DELETE')
@@ -474,6 +480,93 @@ BEGIN
     IF EXISTS (SELECT 1 FROM provider_exchanges WHERE state_hash=state) THEN
         RAISE EXCEPTION 'a pending connection must end with its session';
     END IF;
+END $$;
+
+-- Servers that operators add: complete or not at all, one for each issuer, and removable only
+-- while nobody depends on them.
+DO $$
+DECLARE
+    added TEXT := 'oidc_' || substr(replace(uuidv4()::text,'-',''),1,20);
+    issuer TEXT := 'https://' || uuidv4()::text || '.example/realms/a';
+    person UUID;
+    broken TEXT;
+BEGIN
+    INSERT INTO identity_providers (provider,client_id,client_secret,enabled,address,name,domains,authorization_endpoint,
+        token_endpoint,jwks_uri,client_auth,names_issuer,pairwise,discovered_at)
+    VALUES (added,'verify','vault:v1:x',TRUE,issuer,'Example Größe 株式会社',ARRAY['company.example','a-b.example'],
+        issuer||'/auth?x=1',issuer||'/token',issuer||'/keys','basic',FALSE,FALSE,NOW());
+    UPDATE identity_providers SET domains='{}',userinfo_endpoint=issuer||'/userinfo' WHERE provider=added;
+    FOREACH broken IN ARRAY ARRAY[
+        'name=NULL','domains=NULL','address=NULL','authorization_endpoint=NULL','token_endpoint=NULL','jwks_uri=NULL',
+        'client_auth=NULL','names_issuer=NULL','pairwise=NULL','discovered_at=NULL',
+        'name=''''','name='' a''','name=repeat(''a'',41)','name=''a''||chr(10)','name=''a''||chr(8238)||''b''',
+        'domains=ARRAY[''Company.example'']','domains=ARRAY[''company'']','domains=ARRAY[''a@company.example'']',
+        'domains=ARRAY[''a.example b.example'']','domains=ARRAY[''a.example'','''']','domains=ARRAY[''a.example'',NULL]',
+        'domains=ARRAY[ARRAY[''a.example'',''b.example'']]','domains=array_fill(''a.example''::text,ARRAY[51])',
+        'client_auth=''none''','address=''http://sign-in.example''','authorization_endpoint=''http://sign-in.example''',
+        'token_endpoint=''http://sign-in.example''','jwks_uri=''https://''','userinfo_endpoint=''https://a b''',
+        'token_endpoint=''https://''||repeat(''a'',1024)'
+    ] LOOP
+        BEGIN
+            EXECUTE format('UPDATE identity_providers SET %s WHERE provider=%L',broken,added);
+            RAISE EXCEPTION 'expected a complete added server: %', broken;
+        EXCEPTION WHEN check_violation THEN NULL; END;
+    END LOOP;
+    BEGIN
+        INSERT INTO identity_providers (provider,client_id,client_secret,enabled) VALUES (added||'_b','verify','vault:v1:x',FALSE);
+        RAISE EXCEPTION 'expected the facts of an added server';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    BEGIN
+        UPDATE identity_providers SET provider='verify_built_in' WHERE provider=added;
+        RAISE EXCEPTION 'expected no facts of an added server for a built-in provider';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    BEGIN
+        INSERT INTO identity_providers SELECT (jsonb_populate_record(p,jsonb_build_object('provider',added||'_b'))).*
+        FROM identity_providers p WHERE provider=added;
+        RAISE EXCEPTION 'expected one entry for each issuer';
+    EXCEPTION WHEN unique_violation THEN NULL; END;
+
+    BEGIN
+        DELETE FROM identity_providers WHERE provider='google';
+        RAISE EXCEPTION 'expected a built-in provider to stay';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    BEGIN
+        DELETE FROM identity_providers WHERE provider=added;
+        RAISE EXCEPTION 'expected a server that is on to stay';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    UPDATE identity_providers SET enabled=FALSE WHERE provider=added;
+    INSERT INTO entry_rules (provider,kind,value) VALUES (added,'domain','company.example');
+    BEGIN
+        DELETE FROM identity_providers WHERE provider=added;
+        RAISE EXCEPTION 'expected a server with a rule to stay';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    DELETE FROM entry_rules WHERE provider=added;
+    INSERT INTO users (email,opaque_registration_record,status)
+    VALUES ('added-' || uuidv4()::text || '@example.test',decode(repeat('01',32),'hex'),'active') RETURNING id INTO person;
+    INSERT INTO user_identities (user_id,provider,subject) VALUES (person,added,'verify-subject');
+    BEGIN
+        DELETE FROM identity_providers WHERE provider=added;
+        RAISE EXCEPTION 'expected a server with a connected account to stay';
+    EXCEPTION WHEN foreign_key_violation OR restrict_violation THEN NULL; END;
+    DELETE FROM user_identities WHERE provider=added;
+    INSERT INTO user_origins (user_id,provider,subject,address,company) VALUES (person,added,'verify-subject','a@company.example',FALSE);
+    BEGIN
+        DELETE FROM identity_providers WHERE provider=added;
+        RAISE EXCEPTION 'expected a server where an account came from to stay';
+    EXCEPTION WHEN foreign_key_violation OR restrict_violation THEN NULL; END;
+    DELETE FROM user_origins WHERE provider=added;
+    DELETE FROM identity_providers WHERE provider=added;
+    IF EXISTS (SELECT 1 FROM identity_providers WHERE provider=added) THEN
+        RAISE EXCEPTION 'expected an unused server to be removable';
+    END IF;
+    INSERT INTO identity_provider_audit_log (provider,client_id,enabled,secret_replaced,actor_id) VALUES (added,'verify',FALSE,FALSE,person);
+    IF NOT EXISTS (SELECT 1 FROM identity_provider_audit_log WHERE provider=added AND action='change') THEN
+        RAISE EXCEPTION 'expected a change without an action, as 0.7.5 records it';
+    END IF;
+    BEGIN
+        INSERT INTO identity_provider_audit_log (provider,client_id,enabled,secret_replaced,action) VALUES (added,'verify',FALSE,FALSE,'other');
+        RAISE EXCEPTION 'expected a known action';
+    EXCEPTION WHEN check_violation THEN NULL; END;
 END $$;
 
 -- Who comes in with a provider, and into what. Accounts that registered here are never affected.

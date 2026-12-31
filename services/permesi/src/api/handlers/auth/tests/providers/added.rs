@@ -8,8 +8,10 @@ const UNKNOWN: &str = "nope";
 /// Turned on in the database, with a connected account: more than any route can store.
 async fn added_by_hand(lab: &Lab) -> Result<()> {
     lab.run(
-        "INSERT INTO identity_providers (provider,client_id,client_secret,enabled)
-         VALUES ('oidc_ab','client','vault:v1:x',TRUE)",
+        "INSERT INTO identity_providers (provider,client_id,client_secret,enabled,address,name,domains,
+             authorization_endpoint,token_endpoint,jwks_uri,client_auth,names_issuer,pairwise,discovered_at)
+         VALUES ('oidc_ab','client','vault:v1:x',TRUE,'https://a.example','Example',ARRAY['company.example'],
+             'https://a.example/auth','https://a.example/token','https://a.example/keys','basic',FALSE,FALSE,NOW())",
     )
     .await?;
     lab.run(

@@ -125,8 +125,15 @@ with the rights of the owner and is granted to nobody by default. See
 
 Sign-in providers add `identity_providers` with the encrypted client secret, the append-only
 `identity_provider_audit_log`, `user_identities` with the connected accounts, and the transient
-`provider_exchanges`. The runtime role can neither delete a registration nor move a connection to
-another account. See [sign-in providers](../../docs/sign-in-providers.md).
+`provider_exchanges`. The runtime role can't move a connection to another account. See
+[sign-in providers](../../docs/sign-in-providers.md).
+
+Revision 9 prepares `identity_providers` for servers that operators add; the service can't add one
+yet. Their `provider` starts with `oidc_`, and they need every new column except `userinfo_endpoint`.
+All other rows have none of them. `address` is the exact issuer, which only one added server can have.
+The runtime role may delete rows of this table, but the trigger `protect_identity_provider` lets go only
+of an added server that is off and has no entry rules, and the foreign keys keep one that has
+connected accounts or accounts that came from there.
 
 Revision 7 adds the append-only `email_registration_events` table. Each change records the operator
 and the new setting. `email_registration_enabled()` reads the latest event by ID and defaults to

@@ -15,7 +15,7 @@ use test_support::{
 };
 
 /// The release that this version upgrades. CI fetches the tags of all releases named here.
-const PREVIOUS_RELEASE: &str = "0.7.4";
+const PREVIOUS_RELEASE: &str = "0.7.5";
 /// The last release whose Genesis database this version still changes. Later ones have its schema.
 const GENESIS_RELEASE: &str = "0.7.1";
 /// The last release with organizations, whose databases are refused.
