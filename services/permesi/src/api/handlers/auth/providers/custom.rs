@@ -62,7 +62,7 @@ pub(super) fn valid_name(name: &str) -> bool {
         && name.chars().any(char::is_alphanumeric)
         && !name.chars().any(hidden)
         && !looks_like_an_address(name)
-        && !name.nfkc().any(phonetic)
+        && !name.nfkc().flat_map(char::to_lowercase).any(phonetic)
         && !mixes_alphabets(name)
 }
 
@@ -74,7 +74,8 @@ fn looks_like_an_address(name: &str) -> bool {
 
 /// Small capitals and other letters of phonetic writing that look like ordinary Latin ones. No language
 /// needs them for a name, so they are refused also without any other letter. Letters that some languages
-/// do write with, such as `ə` or `ɛ`, are not among them.
+/// do write with, such as `ə` or `ɛ`, are not among them. Some have a capital form, so ask with the
+/// lower-case one.
 fn phonetic(character: char) -> bool {
     matches!(character,
         '\u{251}' | '\u{261}' | '\u{262}' | '\u{26a}' | '\u{274}' | '\u{276}' | '\u{280}' | '\u{281}'
@@ -326,6 +327,11 @@ mod tests {
             "\u{251}pple",
             "\u{a730}acebook",
             "Goog\u{a7af}",
+            // Their capital forms.
+            "\u{a7ac}oogle",
+            "\u{2c6d}pple",
+            "\u{a7ae}BM",
+            "\u{1a6}ed Hat",
             // Cherokee.
             "\u{13c0}oogle",
             "\u{13a0}cme",
