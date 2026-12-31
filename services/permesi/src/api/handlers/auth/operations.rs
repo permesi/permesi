@@ -147,6 +147,14 @@ pub(crate) fn failure(status: axum::http::StatusCode, message: String) -> Respon
     response
 }
 
+/// No transaction could be opened in time: the pool is busy or the database slow. The text may be
+/// logged and holds nothing else.
+#[derive(Debug, thiserror::Error)]
+#[error("deadline exceeded after {timeout_ms} ms while getting a connection")]
+pub(crate) struct BeginDeadline {
+    timeout_ms: i64,
+}
+
 /// Bounds pool acquisition as well as SQL locks/statements; transaction-local policy resets on return.
 pub(crate) async fn begin(
     pool: &sqlx::PgPool,
@@ -157,8 +165,9 @@ pub(crate) async fn begin(
         "invalid authentication database deadline"
     );
     let duration = std::time::Duration::from_millis(u64::try_from(timeout_ms)?);
-    let mut transaction =
-        tokio::time::timeout(duration, service_utils::database::begin(pool)).await??;
+    let mut transaction = tokio::time::timeout(duration, service_utils::database::begin(pool))
+        .await
+        .map_err(|_| BeginDeadline { timeout_ms })??;
     crate::oauth::locking::deadline(&mut transaction, timeout_ms).await?;
     Ok(transaction)
 }

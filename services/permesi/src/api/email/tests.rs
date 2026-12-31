@@ -473,6 +473,17 @@ async fn storage_failure_is_logged_with_its_kind_and_without_its_text() -> Resul
     let Err(late) = bounded(&config, std::future::pending::<Result<()>>()).await else {
         anyhow::bail!("expected the deadline");
     };
+    // This server never answers, so no step gets a connection.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = silent.local_addr()?;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy(&format!("postgres://permesi@{address}/permesi"))?;
+    let Err(waiting) = crate::api::handlers::auth::operations::begin(&pool, 7).await else {
+        anyhow::bail!("expected no connection");
+    };
+    let Err(step) = storage::maintain(&pool, &config).await else {
+        anyhow::bail!("expected no connection for the step");
+    };
     tracing::subscriber::with_default(subscriber, || {
         let timed_out = anyhow::Error::new(sqlx::Error::PoolTimedOut).context("alice@example.com");
         report_storage_failure(Purpose::PasswordReset, 1, &timed_out);
@@ -483,11 +494,14 @@ async fn storage_failure_is_logged_with_its_kind_and_without_its_text() -> Resul
             1,
             &late.context("alice@example.com"),
         );
+        let waiting = waiting.context("alice@example.com");
+        report_storage_failure(Purpose::Verification, 1, &waiting);
+        report_storage_failure(Purpose::SecurityNotice, 1, &step);
     });
     let written = String::from_utf8(log.0.lock().map_err(|_| anyhow::anyhow!("log"))?.clone())?;
     let lines: Vec<&str> = written.lines().collect();
-    let [first, second, third] = lines[..] else {
-        anyhow::bail!("expected three lines: {written}");
+    let [first, second, third, fourth, fifth] = lines[..] else {
+        anyhow::bail!("expected five lines: {written}");
     };
     assert!(
         first.contains("WARN") && first.contains("password_reset"),
@@ -506,6 +520,11 @@ async fn storage_failure_is_logged_with_its_kind_and_without_its_text() -> Resul
         third.contains("WARN") && third.contains("deadline exceeded after 7 ms"),
         "{third}"
     );
+    assert!(
+        fourth.contains("deadline exceeded after 7 ms while getting a connection"),
+        "{fourth}"
+    );
+    assert!(fifth.contains("deadline exceeded after 7 ms"), "{fifth}");
     assert!(!written.contains("alice"), "{written}");
     Ok(())
 }

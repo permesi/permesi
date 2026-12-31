@@ -20,6 +20,7 @@ mod storage;
 #[cfg(test)]
 mod tests;
 mod transport;
+use super::handlers::auth::operations::BeginDeadline;
 use anyhow::Result;
 pub use config::DeliveryConfig;
 use metrics::{EmailMetrics, Event};
@@ -180,6 +181,9 @@ pub(crate) fn spawn_outbox_worker(
 fn report_storage_failure(purpose: Purpose, failures: u32, error: &anyhow::Error) {
     let purpose = purpose.name();
     let reason = if let Some(deadline) = error.downcast_ref::<DeadlineExceeded>() {
+        deadline.to_string()
+    } else if let Some(deadline) = error.downcast_ref::<BeginDeadline>() {
+        // It has the same limit as the whole step, and usually answers first.
         deadline.to_string()
     } else {
         error
