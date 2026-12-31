@@ -90,6 +90,8 @@ CREATE INDEX IF NOT EXISTS idx_users_status ON users (status);
 CREATE INDEX IF NOT EXISTS idx_users_unconfirmed ON users (created_at) WHERE status = 'pending_verification';
 -- Order of the paginated operator listing (GET /v1/users).
 CREATE INDEX IF NOT EXISTS idx_users_created ON users (created_at DESC, id DESC);
+-- Order by last login (POST /v1/users/search). Accounts without a recorded one come last.
+CREATE INDEX IF NOT EXISTS idx_users_last_login ON users (COALESCE(last_login_at, '-infinity') DESC, id DESC);
 
 CREATE OR REPLACE FUNCTION advance_user_authorization_revision() RETURNS TRIGGER
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
