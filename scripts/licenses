@@ -7,7 +7,7 @@ version=0.9.3
 file=THIRD_PARTY_LICENSES.txt
 
 if [[ "$(cargo about --version 2>/dev/null)" != "cargo-about ${version}" ]]; then
-  echo "Install the license collector first: cargo install --locked cargo-about --version ${version}" >&2
+  echo "Install the license collector first: cargo install --locked --features cli cargo-about --version ${version}" >&2
   exit 1
 fi
 cargo fetch --locked --quiet
