@@ -292,7 +292,6 @@ fn SignupFields(
                     class=INPUT_CLASS
                     autocomplete="email"
                     inputmode="email"
-                    placeholder="name@inbox.im"
                     required
                     on:input=move |event| set_email.set(event_target_value(&event))
                 />

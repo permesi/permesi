@@ -172,7 +172,6 @@ fn RequestForm(
                 class=INPUT
                 autocomplete="email"
                 inputmode="email"
-                placeholder="name@inbox.im"
                 required
                 disabled=solving
                 on:input=move |event| set_email.set(event_target_value(&event))
