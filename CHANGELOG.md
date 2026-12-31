@@ -2,6 +2,44 @@
 
 Releases before 0.7.0 are described on the [releases page](https://github.com/permesi/permesi/releases).
 
+## Unreleased
+
+**Apply the SQL before starting the new Permesi.** Stop every replica and run `db/sql/upgrade_permesi.sql` as
+`openbao_permesi` on the database of 0.7.5. Permesi needs revision 9 to start. Genesis needs no SQL.
+See [Upgrading the database](SETUP.md#upgrading-the-database).
+
+Update Genesis, Permesi and the web app together. No new option has to be set.
+
+- Use the SQL files of this release from now on, also `check.sql`. It now checks each database as its owner.
+- If you ever ran `separate_owner.sql`, run the one of this release once more. It checks that nobody else holds the role
+  that owns the tables.
+- If the daily jobs of `pg_cron` end with `connection failed`, set `cron.host` as described in
+  [SETUP.md](SETUP.md#pg_cron-setup-one-time).
+
+What changed
+
+- **Sign-in with any OpenID Connect server.** Operators can [add up to 16 servers of their
+  own](docs/sign-in-providers.md#add-a-server-of-your-own), such as Keycloak, in the console. Permesi shows every address it
+  would use before anything is stored. A server confirms only addresses in the domains entered for it, and removing a domain
+  ends at once the access that came through it. Tested with Keycloak; a Microsoft Entra tenant is not tested yet.
+  [#95](https://github.com/permesi/permesi/issues/95)
+- The sign-in, sign-up and security pages show six providers at first and the others behind **Show all**.
+- **Users** shows the sign-in providers linked to each person and their last login. Operators can search by email address
+  or name and sort the list. [#106](https://github.com/permesi/permesi/issues/106)
+- `scripts/instance` sets up [another instance](docs/second-instance.md) next to the first one from a single file. It
+  continues after a stop and changes nothing of the first pair. [#89](https://github.com/permesi/permesi/issues/89)
+- The daily cleanup also works [without `pg_cron`](SETUP.md#daily-cleanup-without-pg_cron): a role that can do nothing else runs it from any scheduler,
+  and the Helm charts bring an optional CronJob. Schedulers of your own keep working.
+- A request that finds every place taken waits up to 200 milliseconds for a free one before it is refused.
+  `PERMESI_REQUEST_WAIT_MILLISECONDS` and `GENESIS_REQUEST_WAIT_MILLISECONDS` change that; 0 turns it off.
+- `PERMESI_PROVIDER_PRIVATE_HOSTS` names single private hosts for sign-in servers whose address you enter, and
+  `PERMESI_PROVIDER_CA_FILE` adds a certificate authority for them.
+- The provider and the last login on a person's page have clear names and icons of their own.
+  [#105](https://github.com/permesi/permesi/issues/105)
+- The log names the deadline when the mail worker gets no database connection in time.
+  [#107](https://github.com/permesi/permesi/issues/107)
+- Email fields no longer show an example address.
+
 ## [0.7.5] - 2026-12-31
 
 **Apply the SQL before starting the new Permesi.** Stop every replica and run `db/sql/upgrade_permesi.sql` as
