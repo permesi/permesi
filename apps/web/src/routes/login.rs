@@ -39,7 +39,7 @@ pub fn LoginPage() -> impl IntoView {
     let auth = use_auth();
     // Read before anything clears the address, and kept while the form comes and goes.
     provide_context(Newcomer::from_address());
-    provide_context(Solving(RwSignal::new(false)));
+    provide_context(Solving::default());
     let expired_authorization = crate::features::auth::authorization::expired_request_hint();
     let wish = ProviderWish::from_page();
     view! {

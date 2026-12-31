@@ -101,7 +101,7 @@ pub(super) fn LoginForm(expired_authorization: bool) -> impl IntoView {
                                 {move || {
                                     if show_password_fields.get() {
                                         view! {
-                                            <PasswordFields set_password disabled=Signal::derive(move || login_action.pending().get() || solving.is_some_and(|solving| solving.0.get()) || error.get().is_some_and(|err| err.wait().is_some())) />
+                                            <PasswordFields set_password disabled=Signal::derive(move || login_action.pending().get() || solving.is_some_and(Solving::is_busy) || error.get().is_some_and(|err| err.wait().is_some())) />
                                         }
                                             .into_any()
                                     } else {

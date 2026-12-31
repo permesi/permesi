@@ -13,6 +13,7 @@ use crate::{
 use js_sys::Promise;
 use leptos::{html::Button, prelude::*, task::spawn_local};
 use std::time::Duration;
+use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::MessageChannel;
 
@@ -122,7 +123,10 @@ impl Work {
                 self.on_token.run(token);
                 return;
             }
-            breathe(&channel).await;
+            if breathe(&channel).await.is_err() {
+                self.stop(Stage::Stopped);
+                return;
+            }
         }
     }
 
@@ -290,10 +294,12 @@ fn slice(solver: &mut Option<Solver>) -> Option<String> {
 
 /// Lets the browser handle clicks and draw. Unlike a timer, a message is not held back in a tab
 /// that is not in front.
-async fn breathe(channel: &MessageChannel) {
-    let message = Promise::new(&mut |resolve, _| {
+async fn breathe(channel: &MessageChannel) -> Result<(), JsValue> {
+    let message = Promise::new(&mut |resolve, reject| {
         channel.port1().set_onmessage(Some(&resolve));
-        let _ = channel.port2().post_message(&wasm_bindgen::JsValue::NULL);
+        if let Err(error) = channel.port2().post_message(&JsValue::NULL) {
+            let _ = reject.call1(&JsValue::NULL, &error);
+        }
     });
-    let _ = JsFuture::from(message).await;
+    JsFuture::from(message).await.map(|_| ())
 }

@@ -29,10 +29,19 @@ use leptos_router::{
 #[derive(Clone, Copy)]
 pub(super) struct Newcomer(bool);
 
-/// Whether the browser solves a puzzle and will then leave for a provider by itself. The other
-/// ways to sign in on the page wait meanwhile.
-#[derive(Clone, Copy)]
-pub(super) struct Solving(pub(super) RwSignal<bool>);
+/// Whether the browser solves a puzzle and then leaves for a provider by itself. The other ways to
+/// sign in on the page wait meanwhile.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Solving {
+    puzzle: RwSignal<bool>,
+    leaving: RwSignal<bool>,
+}
+
+impl Solving {
+    pub(super) fn is_busy(self) -> bool {
+        self.puzzle.get() || self.leaving.get()
+    }
+}
 
 impl Newcomer {
     pub(super) fn from_address() -> Self {
@@ -91,7 +100,7 @@ pub(crate) fn ProviderSignIn(
     };
     let new_account = use_context::<Newcomer>().is_some_and(|newcomer| newcomer.0);
     let chosen = RwSignal::new(None::<Provider>);
-    let solving = use_context::<Solving>().map_or_else(|| RwSignal::new(false), |shared| shared.0);
+    let solving = use_context::<Solving>().unwrap_or_default();
     let start = Action::new_local(move |(provider, token): &(Provider, Option<String>)| {
         let provider = provider.clone();
         let login = Login {
@@ -104,7 +113,9 @@ pub(crate) fn ProviderSignIn(
                 let zero_token = token::fetch_zero_token(token::Purpose::Login).await?;
                 providers::leave(&providers::start_login(&provider.id, &login, &zero_token).await?)
             };
-            if let Err(err) = result.await {
+            let result = result.await;
+            solving.leaving.try_set(false);
+            if let Err(err) = result {
                 error.try_set(Some(err));
             }
         }
@@ -112,11 +123,12 @@ pub(crate) fn ProviderSignIn(
     let go = move |provider: Provider, token: Option<String>| {
         error.set(None);
         chosen.set(Some(provider.clone()));
+        solving.leaving.set(token.is_some());
         start.dispatch((provider, token));
     };
     let blocked = move || {
         start.pending().get()
-            || solving.get()
+            || solving.puzzle.get()
             || error.get().is_some_and(|error| error.wait().is_some())
     };
     view! {
@@ -153,7 +165,7 @@ pub(crate) fn ProviderSignIn(
         }))}
         {move || error.get().map(|value| match value.challenge().cloned() {
             Some(challenge) => view! {
-                <HumanCheck action="provider" challenge working=solving on_token=move |token| {
+                <HumanCheck action="provider" challenge working=solving.puzzle on_token=move |token| {
                     if let Some(provider) = chosen.get_untracked() {
                         go(provider, Some(token));
                     }

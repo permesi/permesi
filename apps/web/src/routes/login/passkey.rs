@@ -53,7 +53,7 @@ pub(super) fn PasskeySignIn(
     let solving = use_context::<Solving>();
     let busy = move || {
         passkey_pending.get()
-            || solving.is_some_and(|solving| solving.0.get())
+            || solving.is_some_and(Solving::is_busy)
             || passkey_prepare_pending.get()
             || matches!(passkey_feedback.get(), Some(Feedback::Failed(error)) if error.wait().is_some())
     };
