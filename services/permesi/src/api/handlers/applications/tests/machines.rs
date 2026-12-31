@@ -1,6 +1,7 @@
 //! Machines through the management API: what they may get, how secrets change, and what ends them.
 
 use super::*;
+use crate::oauth::machines::MaxMachines;
 use sha2::{Digest, Sha256};
 
 const AGED: &str = "UPDATE user_sessions SET auth_time=now()-interval '11 minutes',
@@ -642,10 +643,50 @@ async fn fill(f: &Fixture, count: i64) -> Result<()> {
     Ok(())
 }
 
+/// The same installation after a restart with another limit.
+fn with_limit(mut f: Fixture, machines: i64) -> Result<Fixture> {
+    let mut state = state(&f.db.pool)?;
+    state.max_machines = MaxMachines::new(machines)?;
+    let (router, _) = crate::api::router().split_for_parts();
+    f.router = router.with_state(state);
+    Ok(f)
+}
+
+#[tokio::test]
+async fn machine_limit_below_what_exists_only_refuses_new_ones() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    let mut made = Vec::new();
+    for name in ["one", "two", "three"] {
+        made.push(f.machine(name, &[]).await?);
+    }
+    let f = with_limit(f, 2)?;
+    let add = || f.send("POST", "/machines", Some(json!({"name":"new","scopes":[]})));
+    let working = "SELECT count(*) FROM application_machines m JOIN application_machine_secrets s ON s.machine_id=m.id
+         WHERE m.disabled_at IS NULL AND m.deleted_at IS NULL AND s.revoked_at IS NULL";
+    for (machine, left, expected) in [
+        (None, 3, StatusCode::CONFLICT),
+        (made.first(), 2, StatusCode::CONFLICT),
+        (made.get(1), 1, StatusCode::CREATED),
+    ] {
+        if let Some(machine) = machine {
+            f.send("DELETE", &machine.path, None).await?;
+        }
+        let count: i64 = sqlx::query_scalar(working).fetch_one(&f.db.pool).await?;
+        assert_eq!(count, left);
+        assert_eq!(add().await?.0, expected, "{left} machines are left");
+    }
+    // The answer has no number that could be wrong.
+    let body = json!({"name":"newer","scopes":[]});
+    let (_, answer) = f.call("POST", "/machines", &f.token, Some(body)).await?;
+    assert_eq!(answer.pointer("/error/code"), Some(&json!("machine_limit")));
+    assert!(!answer.to_string().contains(|c: char| c.is_ascii_digit()));
+    Ok(())
+}
+
 #[tokio::test]
 async fn machine_limit_holds_for_simultaneous_requests_of_one_application() -> Result<()> {
-    let f = Fixture::new().await?.context("PostgreSQL is required")?;
-    fill(&f, 4_999).await?;
+    let f = with_limit(Fixture::new().await?.context("PostgreSQL is required")?, 3)?;
+    fill(&f, 2).await?;
     // Reading goes on and adding waits, so both have counted before one of them adds its machine.
     let mut barrier = f.db.pool.begin().await?;
     sqlx::query("LOCK TABLE application_machines IN SHARE MODE")
@@ -695,15 +736,16 @@ async fn machine_limit_holds_for_simultaneous_requests_of_one_application() -> R
     Ok(())
 }
 
-/// The largest application still goes in one transaction, far within the deadline of five seconds.
+/// The largest application that a setting allows still goes in one transaction, within half of the
+/// default deadline of five seconds.
 #[tokio::test]
 async fn application_with_all_its_machines_is_deleted_in_time() -> Result<()> {
     let f = Fixture::new().await?.context("PostgreSQL is required")?;
-    fill(&f, 5_000).await?;
+    fill(&f, MaxMachines::HIGHEST).await?;
     let started = std::time::Instant::now();
     let (status, _) = request(&f.router, "DELETE", &f.base, &f.token, None).await?;
     let took = started.elapsed();
-    println!("5,000 machines with 10,000 secrets were deleted in {took:?}");
+    println!("25,000 machines with 50,000 secrets were deleted in {took:?}");
     assert_eq!(status, StatusCode::NO_CONTENT);
     let left: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM application_machines WHERE deleted_at IS NULL)

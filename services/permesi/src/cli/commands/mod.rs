@@ -835,7 +835,7 @@ fn oauth_request_args(command: Command) -> Command {
         )
 }
 
-/// Tokens that machines ask for themselves.
+/// Machines and the tokens that they ask for themselves.
 fn oauth_machine_args(command: Command) -> Command {
     command
         .arg(
@@ -861,6 +861,17 @@ fn oauth_machine_args(command: Command) -> Command {
                 .default_value("300")
                 .value_parser(clap::value_parser!(i64).range(60..=900))
                 .help("Longest life of a machine token (60-900 seconds), each up to a fifth less"),
+        )
+        .arg(
+            Arg::new("max-machines-per-application")
+                .long("max-machines-per-application")
+                .env("PERMESI_MAX_MACHINES_PER_APPLICATION")
+                .default_value("5000")
+                .value_parser(
+                    clap::value_parser!(i64)
+                        .range(1..=crate::oauth::machines::MaxMachines::HIGHEST),
+                )
+                .help("Machines that one application may have, stopped ones included (1-25000)"),
         )
 }
 

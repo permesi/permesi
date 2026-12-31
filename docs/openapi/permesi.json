@@ -4236,7 +4236,7 @@
             }
           },
           "409": {
-            "description": "A machine with this name exists, `machine_limit`: the application has 5,000 machines that are not deleted, or `scope_shared_with_people`: a client has one of the added scopes too and `shared_with_people` is not set.",
+            "description": "A machine with this name exists, `machine_limit`: the application has as many machines as this installation allows, or `scope_shared_with_people`: a client has one of the added scopes too and `shared_with_people` is not set.",
             "content": {
               "application/json": {
                 "schema": {

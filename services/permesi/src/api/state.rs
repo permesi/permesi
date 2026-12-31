@@ -51,6 +51,8 @@ pub struct AppState {
     pub(crate) traffic: Arc<super::traffic::Traffic>,
     /// Operator limits for application mutation handlers and their transactions.
     pub application_changes: super::mutation::MutationPolicy,
+    /// How many machines one application may have.
+    pub max_machines: crate::oauth::machines::MaxMachines,
     /// OPAQUE, session, MFA, and rate-limit state for the auth endpoints.
     pub auth: Arc<AuthState>,
     /// Shared OAuth policy and OpenBao verification key source.
@@ -126,6 +128,7 @@ impl AppState {
             observation,
             traffic,
             application_changes: super::mutation::MutationPolicy::for_tests(),
+            max_machines: crate::oauth::machines::MaxMachines::default(),
             oauth: Arc::new(crate::oauth::oidc::OAuthState::new(
                 crate::oauth::config::OAuthConfig::for_tests(),
                 &globals,

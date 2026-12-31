@@ -55,6 +55,15 @@ For vmagent 1.159:
 reads the file again and needs no restart. The old secret works for another day. End it as soon as the machine page of
 the API (`GET …/machines/<machine ID>`) shows that the new one was used.
 
+## How many machines
+
+An application can have 5,000 machines, stopped ones included. `PERMESI_MAX_MACHINES_PER_APPLICATION` changes that, up to
+25,000: deleting an application ends all its machines in one transaction, which must stay fast. Give all replicas the
+same number, because the one that gets the request decides.
+
+A lower number ends nothing. The machines that exist keep working, and the application gets no new one (`409
+machine_limit`) until enough are deleted.
+
 ## Many agents behind one address
 
 One address gets 1,200 token requests a minute for all its machines, and every replica answers at most 128 a second. An
@@ -105,11 +114,19 @@ spec:
   `ClientTrafficPolicy`. Otherwise a route without this policy hands on what the caller wrote:
 
   ```yaml
+  apiVersion: gateway.envoyproxy.io/v1alpha1
+  kind: ClientTrafficPolicy
+  metadata: {name: remove-identity}
   spec:
+    targetRefs:
+    - {group: gateway.networking.k8s.io, kind: Gateway, name: <name of the gateway>}
     headers:
       earlyRequestHeaders:
         remove: ["x-identity"]
   ```
+
+- Let only the gateway reach your API, for example with a `NetworkPolicy`. Whoever reaches it past the gateway can
+  write any identity into `x-identity`.
 
 - An external check (`extAuth`) runs before the token is checked by default, so it must not trust the header.
 - Keep `cacheDuration` below the 15 minutes that a new signing key

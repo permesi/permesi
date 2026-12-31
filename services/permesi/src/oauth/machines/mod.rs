@@ -25,6 +25,7 @@ pub(crate) mod grant;
 pub(crate) mod manage;
 mod secret;
 
+use anyhow::{Result, ensure};
 use jiff_sqlx::Timestamp;
 use secrecy::SecretString;
 use sqlx::{FromRow, Row, postgres::PgRow};
@@ -32,9 +33,39 @@ use uuid::Uuid;
 
 use super::{ValidationError, service};
 
-/// The most machines of one application that are not deleted, stopped ones included. Deleting the
-/// application ends all of them in one transaction, which has to stay short.
-pub(crate) const MAX_MACHINES: i64 = 5_000;
+/// The most machines of one application that are not deleted, stopped ones included. It only refuses
+/// new ones: after it was lowered, the machines that exist keep working.
+#[derive(Clone, Copy, Debug)]
+pub struct MaxMachines(i64);
+
+impl MaxMachines {
+    /// Deleting the application ends all of its machines in one transaction, which has to stay far
+    /// below the deadline of a change.
+    pub(crate) const HIGHEST: i64 = 25_000;
+
+    /// # Errors
+    /// Refuses a number outside 1 to 25,000.
+    pub fn new(machines: i64) -> Result<Self> {
+        ensure!(
+            (1..=Self::HIGHEST).contains(&machines),
+            "--max-machines-per-application must be between 1 and {}",
+            Self::HIGHEST
+        );
+        Ok(Self(machines))
+    }
+
+    /// Whether an application with so many machines gets another one.
+    const fn allows_one_more(self, machines: i64) -> bool {
+        machines < self.0
+    }
+}
+
+#[cfg(test)]
+impl Default for MaxMachines {
+    fn default() -> Self {
+        Self(5_000)
+    }
+}
 
 /// The subject of a machine in its tokens, which no account can have.
 pub(crate) fn subject(machine: Uuid) -> String {
@@ -132,7 +163,7 @@ pub(crate) enum Error {
     SecretChanged,
     TwoValidSecrets,
     Stopped,
-    /// The application has [`MAX_MACHINES`] already.
+    /// The application has [`MaxMachines`] already.
     Limit,
 }
 

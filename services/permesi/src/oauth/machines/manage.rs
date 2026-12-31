@@ -8,7 +8,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{
-    Error, MAX_MACHINES, Machine, NewSecret, SecretRecord, SeenFrom,
+    Error, Machine, MaxMachines, NewSecret, SecretRecord, SeenFrom,
     secret::{generate, holds_secret},
 };
 use crate::{
@@ -166,6 +166,7 @@ pub(crate) async fn get(
 pub(crate) async fn create(
     pool: &PgPool,
     policy: MutationPolicy,
+    limit: MaxMachines,
     context: &ApplicationContext,
     name: &str,
     scopes: Scopes,
@@ -184,7 +185,7 @@ pub(crate) async fn create(
     .bind(context.application_id)
     .fetch_one(&mut *tx)
     .await?;
-    if machines >= MAX_MACHINES {
+    if !limit.allows_one_more(machines) {
         return Err(Error::Limit);
     }
     let chosen = choose_scopes(&mut tx, context, &names).await?;

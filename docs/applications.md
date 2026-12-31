@@ -197,13 +197,13 @@ the last row (the public `client_id` for clients, the account ID for people, the
 same list. An ID that is unknown, deleted or from another list answers `400`. When a row disappears while
 someone is paging, start again without `after`. The session listing puts the requesting session first.
 
-Lists that must be read whole have a fixed size instead:
+Lists that must be read whole have a fixed size instead, and machines a limit that you can set:
 
 | Limit | Value |
 | --- | --- |
 | Name of an application, OAuth client, machine or security key | 255 characters without control characters |
 | Redirect URIs of one client, scopes of one client or machine, scopes an application defines | 100 each |
-| Machines of one application, stopped ones included | 5,000 |
+| Machines of one application, stopped ones included | [5,000, or your setting](machine-identities.md#how-many-machines) |
 | Passkeys and security keys of one account | 20 each |
 | Email address | 255 characters |
 | Request body, unless a route sets its own limit | 256 KiB |

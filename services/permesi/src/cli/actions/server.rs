@@ -29,6 +29,7 @@ pub struct Args {
     pub http: service_utils::http_limits::HttpLimits,
     pub oauth: crate::oauth::config::OAuthConfig,
     pub application_changes: api::mutation::MutationPolicy,
+    pub max_machines: crate::oauth::machines::MaxMachines,
     pub public_identity: std::sync::Arc<crate::public_identity::PublicIdentityConfig>,
     pub openbao_url: String,
     pub openbao_target: openbao_client::OpenBaoTarget,
@@ -273,6 +274,7 @@ fn build_app_config(args: &Args, openbao_addr: String) -> api::AppConfig {
         http: args.http,
         oauth: args.oauth.clone(),
         application_changes: args.application_changes,
+        max_machines: args.max_machines,
         public_identity: std::sync::Arc::clone(&args.public_identity),
     }
 }
@@ -646,6 +648,7 @@ mod tests {
             admission_iat_leeway: 5,
             oauth: crate::oauth::config::OAuthConfig::for_tests(),
             application_changes: api::mutation::MutationPolicy::for_tests(),
+            max_machines: crate::oauth::machines::MaxMachines::default(),
             admission_issuer: "https://genesis.permesi.test".to_string(),
             admission_audience: None,
             tls_pem_bundle: None,

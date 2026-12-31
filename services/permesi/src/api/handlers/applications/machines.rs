@@ -22,7 +22,7 @@ use crate::{
     oauth::{
         application,
         machines::{
-            Error, MAX_MACHINES,
+            Error, MaxMachines,
             manage::{self, Change, Scopes},
         },
         service::ApplicationContext,
@@ -57,9 +57,8 @@ impl IntoResponse for Error {
             ),
             Self::Limit => (
                 "machine_limit",
-                format!(
-                    "The application has {MAX_MACHINES} machines. Delete one that is not used any more."
-                ),
+                "The application has as many machines as this installation allows. Delete one that is not used any more."
+                    .to_owned(),
             ),
             Self::Stopped => (
                 "machine_stopped",
@@ -172,7 +171,7 @@ pub(crate) async fn list_machines(
         (status = 401, description = "Missing or invalid full session, or `reauthentication_required`: the sign-in is too old."),
         (status = 403, description = "Enabled platform operator and trusted origin required."),
         (status = 404, description = "Application not found."),
-        (status = 409, description = "A machine with this name exists, `machine_limit`: the application has 5,000 machines that are not deleted, or `scope_shared_with_people`: a client has one of the added scopes too and `shared_with_people` is not set."),
+        (status = 409, description = "A machine with this name exists, `machine_limit`: the application has as many machines as this installation allows, or `scope_shared_with_people`: a client has one of the added scopes too and `shared_with_people` is not set."),
         (status = 415, description = "JSON content type required."),
         (status = 422, description = "JSON payload deserialization failed."),
         (status = 503, description = "The deadline passed; look before repeating."),
@@ -185,6 +184,7 @@ pub(crate) async fn create_machine(
     headers: HeaderMap,
     State(pool): State<PgPool>,
     State(policy): State<MutationPolicy>,
+    State(limit): State<MaxMachines>,
     State(auth): State<Arc<AuthState>>,
     Json(payload): Json<CreateMachineRequest>,
 ) -> Response {
@@ -201,7 +201,7 @@ pub(crate) async fn create_machine(
                 names: payload.scopes,
                 shared_with_people: payload.shared_with_people,
             };
-            match manage::create(&pool, policy, &context, &payload.name, scopes).await {
+            match manage::create(&pool, policy, limit, &context, &payload.name, scopes).await {
                 Ok((machine, secret)) => {
                     let body = CreatedMachineResponse {
                         machine: machine.into(),

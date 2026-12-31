@@ -127,6 +127,8 @@ pub struct AppConfig {
     pub oauth: crate::oauth::config::OAuthConfig,
     /// Deadlines of application changes, independent of OAuth protocol configuration.
     pub application_changes: mutation::MutationPolicy,
+    /// How many machines one application may have.
+    pub max_machines: crate::oauth::machines::MaxMachines,
     /// Public identity profiles and universal avatar configuration.
     pub public_identity: Arc<crate::public_identity::PublicIdentityConfig>,
 }
@@ -227,7 +229,6 @@ pub async fn new(
     let passkey_service =
         init_passkey_service(&config.auth, pool.clone(), &secrets.opaque_server_seed)?;
 
-    let oauth_state = init_oauth(&config.oauth, globals, &pool).await?;
     let observation =
         service_utils::health::Observation::monitor(pool.clone(), shutdown_tx.clone(), || async {
             true
@@ -253,7 +254,8 @@ pub async fn new(
         observation,
         traffic,
         application_changes: config.application_changes,
-        oauth: oauth_state,
+        max_machines: config.max_machines,
+        oauth: init_oauth(&config.oauth, globals, &pool).await?,
         auth: auth_state,
         admin: admin_state,
         admission,

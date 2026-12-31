@@ -149,6 +149,15 @@ fn application_change_policy(
     )
 }
 
+/// Checks the number again, because matches made by a program can bypass the range of clap.
+fn max_machines(matches: &clap::ArgMatches) -> Result<crate::oauth::machines::MaxMachines> {
+    crate::oauth::machines::MaxMachines::new(
+        *matches
+            .get_one::<i64>("max-machines-per-application")
+            .context("missing limit of machines")?,
+    )
+}
+
 /// Rechecks the challenge budget after clap so programmatic matches cannot bypass bounds.
 fn mfa_challenge_limit(matches: &clap::ArgMatches) -> Result<i32> {
     let limit = *matches
@@ -668,6 +677,7 @@ fn server(matches: &clap::ArgMatches) -> Result<Action> {
         http,
         oauth,
         application_changes,
+        max_machines: max_machines(matches)?,
         public_identity,
         openbao_url: openbao_opts.url,
         openbao_target,
@@ -1497,6 +1507,47 @@ mod tests {
                 Ok(())
             },
         )
+    }
+
+    #[test]
+    fn machine_limit_is_validated_by_clap_and_dispatch() -> Result<()> {
+        const LIMIT: &str = "max-machines-per-application";
+        let base = [
+            "permesi",
+            "--frontend-base-url=https://permesi.dev",
+            "--opaque-server-id=auth.permesi.dev",
+            "--oidc-issuer=https://auth.permesi.dev",
+            "--admission-issuer=https://genesis.permesi.dev",
+            "--dsn=postgres://localhost/permesi",
+            "--socket-path=/tmp/permesi-dispatch-only.sock",
+            "--openbao-url=/tmp/permesi-dispatch-only-agent.sock",
+        ];
+        let command = || smtp_fixture_command().mut_args(|arg| arg.env(None::<&str>));
+        let unbounded =
+            || command().mut_arg(LIMIT, |arg| arg.value_parser(clap::value_parser!(i64)));
+        for (value, valid) in [
+            (None, true),
+            (Some("1"), true),
+            (Some("25000"), true),
+            (Some("0"), false),
+            (Some("-1"), false),
+            (Some("25001"), false),
+        ] {
+            let option = value.map(|value| format!("--{LIMIT}={value}"));
+            let args = base
+                .into_iter()
+                .map(str::to_owned)
+                .chain(option)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                command().try_get_matches_from(&args).is_ok(),
+                valid,
+                "{value:?}"
+            );
+            let matches = unbounded().try_get_matches_from(&args)?;
+            assert_eq!(handler(&matches).is_ok(), valid, "{value:?}");
+        }
+        Ok(())
     }
 
     #[test]

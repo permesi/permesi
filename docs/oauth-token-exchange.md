@@ -207,6 +207,7 @@ Runtime settings are clap-defined and revalidated at dispatch:
 | `PERMESI_OAUTH_MACHINE_TOKEN_RATE_IP_ATTEMPTS` / `--oauth-machine-token-rate-ip-attempts` | 1200 | 1–1000000 |
 | `PERMESI_OAUTH_MACHINE_TOKEN_RATE_ATTEMPTS` / `--oauth-machine-token-rate-attempts` | 60 | 1–100000 |
 | `PERMESI_OAUTH_MACHINE_TOKEN_TTL_SECONDS` / `--oauth-machine-token-ttl-seconds` | 300 s | 60–900 s |
+| `PERMESI_MAX_MACHINES_PER_APPLICATION` / `--max-machines-per-application` | 5000 | 1–25000 |
 | `PERMESI_OAUTH_ACCESS_TOKEN_TTL_SECONDS` / `--oauth-access-token-ttl-seconds` | 300 s | 1–3600 s |
 | `PERMESI_OIDC_ID_TOKEN_TTL_SECONDS` / `--oidc-id-token-ttl-seconds` | 300 s | 1–3600 s |
 | `PERMESI_OAUTH_TOKEN_TIMEOUT_MS` / `--oauth-token-timeout-ms` | 5000 ms | 1–30000 ms |
