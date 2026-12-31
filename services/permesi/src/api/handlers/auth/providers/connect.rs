@@ -89,11 +89,11 @@ pub(crate) async fn list_my_providers(
     };
     let time = |at: jiff_sqlx::Timestamp| at.to_jiff().to_string();
     // A connection refers to the registration of its provider, so every one of them is in it.
-    for stored in &all {
+    for stored in all.iter().filter(|stored| stored.provider.open_to_people()) {
         let Some(description) = stored.description() else {
             continue;
         };
-        let enabled = auth.providers().is_some() && stored.enabled;
+        let enabled = auth.providers().is_some() && stored.usable();
         let connection = connected
             .iter()
             .find(|(provider, ..)| provider == stored.provider.id());
@@ -183,7 +183,10 @@ pub(crate) async fn connect_provider(
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let result = async {
-        let Some((stored, description)) = Stored::enabled(guard.connection(), provider).await?
+        let stored = Stored::enabled(guard.connection(), provider).await?;
+        let Some((stored, description)) = stored
+            .as_ref()
+            .and_then(|stored| Some((stored, stored.description()?)))
         else {
             return Ok(Err(StatusCode::NOT_FOUND));
         };
@@ -203,7 +206,7 @@ pub(crate) async fn connect_provider(
             auth.config(),
             provider,
             &Registration {
-                description,
+                description: &description,
                 client_id: &stored.client_id,
                 address: stored.address.as_deref(),
                 revision: stored.revision,
@@ -230,7 +233,7 @@ pub(crate) async fn connect_provider(
 /// hold the session that started it, with a recent password or passkey.
 pub(super) async fn store(
     visit: &Visit<'_>,
-    description: &Description,
+    description: &Description<'_>,
     subject: &str,
     pending: &Pending,
 ) -> Result<(), Failure> {
@@ -286,7 +289,7 @@ pub(super) async fn store(
     )
     .await
     .map_err(storage)?;
-    let notice = Notice::ProviderConnected(description.name.into());
+    let notice = Notice::ProviderConnected(description.name.to_owned().into());
     let queued = security_notice::queue(guard.connection(), visit.auth.config(), *user, &notice)
         .await
         .map_err(|error| unavailable("queue the notice of a connection", &error))?;

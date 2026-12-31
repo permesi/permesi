@@ -2,7 +2,7 @@ use super::{AnswersFor, ClientAuthentication, Description, Identity, Issuer, Ser
 
 /// <https://developers.google.com/identity/openid-connect/openid-connect>
 /// <https://developers.google.com/identity/gsi/web/guides/verify-google-id-token>
-pub(super) const PROVIDER: Description = Description {
+pub(super) const PROVIDER: Description<'static> = Description {
     id: "google",
     name: "Google",
     summary: "Personal Gmail accounts and Google Workspace. Most people already have one.",

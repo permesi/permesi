@@ -1,6 +1,10 @@
-use super::{super::fake::Signer, *};
+use super::{
+    super::fake::{Fake, Signer},
+    *,
+};
 use anyhow::{Context as _, Result};
 use serde_json::json;
+use wiremock::ResponseTemplate;
 
 fn count(keys: &[Value]) -> Option<usize> {
     KeySet::parse(json!({"keys":keys}).to_string().as_bytes()).map(|set| set.0.len())
@@ -277,5 +281,182 @@ fn signature_needs_exactly_one_fitting_key() -> Result<()> {
     assert_eq!(verdict(&other_type, &unnamed), Ok(Checked::Valid));
     let bound = set(&[with(&one.jwk("a")?, "alg", json!("PS256"))?])?;
     assert_eq!(verdict(&bound, &named), Ok(Checked::Invalid));
+    Ok(())
+}
+
+const REVISION: Uuid = Uuid::from_u128(1);
+
+struct Server {
+    fake: Fake,
+    cache: KeyCache,
+    start: Instant,
+}
+
+impl Server {
+    async fn new() -> Result<Self> {
+        Ok(Self {
+            fake: Fake::new().await?,
+            cache: KeyCache::default(),
+            start: Instant::now(),
+        })
+    }
+
+    async fn publishes(&self, keys: &[Value], cache: &str) {
+        let answer = ResponseTemplate::new(200)
+            .insert_header("cache-control", cache)
+            .set_body_json(json!({"keys":keys}));
+        self.fake
+            .says(vec![("keys.example.test/jwks", answer)])
+            .await;
+    }
+
+    async fn fails(&self) {
+        let answer = ResponseTemplate::new(503);
+        self.fake
+            .says(vec![("keys.example.test/jwks", answer)])
+            .await;
+    }
+
+    async fn verify_as(&self, revision: Uuid, token: &str, seconds: u64) -> Result<(), String> {
+        let source = Source {
+            id: "oidc_ab",
+            revision,
+            address: "https://keys.example.test/jwks",
+        };
+        let now = self.start + Duration::from_secs(seconds);
+        let result = self
+            .cache
+            .verify(&self.fake.wire, &source, token, now)
+            .await;
+        result.map_err(|error| match error {
+            RedeemError::Refused(reason) => format!("refused: {reason}"),
+            RedeemError::Unavailable(reason) => format!("unavailable: {reason}"),
+        })
+    }
+
+    /// Checks a token this many seconds after the start.
+    async fn verify(&self, token: &str, seconds: u64) -> Result<(), String> {
+        self.verify_as(REVISION, token, seconds).await
+    }
+
+    async fn asked(&self) -> usize {
+        self.fake.asked().await.len()
+    }
+}
+
+fn token(signer: &Signer, kid: &str) -> Result<String> {
+    signer.sign("ES256", &json!({"alg":"ES256","kid":kid}), &json!({}))
+}
+
+#[tokio::test]
+async fn key_cache_asks_again_only_when_it_has_to() -> Result<()> {
+    let server = Server::new().await?;
+    let signer = Signer::p256()?;
+    let good = token(&signer, "a")?;
+    for (allowed, fresh) in [
+        ("max-age=1", 300),
+        ("no-store", 300),
+        ("max-age=600", 600),
+        ("max-age=99999999", 3600),
+        ("public", 3600),
+    ] {
+        let revision = Uuid::new_v4();
+        server.publishes(&[signer.jwk("a")?], allowed).await;
+        for (second, asked) in [(0, 1), (1, 1), (fresh - 1, 1), (fresh, 2)] {
+            assert_eq!(server.verify_as(revision, &good, second).await, Ok(()));
+            assert_eq!(server.asked().await, asked, "{allowed} after {second}");
+        }
+    }
+    // Another revision may have other keys.
+    server.publishes(&[signer.jwk("a")?], "public").await;
+    assert_eq!(server.verify_as(Uuid::new_v4(), &good, 0).await, Ok(()));
+    assert_eq!(server.asked().await, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn key_cache_follows_a_rotation_once_a_minute() -> Result<()> {
+    let server = Server::new().await?;
+    let (old, new, stranger) = (Signer::p256()?, Signer::p256()?, Signer::p256()?);
+    server.publishes(&[old.jwk("old")?], "public").await;
+    assert_eq!(server.verify(&token(&old, "old")?, 0).await, Ok(()));
+
+    let unknown = Err("refused: the ID token is signed with an unknown key".to_owned());
+    let made_up = token(&stranger, "made-up")?;
+    for second in 1..60 {
+        assert_eq!(server.verify(&made_up, second).await, unknown);
+    }
+    assert_eq!(server.asked().await, 1, "it was asked a moment ago");
+    for second in 60..120 {
+        assert_eq!(server.verify(&made_up, second).await, unknown);
+    }
+    assert_eq!(server.asked().await, 2, "one more in the next minute");
+
+    server.publishes(&[new.jwk("new")?], "public").await;
+    assert_eq!(server.verify(&token(&new, "new")?, 120).await, Ok(()));
+    assert_eq!(server.asked().await, 1);
+    // The old key ends with the document that had it.
+    assert_eq!(server.verify(&token(&old, "old")?, 121).await, unknown);
+    // A wrong signature by a known key is no reason to ask.
+    let forged = token(&stranger, "new")?;
+    let wrong = Err("refused: the ID token has a wrong signature".to_owned());
+    assert_eq!(server.verify(&forged, 500).await, wrong);
+    assert_eq!(server.asked().await, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn key_cache_survives_an_outage_for_a_day() -> Result<()> {
+    const HOUR: u64 = 3600;
+    let server = Server::new().await?;
+    let signer = Signer::p256()?;
+    let good = token(&signer, "a")?;
+    let gone = Err("unavailable: the signing keys are not readable".to_owned());
+
+    // Nothing is known yet, so a short pause is enough.
+    server.fails().await;
+    for second in 0..5 {
+        assert_eq!(server.verify(&good, second).await, gone);
+    }
+    assert_eq!(server.asked().await, 1);
+    server.publishes(&[signer.jwk("a")?], "public").await;
+    assert_eq!(server.verify(&good, 5).await, Ok(()));
+
+    server.fails().await;
+    for second in [HOUR + 5, HOUR + 6, HOUR + 64] {
+        assert_eq!(server.verify(&good, second).await, Ok(()));
+    }
+    assert_eq!(server.asked().await, 1, "it does not ask for every sign-in");
+    assert_eq!(server.verify(&good, HOUR + 65).await, Ok(()));
+    assert_eq!(server.asked().await, 2);
+    assert_eq!(server.verify(&good, 24 * HOUR + 4).await, Ok(()));
+    assert_eq!(server.verify(&good, 24 * HOUR + 5).await, gone);
+    // A document without a usable key is an outage too.
+    server.publishes(&[], "public").await;
+    assert_eq!(server.verify(&good, 25 * HOUR).await, gone);
+    server.publishes(&[signer.jwk("a")?], "public").await;
+    assert_eq!(server.verify(&good, 26 * HOUR).await, Ok(()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn key_cache_asks_once_for_everybody() -> Result<()> {
+    let server = Server::new().await?;
+    let signer = Signer::p256()?;
+    let good = token(&signer, "a")?;
+    let slow = ResponseTemplate::new(200)
+        .set_delay(Duration::from_millis(100))
+        .set_body_json(json!({"keys":[signer.jwk("a")?]}));
+    server
+        .fake
+        .says(vec![("keys.example.test/jwks", slow)])
+        .await;
+    let (one, two, three) = tokio::join!(
+        server.verify(&good, 0),
+        server.verify(&good, 0),
+        server.verify(&good, 0)
+    );
+    assert_eq!((one, two, three), (Ok(()), Ok(()), Ok(())));
+    assert_eq!(server.asked().await, 1);
     Ok(())
 }

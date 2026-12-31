@@ -4,7 +4,7 @@ use super::{AnswersFor, Description, IdForm, Identity, Issuer, Proof, Server};
 /// <https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps>
 /// <https://docs.github.com/en/rest/users/emails#list-email-addresses-for-the-authenticated-user>
 /// <https://docs.github.com/en/account-and-profile/reference/email-addresses-reference>
-pub(super) const PROVIDER: Description = Description {
+pub(super) const PROVIDER: Description<'static> = Description {
     id: "github",
     name: "GitHub",
     summary: "For developers. New people need a verified primary email address. GitHub privacy aliases cannot be used.",

@@ -183,7 +183,7 @@ fn built_in(issuer: &str) -> bool {
             ..
         } => same_but_slash(own, issuer),
         // A single tenant can be added: the built-in entry is for all of them.
-        Server::Fixed { .. } => false,
+        Server::Fixed { .. } | Server::Added { .. } => false,
         Server::Operated { usual, .. } => usual.is_some_and(|own| same_but_slash(own, issuer)),
     })
 }

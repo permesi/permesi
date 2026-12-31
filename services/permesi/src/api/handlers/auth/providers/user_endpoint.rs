@@ -93,7 +93,11 @@ fn permits_email(scope: Option<&str>) -> bool {
 }
 
 /// Require one unambiguous primary mailbox. Never substitute a verified secondary address.
-fn primary(answers: &AnswersFor, mailboxes: &[Mailbox], excluded_domain: &str) -> Option<Address> {
+fn primary(
+    answers: &AnswersFor<'_>,
+    mailboxes: &[Mailbox],
+    excluded_domain: &str,
+) -> Option<Address> {
     let mut primary = mailboxes
         .iter()
         .filter(|item| item.primary == Value::Bool(true));

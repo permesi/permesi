@@ -6,7 +6,7 @@ use super::{AnswersFor, ClientAuthentication, Description, Identity, Issuer, Pro
 /// <https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc>
 ///
 /// `sub` is different for every client ID, so replacing the registration ends all connections.
-pub(super) const PROVIDER: Description = Description {
+pub(super) const PROVIDER: Description<'static> = Description {
     id: "microsoft",
     name: "Microsoft",
     summary: "Personal Outlook, Hotmail and Xbox accounts, and the Microsoft 365 accounts of companies and schools.",

@@ -152,7 +152,7 @@ pub(super) enum Starter<'a> {
 
 /// The provider's settings when the round trip started. Any change since then ends it.
 pub(super) struct Registration<'a> {
-    pub(super) description: &'a Description,
+    pub(super) description: &'a Description<'a>,
     pub(super) client_id: &'a str,
     /// The server, for a provider whose address operators enter.
     pub(super) address: Option<&'a str>,

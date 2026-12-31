@@ -5,8 +5,9 @@
 //! and therefore never changes.
 //!
 //! Security boundary: a well-formed identifier says nothing about whether the server exists. Only its
-//! row in `identity_providers` does, and everything about the server comes from there. Requests
-//! can't name one yet: [`super::Provider::find`] knows the catalog only.
+//! row in `identity_providers` does, and everything about the server comes from there. People can't
+//! use one yet: [`super::Provider::find`] knows the catalog only, and
+//! [`super::Provider::open_to_people`] keeps the stored ones out of every list.
 
 /// Starts the identifier of every server that is not built in.
 pub(super) const PREFIX: &str = "oidc_";

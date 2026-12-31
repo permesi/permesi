@@ -2,20 +2,24 @@
 //!
 //! The ID token comes directly from the provider's token endpoint over verified TLS. `OpenID`
 //! Connect Core 3.1.3.7 (rule 6) allows that connection to stand in for checking the signature, and
-//! the keys to check it with would come over the same kind of connection. Every other rule about
-//! the claims is applied. Address evidence comes only from the configured claim or from
+//! the built-in providers rely on it. TLS to a server that operators added may end at a proxy of a
+//! company, or rest on a private authority, so its signature is checked too, before anything in the
+//! token is read. [`Trust`] says which of the two applies. Every other rule about
+//! the claims is applied to both. Address evidence comes only from the configured claim or from
 //! `UserInfo` at the same issuer after checking the ID token and matching its subject.
 //! An ID token from anywhere else must never be passed to this module.
 
 use super::{
-    catalog::{AnswersFor, ClientAuthentication, Issuer, Proof},
+    catalog::{AnswersFor, Claim, ClientAuthentication, Issuer, Proof},
     entry::{Address, Person},
+    keys::{KeyCache, Source},
     wire::{Destination, RedeemError, Redemption, Wire},
 };
 use anyhow::{Result, anyhow};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use secrecy::ExposeSecret;
 use serde::Deserialize;
+use std::{borrow::Cow, time::Instant};
 use uuid::Uuid;
 
 /// How far the clocks may differ, and how old a token of this round trip can be.
@@ -23,6 +27,15 @@ const CLOCK_SKEW_SECONDS: i64 = 60;
 const MAX_TOKEN_AGE_SECONDS: i64 = 10 * 60;
 /// The longest identifier `OpenID` Connect allows.
 const MAX_SUBJECT_BYTES: usize = 255;
+
+/// What proves that the provider made an ID token.
+pub(super) enum Trust<'a> {
+    /// The connection it came over. For addresses in the catalog, and the built-in providers whose
+    /// server operators enter.
+    Connection,
+    /// Also a signature by the keys of an added server.
+    Signature(&'a KeyCache, Source<'a>),
+}
 
 /// Whose ID tokens count.
 #[derive(Clone, Copy)]
@@ -71,7 +84,7 @@ impl ExpectedIssuer<'_> {
 }
 
 /// The tenant in an issuer: a UUID in its usual form and nothing else.
-fn tenant<'a>(issuer: &'a str, before: &str, after: &str) -> Option<&'a str> {
+pub(super) fn tenant<'a>(issuer: &'a str, before: &str, after: &str) -> Option<&'a str> {
     let tenant = issuer.strip_prefix(before)?.strip_suffix(after)?;
     (Uuid::try_parse(tenant).ok()?.to_string() == tenant).then_some(tenant)
 }
@@ -113,14 +126,14 @@ struct UserInfo {
     email_verified: Option<serde_json::Value>,
 }
 
-/// Exchange the code and validate its ID token first. Only a configured `UserInfo` source
+/// Exchange the code and validate its ID token first. Only the `UserInfo` address of the same server
 /// may receive this exchange's bearer token, and only for its own subject (OIDC Core 5.3.2).
 pub(super) async fn redeem(
     wire: &Wire,
     destination: Destination,
     token: &str,
     client: ClientAuthentication,
-    issuer: ExpectedIssuer<'_>,
+    (issuer, trust): (ExpectedIssuer<'_>, Trust<'_>),
     redemption: &Redemption<'_>,
 ) -> Result<Person, RedeemError> {
     let tokens = wire
@@ -129,8 +142,12 @@ pub(super) async fn redeem(
     let id_token = tokens
         .id_token
         .ok_or_else(|| RedeemError::Unavailable("the answer has no ID token".to_owned()))?;
+    if let Trust::Signature(keys, server) = trust {
+        let token = id_token.expose_secret();
+        keys.verify(wire, &server, token, Instant::now()).await?;
+    }
     let answers = redemption.answers;
-    let mut person = person(
+    let (mut person, has_email) = read(
         id_token.expose_secret(),
         (issuer, answers),
         redemption.client_id,
@@ -138,15 +155,28 @@ pub(super) async fn redeem(
         jiff::Timestamp::now().as_second(),
     )
     .map_err(RedeemError::Refused)?;
-    if let AnswersFor::Verified(Proof::UserInfo { path }) = answers {
-        let ExpectedIssuer::Entered(origin) = issuer else {
-            return Err(RedeemError::Refused("missing UserInfo issuer"));
-        };
+    let userinfo = match answers {
+        AnswersFor::Verified(Proof::UserInfo { path }) => {
+            let ExpectedIssuer::Entered(origin) = issuer else {
+                return Err(RedeemError::Refused("missing UserInfo issuer"));
+            };
+            Some(Cow::Owned(format!("{origin}{path}")))
+        }
+        // The address and its proof always come from the same answer. Microsoft has its proof in the
+        // ID token only.
+        AnswersFor::Domains {
+            proof: Claim::Verified,
+            userinfo: Some(address),
+            ..
+        } if !has_email => Some(Cow::Borrowed(*address)),
+        _ => None,
+    };
+    if let Some(address) = userinfo {
         let access = tokens
             .access_token
             .ok_or(RedeemError::Refused("missing UserInfo access token"))?;
         let info: UserInfo = wire
-            .account(Destination::Entered, &format!("{origin}{path}"), &access)
+            .account(Destination::Entered, &address, &access)
             .await?;
         if info.sub != person.subject {
             return Err(RedeemError::Refused(
@@ -167,16 +197,31 @@ pub(super) async fn redeem(
     Ok(person)
 }
 
-/// Applies the claim rules of `OpenID` Connect Core 3.1.3.7 to a token that came directly from
-/// the provider, and returns its `sub`, with the address if `answers` covers it. Only one audience
-/// is accepted: this registration.
+/// Reads a token without looking at the network, as [`read`] does.
+#[cfg(test)]
 pub(super) fn person(
     token: &str,
-    (issuer, answers): (ExpectedIssuer<'_>, &AnswersFor),
+    expected: (ExpectedIssuer<'_>, &AnswersFor<'_>),
     client_id: &str,
     nonce: &str,
     now: i64,
 ) -> Result<Person, &'static str> {
+    read(token, expected, client_id, nonce, now).map(|(person, _)| person)
+}
+
+/// Applies the claim rules of `OpenID` Connect Core 3.1.3.7 to a token that came directly from
+/// the provider, and returns its `sub`, with the address if `answers` covers it. Only one audience
+/// is accepted: this registration.
+///
+/// The caller has established where the token comes from: this looks at no signature. It also returns
+/// whether the token has an address at all.
+fn read(
+    token: &str,
+    (issuer, answers): (ExpectedIssuer<'_>, &AnswersFor<'_>),
+    client_id: &str,
+    nonce: &str,
+    now: i64,
+) -> Result<(Person, bool), &'static str> {
     let claims = claims(token).map_err(|_| "the ID token is malformed")?;
     if !issuer.signs(&claims) {
         return Err("the ID token has another issuer");
@@ -203,17 +248,25 @@ pub(super) fn person(
         return Err("the ID token has no usable identifier");
     }
     let proof = match answers {
-        AnswersFor::Hosted { .. } | AnswersFor::Verified(Proof::IdToken) => {
-            claims.email_verified.as_ref()
-        }
-        AnswersFor::Verified(Proof::DomainOwner) => claims.xms_edov.as_ref(),
+        AnswersFor::Hosted { .. }
+        | AnswersFor::Verified(Proof::IdToken)
+        | AnswersFor::Domains {
+            proof: Claim::Verified,
+            ..
+        } => claims.email_verified.as_ref(),
+        AnswersFor::Verified(Proof::DomainOwner)
+        | AnswersFor::Domains {
+            proof: Claim::DomainOwner,
+            ..
+        } => claims.xms_edov.as_ref(),
         _ => None,
     };
     let address = Address::confirmed(answers, claims.email.as_ref(), proof, claims.hd.as_ref());
+    let has_email = claims.email.is_some();
     let subject = issuer
         .identifier(claims)
         .ok_or("the identifier is too long")?;
-    Ok(Person::new(subject, answers, address))
+    Ok((Person::new(subject, answers, address), has_email))
 }
 
 fn claims(token: &str) -> Result<Claims> {

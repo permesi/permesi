@@ -41,7 +41,7 @@ pub(super) struct Person {
 
 impl Person {
     /// Keep identity independent of address proof so a connection works without email.
-    pub(super) fn new(subject: String, answers: &AnswersFor, address: Option<Address>) -> Self {
+    pub(super) fn new(subject: String, answers: &AnswersFor<'_>, address: Option<Address>) -> Self {
         let address = match answers {
             AnswersFor::Nobody => Err(Failure::NoNewPeople),
             _ => address.ok_or(Failure::Unverified),
@@ -69,7 +69,7 @@ impl Address {
     /// Require literal Boolean proof and a usable mailbox. A verifier may only have checked
     /// delivery once, so only a host may assert an organization or a domain it owns.
     pub(super) fn confirmed(
-        answers: &AnswersFor,
+        answers: &AnswersFor<'_>,
         email: Option<&Value>,
         verified: Option<&Value>,
         hosted: Option<&Value>,
@@ -91,6 +91,13 @@ impl Address {
                 None if own.contains(&domain.as_str()) => None,
                 None => return None,
             },
+            // The server stands for the company behind each of its domains. A subdomain is another.
+            AnswersFor::Domains { domains, .. } => {
+                if !domains.contains(&domain) {
+                    return None;
+                }
+                Some(domain)
+            }
         };
         Some(Self {
             email,
@@ -340,7 +347,7 @@ pub(super) async fn confirm(
 pub(super) async fn admitted(
     connection: &mut PgConnection,
     user: Uuid,
-    description: &Description,
+    description: &Description<'_>,
 ) -> Result<bool, Failure> {
     let storage = |error: sqlx::Error| unavailable("read who may enter", &error);
     if description.supports_rules() {
@@ -367,7 +374,7 @@ pub(super) async fn admitted(
 pub(super) async fn named(
     connection: &mut PgConnection,
     user: Uuid,
-    description: &Description,
+    description: &Description<'_>,
 ) -> Result<bool, Failure> {
     if !description.supports_rules() {
         return Ok(false);

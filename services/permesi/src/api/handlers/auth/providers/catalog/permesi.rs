@@ -2,7 +2,7 @@ use super::{AnswersFor, ClientAuthentication, Description, Identity, Proof, Serv
 
 /// <https://github.com/permesi/permesi/blob/main/docs/connect-your-first-app.md>
 /// <https://github.com/permesi/permesi/blob/main/services/permesi/src/oauth/userinfo.rs>
-pub(super) const PROVIDER: Description = Description {
+pub(super) const PROVIDER: Description<'static> = Description {
     id: "permesi",
     name: "Permesi",
     summary: "Another Permesi server, so that people with an account there can use it here.",

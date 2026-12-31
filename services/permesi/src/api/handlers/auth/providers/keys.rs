@@ -4,7 +4,12 @@
 //! widens that. Only RS256, PS256 and ES256 exist here, so a token without a signature, or one
 //! signed with a shared secret, has nothing that could check it. Keys come from the pinned address of
 //! the server and never from a token.
+//!
+//! Every replica keeps the keys it read. A server may replace them at any time (`OpenID` Connect
+//! Core 10.1.1), so an unknown key ID leads to one more request, but not to more than one a minute. While
+//! the address of the keys gives no answer, those that are known stay good for a day.
 
+use super::wire::{RedeemError, Wire};
 use aws_lc_rs::signature::{
     ECDSA_P256_SHA256_FIXED, ParsedPublicKey, RSA_PKCS1_2048_8192_SHA256, RSA_PSS_2048_8192_SHA256,
     RsaPublicKeyComponents,
@@ -12,12 +17,30 @@ use aws_lc_rs::signature::{
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Deserializer, de::IgnoredAny};
 use serde_json::Value;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
 
 /// Far more than the keys of any server.
 pub(super) const MAX_KEYS_BYTES: usize = 128 * 1024;
 const MAX_KEYS: usize = 100;
 const RSA_BITS: std::ops::RangeInclusive<usize> = 2048..=4096;
 const COORDINATE_BYTES: usize = 32;
+
+/// How long keys count without asking again. The server can make it shorter, but not longer.
+const FRESH: Duration = Duration::from_hours(1);
+const SHORTEST_FRESH: Duration = Duration::from_mins(5);
+/// How long they count while the server gives no answer.
+const KEPT: Duration = Duration::from_hours(24);
+/// The time between two requests while there are keys, whatever the first one brought.
+const PAUSE: Duration = Duration::from_mins(1);
+/// The same without any keys: nobody can sign in then.
+const PAUSE_WITHOUT_KEYS: Duration = Duration::from_secs(5);
+/// More than operators can add. Entries of removed servers go when it is reached.
+const MAX_SERVERS: usize = 64;
 
 /// How a server may sign its ID tokens (RFC 7518).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,6 +289,135 @@ fn p256(x: &str, y: &str) -> Option<Public> {
     ParsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &point)
         .ok()
         .map(Public::P256)
+}
+
+/// The keys of one registration.
+#[derive(Default)]
+struct Known {
+    keys: Option<KeySet>,
+    read_at: Option<Instant>,
+    fresh_for: Duration,
+    asked_at: Option<Instant>,
+}
+
+impl Known {
+    /// Whether the keys are younger than `limit`.
+    fn younger(&self, limit: Duration, now: Instant) -> bool {
+        self.read_at
+            .is_some_and(|at| now.saturating_duration_since(at) < limit)
+    }
+
+    fn may_ask(&self, now: Instant) -> bool {
+        let pause = if self.keys.is_some() {
+            PAUSE
+        } else {
+            PAUSE_WITHOUT_KEYS
+        };
+        self.asked_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= pause)
+    }
+
+    /// Reads the keys again. If that fails, those that are known stay for their time.
+    async fn ask(&mut self, wire: &Wire, server: &Source<'_>, now: Instant) {
+        self.asked_at = Some(now);
+        let read = match wire.document(server.address, MAX_KEYS_BYTES).await {
+            Ok(document) => KeySet::parse(&document.body)
+                .map(|keys| (keys, document.max_age))
+                .ok_or("it has no usable key".to_owned()),
+            Err(error) => Err(error.to_string()),
+        };
+        match read {
+            Ok((keys, max_age)) => {
+                self.keys = Some(keys);
+                self.read_at = Some(now);
+                self.fresh_for = max_age.unwrap_or(FRESH).clamp(SHORTEST_FRESH, FRESH);
+            }
+            Err(reason) => tracing::warn!(
+                provider = server.id,
+                "Sign-in provider: could not read the signing keys, {reason}"
+            ),
+        }
+        if !self.younger(KEPT, now) {
+            self.keys = None;
+        }
+    }
+}
+
+/// Whose keys are needed. Another revision never uses what was read for this one.
+#[derive(Clone, Copy)]
+pub(super) struct Source<'a> {
+    pub(super) id: &'a str,
+    pub(super) revision: Uuid,
+    pub(super) address: &'a str,
+}
+
+type Shared = Arc<tokio::sync::Mutex<Known>>;
+
+/// The keys that this replica read.
+#[derive(Default)]
+pub(super) struct KeyCache {
+    servers: Mutex<HashMap<String, (Uuid, Shared)>>,
+}
+
+impl KeyCache {
+    fn of(&self, server: &Source<'_>) -> Shared {
+        let mut servers = self.servers.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((revision, known)) = servers.get(server.id)
+            && *revision == server.revision
+        {
+            return Arc::clone(known);
+        }
+        if servers.len() >= MAX_SERVERS {
+            servers.clear();
+        }
+        let known = Shared::default();
+        servers.insert(server.id.to_owned(), (server.revision, Arc::clone(&known)));
+        known
+    }
+
+    /// Authorizes reading the claims of an ID token: its signature is by a key of this server.
+    /// Sign-ins that need the same keys wait for one request. Call it outside of any transaction.
+    pub(super) async fn verify(
+        &self,
+        wire: &Wire,
+        server: &Source<'_>,
+        token: &str,
+        now: Instant,
+    ) -> Result<(), RedeemError> {
+        let token = Signed::parse(token).map_err(RedeemError::Refused)?;
+        let known = self.of(server);
+        let mut known = known.lock().await;
+        let mut asked = false;
+        if !known.younger(known.fresh_for, now) && known.may_ask(now) {
+            known.ask(wire, server, now).await;
+            asked = true;
+        }
+        if !known.younger(KEPT, now) {
+            known.keys = None;
+        }
+        loop {
+            let Some(keys) = &known.keys else {
+                return Err(RedeemError::Unavailable(
+                    "the signing keys are not readable".to_owned(),
+                ));
+            };
+            match keys.check(&token) {
+                Checked::Valid => return Ok(()),
+                Checked::Invalid => {
+                    return Err(RedeemError::Refused("the ID token has a wrong signature"));
+                }
+                Checked::UnknownKey if asked || !known.may_ask(now) => {
+                    return Err(RedeemError::Refused(
+                        "the ID token is signed with an unknown key",
+                    ));
+                }
+                Checked::UnknownKey => {
+                    known.ask(wire, server, now).await;
+                    asked = true;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -111,7 +111,7 @@ fn entered_servers_get_the_guarded_client() {
     for entry in Description::all() {
         let expected = match entry.server {
             Server::Fixed { .. } => Destination::Known,
-            Server::Operated { .. } => Destination::Entered,
+            Server::Operated { .. } | Server::Added { .. } => Destination::Entered,
         };
         let addresses = entry.addresses(entered);
         let destination = addresses.map(|addresses| addresses.destination);
@@ -178,6 +178,7 @@ fn every_address_is_https_without_parameters() {
     for entry in Description::all() {
         let mut addresses = Vec::new();
         match entry.server {
+            Server::Added { .. } => unreachable!("{} is written in the code", entry.id),
             Server::Fixed {
                 ref issuer,
                 authorize,

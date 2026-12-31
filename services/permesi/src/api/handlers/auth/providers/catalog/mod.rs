@@ -18,23 +18,26 @@
 //!    support public signup. Only a host can also vouch for a listed address or company.
 
 use serde::Serialize;
+use uuid::Uuid;
 
 /// Declares the modules and collects their entries, in the order people see them.
 macro_rules! catalog {
     ($($module:ident),+ $(,)?) => {
         $(mod $module;)+
-        static ALL: &[Description] = &[$($module::PROVIDER),+];
+        static ALL: &[Description<'static>] = &[$($module::PROVIDER),+];
     };
 }
 
 catalog!(google, microsoft, github, gitlab, discord, permesi);
 
-/// One provider.
-pub(super) struct Description {
+/// One provider. The catalog writes these facts in the code; for an added server they come from its
+/// row, so the checks are the same.
+#[derive(Clone, Copy)]
+pub(super) struct Description<'a> {
     /// Part of addresses and stored rows; it never changes. Lowercase letters, digits and `_`.
-    pub(super) id: &'static str,
+    pub(super) id: &'a str,
     /// The name people know.
-    pub(super) name: &'static str,
+    pub(super) name: &'a str,
     /// What it is and whom it is for, in a sentence or two for operators.
     pub(super) summary: &'static str,
     /// How to register this server there, one action for each step. The page shows the return
@@ -44,7 +47,7 @@ pub(super) struct Description {
     pub(super) console: Option<&'static str>,
     /// The file beside the entry: a square SVG that looks right on white.
     pub(super) icon: &'static str,
-    pub(super) server: Server,
+    pub(super) server: Server<'a>,
     pub(super) identity: Identity,
     /// Whether every answer names its issuer (RFC 9207). Only with `true` is a missing one refused;
     /// a wrong one always is.
@@ -53,11 +56,12 @@ pub(super) struct Description {
     /// the account instead of silently taking the one they used last.
     pub(super) choose_account: bool,
     /// Only people with such an address can come in without registering here first.
-    pub(super) answers_for: AnswersFor,
+    pub(super) answers_for: AnswersFor<'a>,
 }
 
 /// The most an address can authorize. Use `Nobody` when no proof was requested.
-pub(super) enum AnswersFor {
+#[derive(Clone, Copy)]
+pub(super) enum AnswersFor<'a> {
     Nobody,
     /// The provider checked the address. It can never establish membership or satisfy a rule.
     Verified(Proof),
@@ -66,9 +70,27 @@ pub(super) enum AnswersFor {
     Hosted {
         own: &'static [&'static str],
     },
+    /// The domains that operators entered for an added server, exactly these. An address in one of
+    /// them belongs to the company behind the server.
+    Domains {
+        domains: &'a [String],
+        proof: Claim,
+        /// Asked only if the ID token has no address at all.
+        userinfo: Option<&'a str>,
+    },
+}
+
+/// The claim that has to be `true` beside the address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Claim {
+    /// `email_verified`.
+    Verified,
+    /// `xms_edov`, from the tenants of Microsoft: their address alone proves nothing.
+    DomainOwner,
 }
 
 /// Which evidence must accompany the address for an unlisted, personal signup.
+#[derive(Clone, Copy)]
 pub(super) enum Proof {
     /// A signed ID token with a true `email_verified` claim.
     IdToken,
@@ -86,7 +108,8 @@ pub(super) enum Proof {
 }
 
 /// Where the provider is.
-pub(super) enum Server {
+#[derive(Clone, Copy)]
+pub(super) enum Server<'a> {
     /// The same addresses for everybody.
     Fixed {
         issuer: Issuer,
@@ -100,9 +123,19 @@ pub(super) enum Server {
         authorize_path: &'static str,
         token_path: &'static str,
     },
+    /// Everything as an operator confirmed it. Its ID tokens need a signature by the keys at `keys`.
+    Added {
+        issuer: &'a str,
+        authorize: &'a str,
+        token: &'a str,
+        keys: &'a str,
+        /// Changes with every setting, and drops the keys that were read before.
+        revision: Uuid,
+    },
 }
 
 /// Who signs the provider's statements.
+#[derive(Clone, Copy)]
 pub(super) enum Issuer {
     Is(&'static str),
     /// Named with or without its scheme in ID tokens, as Google documents.
@@ -116,6 +149,7 @@ pub(super) enum Issuer {
 }
 
 /// How the provider says who signed in.
+#[derive(Clone, Copy)]
 pub(super) enum Identity {
     /// `OpenID` Connect: an ID token beside the access token.
     IdToken { client: ClientAuthentication },
@@ -149,11 +183,13 @@ pub(super) enum IdForm {
     Digits,
 }
 
-impl Description {
+impl Description<'static> {
     pub(super) const fn all() -> &'static [Self] {
         ALL
     }
+}
 
+impl Description<'_> {
     /// Whether operators enter the address of the server.
     pub(super) const fn asks_address(&self) -> bool {
         matches!(self.server, Server::Operated { .. })
@@ -163,7 +199,7 @@ impl Description {
     pub(super) const fn usual_address(&self) -> Option<&'static str> {
         match self.server {
             Server::Operated { usual, .. } => usual,
-            Server::Fixed { .. } => None,
+            Server::Fixed { .. } | Server::Added { .. } => None,
         }
     }
 }

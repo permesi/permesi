@@ -1,7 +1,7 @@
 use super::{AnswersFor, ClientAuthentication, Description, Identity, Proof, Server};
 
 /// <https://docs.gitlab.com/integration/openid_connect_provider/>
-pub(super) const PROVIDER: Description = Description {
+pub(super) const PROVIDER: Description<'static> = Description {
     id: "gitlab",
     name: "GitLab",
     summary: "For developers with an account on GitLab.com, or on a GitLab server of your own.",

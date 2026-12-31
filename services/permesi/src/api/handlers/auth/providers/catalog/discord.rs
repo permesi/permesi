@@ -2,7 +2,7 @@ use super::{AnswersFor, Description, IdForm, Identity, Issuer, Proof, Server};
 
 /// <https://docs.discord.com/developers/topics/oauth2>
 /// <https://docs.discord.com/developers/resources/user#user-object>
-pub(super) const PROVIDER: Description = Description {
+pub(super) const PROVIDER: Description<'static> = Description {
     id: "discord",
     name: "Discord",
     summary: "For gaming and other communities. Permesi sees the account, not its servers or messages.",

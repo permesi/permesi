@@ -192,7 +192,6 @@ fn require_all(
     }
 }
 
-#[cfg(test)]
 /// The error of type `T` that made a request fail, however deep it is. An I/O error doesn't name
 /// the one inside of it as its source, so that one is looked at too.
 pub(crate) fn cause<'a, T: std::error::Error + 'static>(

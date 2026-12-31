@@ -30,12 +30,13 @@ pub(crate) mod connect;
 mod custom;
 // Nothing calls it yet: the routes for operators do.
 #[cfg(test)]
+mod added;
+#[cfg(test)]
 mod discovery;
 pub(crate) mod entry;
 mod exchange;
 #[cfg(test)]
 mod fake;
-#[cfg(test)]
 mod keys;
 pub(crate) mod login;
 mod oidc;
@@ -48,8 +49,9 @@ use self::{
     catalog::{AnswersFor, Description, Identity, Server},
     custom::CustomId,
     entry::Person,
-    oidc::ExpectedIssuer,
-    settings::{NewPeople, Stored},
+    keys::{KeyCache, Source},
+    oidc::{ExpectedIssuer, Trust},
+    settings::{COLUMNS, NewPeople, Stored},
     wire::{Destination, RedeemError, Redemption, Wire},
 };
 use crate::{
@@ -78,7 +80,7 @@ pub(crate) struct Provider(Kind);
 #[derive(Clone, Copy)]
 enum Kind {
     /// The catalog has everything about it but the registration.
-    Known(&'static Description),
+    Known(&'static Description<'static>),
     /// Its row has everything about it.
     Custom(CustomId),
 }
@@ -112,8 +114,8 @@ impl<'de> Deserialize<'de> for Provider {
     }
 }
 
-impl From<&'static Description> for Provider {
-    fn from(description: &'static Description) -> Self {
+impl From<&'static Description<'static>> for Provider {
+    fn from(description: &'static Description<'static>) -> Self {
         Self(Kind::Known(description))
     }
 }
@@ -163,11 +165,17 @@ impl Provider {
     }
 
     /// What the catalog says about it. Nothing for an added server.
-    const fn known(self) -> Option<&'static Description> {
+    const fn known(self) -> Option<&'static Description<'static>> {
         match self.0 {
             Kind::Known(description) => Some(description),
             Kind::Custom(_) => None,
         }
+    }
+
+    /// Whether this version lets people sign in with this kind of provider. Added servers are not
+    /// ready for them yet: they appear nowhere outside the operators' pages, whatever is stored.
+    const fn open_to_people(self) -> bool {
+        self.known().is_some()
     }
 
     const fn method(self) -> super::activity::Method {
@@ -176,7 +184,7 @@ impl Provider {
 }
 
 /// What the facts about a provider mean for a sign-in.
-impl Description {
+impl Description<'_> {
     /// The icon as an address for an image. An image never runs scripts and loads nothing.
     fn icon(&self) -> String {
         format!("data:image/svg+xml;base64,{}", STANDARD.encode(self.icon))
@@ -201,6 +209,13 @@ impl Description {
                 token: format!("{server}{token_path}"),
                 destination: Destination::Entered,
             }),
+            Server::Added {
+                authorize, token, ..
+            } => Some(Addresses {
+                authorize: (*authorize).to_owned(),
+                token: (*token).to_owned(),
+                destination: Destination::Entered,
+            }),
         }
     }
 
@@ -208,6 +223,7 @@ impl Description {
         match &self.server {
             Server::Fixed { issuer, .. } => Some(ExpectedIssuer::Known(issuer)),
             Server::Operated { .. } => entered.map(ExpectedIssuer::Entered),
+            Server::Added { issuer, .. } => Some(ExpectedIssuer::Entered(issuer)),
         }
     }
 
@@ -228,9 +244,13 @@ impl Description {
         !matches!(self.answers_for, AnswersFor::Nobody)
     }
 
-    /// Only a mailbox host can authorize address and company rules for operators.
+    /// Only a mailbox host, or an added server for the domains that operators entered, can authorize
+    /// address and company rules.
     const fn supports_rules(&self) -> bool {
-        matches!(self.answers_for, AnswersFor::Hosted { .. })
+        matches!(
+            self.answers_for,
+            AnswersFor::Hosted { .. } | AnswersFor::Domains { .. }
+        )
     }
 
     /// The same choices drive validation and the operator console.
@@ -239,7 +259,7 @@ impl Description {
         match self.answers_for {
             AnswersFor::Nobody => &[],
             AnswersFor::Verified(_) => &[Nobody, Anyone],
-            AnswersFor::Hosted { .. } => &[Nobody, Listed, Anyone],
+            AnswersFor::Hosted { .. } | AnswersFor::Domains { .. } => &[Nobody, Listed, Anyone],
         }
     }
 
@@ -291,7 +311,9 @@ impl Description {
             query.append_pair("prompt", "select_account");
         }
         let address = self.addresses(registration.address)?.authorize;
-        Some(format!("{address}?{}", query.finish()))
+        // An added server can have parameters of its own there.
+        let joint = if address.contains('?') { '&' } else { '?' };
+        Some(format!("{address}{joint}{}", query.finish()))
     }
 }
 
@@ -441,6 +463,8 @@ pub(crate) struct Providers {
     issuer: String,
     settings: Settings,
     wire: Wire,
+    /// Of added servers only.
+    keys: KeyCache,
     globals: GlobalArgs,
     subject_key: super::SubjectKey,
 }
@@ -460,6 +484,7 @@ impl Providers {
                 settings.reach.clone(),
                 &settings.authorities,
             )?,
+            keys: KeyCache::default(),
             settings,
             globals,
             subject_key,
@@ -522,14 +547,13 @@ impl Providers {
         connection: &mut PgConnection,
         strangers: bool,
     ) -> Result<Vec<Provider>, sqlx::Error> {
-        let rows = sqlx::query(
-            "SELECT p.provider,p.client_id,p.client_secret,p.address,p.enabled,p.revision,p.new_people,
-                 p.company_hours,EXISTS(SELECT FROM entry_rules r LEFT JOIN applications a ON a.id=r.application_id
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {COLUMNS},EXISTS(SELECT FROM entry_rules r LEFT JOIN applications a ON a.id=r.application_id
                      WHERE r.provider=p.provider AND CASE WHEN r.application_id IS NULL
                          THEN p.new_people<>'nobody'
                          ELSE a.disabled_at IS NULL AND a.deleted_at IS NULL END) AS has_rules
-             FROM identity_providers p WHERE p.enabled",
-        )
+             FROM identity_providers p WHERE p.enabled"
+        )))
         .fetch_all(connection)
         .await?;
         let mut open = Vec::new();
@@ -538,16 +562,15 @@ impl Providers {
                 continue;
             };
             let has_rules: bool = row.try_get("has_rules")?;
-            let lets_in = stored.description().is_some_and(|description| {
+            let description = stored.description().filter(|_| stored.usable());
+            let lets_in = description.is_some_and(|description| {
                 description.confirms_addresses()
                     && ((strangers && stored.new_people == NewPeople::Anyone)
                         || (has_rules && description.supports_rules()))
             });
             // Such a server is refused at every sign-in once the options of this one exclude it.
-            let allowed = stored
-                .address
-                .as_deref()
-                .is_none_or(|address| self.accepts_address(address));
+            let allowed = description
+                .is_some_and(|description| self.reaches(&description, stored.address.as_deref()));
             if lets_in && allowed {
                 open.push(stored.provider);
             }
@@ -572,17 +595,28 @@ impl Providers {
             && url::Url::parse(address).is_ok_and(|url| self.settings.reach.route(&url).is_some())
     }
 
+    /// Whether this server may still connect to an entered or added one, or to the built-in provider.
+    fn reaches(&self, description: &Description<'_>, entered: Option<&str>) -> bool {
+        match description.server {
+            Server::Fixed { .. } => true,
+            Server::Operated { .. } => entered.is_some_and(|address| self.accepts_address(address)),
+            Server::Added { token, keys, .. } => [token, keys].iter().all(|address| {
+                url::Url::parse(address).is_ok_and(|address| self.wire.allows(&address))
+            }),
+        }
+    }
+
     /// Exchanges a code and returns whose account at the provider it is.
     async fn redeem(
         &self,
-        description: &Description,
+        description: &Description<'_>,
         entered: Option<&str>,
         redemption: &Redemption<'_>,
     ) -> Result<Person, RedeemError> {
         let missing = || RedeemError::Unavailable("the server address is missing".to_owned());
         let addresses = description.addresses(entered).ok_or_else(missing)?;
         // The option may have changed since the address was stored.
-        if entered.is_some_and(|address| !self.accepts_address(address)) {
+        if !self.reaches(description, entered) {
             return Err(RedeemError::Unavailable(
                 "the server address is not allowed".to_owned(),
             ));
@@ -593,7 +627,33 @@ impl Providers {
                 let Addresses {
                     token, destination, ..
                 } = &addresses;
-                oidc::redeem(&self.wire, *destination, token, client, issuer, redemption).await
+                let trust = match description.server {
+                    Server::Fixed { .. } | Server::Operated { .. } => Trust::Connection,
+                    Server::Added { keys, revision, .. } => Trust::Signature(
+                        &self.keys,
+                        Source {
+                            id: description.id,
+                            revision,
+                            address: keys,
+                        },
+                    ),
+                };
+                let signed = matches!(trust, Trust::Signature(..));
+                let from = (issuer, trust);
+                let person =
+                    oidc::redeem(&self.wire, *destination, token, client, from, redemption);
+                if !signed {
+                    return person.await;
+                }
+                // Up to three requests, and maybe one that others wait for too.
+                let deadline = self.settings.timeout.saturating_mul(2);
+                tokio::time::timeout(deadline, person)
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(RedeemError::Unavailable(
+                            "the server took too long".to_owned(),
+                        ))
+                    })
             }
             Identity::UserEndpoint { address, id, .. } => {
                 user_endpoint::redeem(&self.wire, &addresses.token, address, id, redemption).await

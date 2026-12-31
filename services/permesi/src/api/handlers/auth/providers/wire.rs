@@ -28,7 +28,6 @@ pub(super) enum RedeemError {
     Unavailable(String),
 }
 
-#[cfg(test)]
 /// Why a public document of a server could not be read. None of them holds a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(super) enum FetchError {
@@ -45,16 +44,16 @@ pub(super) enum FetchError {
     Status(u16),
 }
 
-#[cfg(test)]
 /// A public document of a server.
 pub(super) struct Document {
     pub(super) body: Vec<u8>,
+    pub(super) max_age: Option<Duration>,
 }
 
 /// One code and what has to match it.
 pub(super) struct Redemption<'a> {
     /// Evidence allowed for this login. Connections always use identity alone.
-    pub(super) answers: &'a AnswersFor,
+    pub(super) answers: &'a AnswersFor<'a>,
     pub(super) code: &'a str,
     pub(super) client_id: &'a str,
     pub(super) client_secret: &'a SecretString,
@@ -151,7 +150,6 @@ impl Wire {
         }
     }
 
-    #[cfg(test)]
     /// Whether this server may connect to an address that an operator entered or that such a server
     /// named. Where its name leads to is checked with every connection.
     pub(super) fn allows(&self, url: &url::Url) -> bool {
@@ -218,7 +216,6 @@ impl Wire {
         tokens.ok_or_else(|| RedeemError::Unavailable("the answer is not usable".to_owned()))
     }
 
-    #[cfg(test)]
     /// Reads a public document at an address that an operator entered or that such a server named. It
     /// sends nothing that identifies anybody.
     pub(super) async fn document(
@@ -238,6 +235,7 @@ impl Wire {
             return Err(FetchError::Status(answer.status.as_u16()));
         }
         Ok(Document {
+            max_age: max_age(&answer.headers),
             body: answer.body.to_vec(),
         })
     }
@@ -314,6 +312,7 @@ fn refusal(error: &str, status: reqwest::StatusCode) -> RedeemError {
 /// One complete answer.
 struct Answer {
     status: reqwest::StatusCode,
+    headers: reqwest::header::HeaderMap,
     body: Zeroizing<Vec<u8>>,
 }
 
@@ -332,6 +331,7 @@ async fn read(
     }
     Ok(Some(Answer {
         status: response.status(),
+        headers: std::mem::take(response.headers_mut()),
         body,
     }))
 }
@@ -351,7 +351,23 @@ async fn send(
     }
 }
 
-#[cfg(test)]
+/// How long the server lets others keep an answer. One that must not be kept has no time left.
+fn max_age(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let mut found = None;
+    for value in headers.get_all("cache-control") {
+        for directive in value.to_str().ok()?.split(',') {
+            let directive = directive.trim().to_ascii_lowercase();
+            if directive == "no-store" || directive == "no-cache" {
+                return Some(Duration::ZERO);
+            }
+            if let Some(seconds) = directive.strip_prefix("max-age=") {
+                found = seconds.parse().ok().map(Duration::from_secs);
+            }
+        }
+    }
+    found
+}
+
 /// Sorts a failed request without keeping anything of it.
 fn failure(error: &reqwest::Error) -> FetchError {
     if outbound::cause(error) == Some(&outbound::NameRefused::Private) {
@@ -513,6 +529,24 @@ mod tests {
         let refused = usual.document(&gone, 10).await.err();
         assert_eq!(refused, Some(FetchError::Unreachable));
         Ok(())
+    }
+
+    #[test]
+    fn max_age_reads_what_the_server_allows() {
+        let age = |value: &'static str| {
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert(
+                "cache-control",
+                reqwest::header::HeaderValue::from_static(value),
+            );
+            max_age(&headers).map(|age| age.as_secs())
+        };
+        assert_eq!(age("public, max-age=600"), Some(600));
+        assert_eq!(age("Max-Age=600, no-store"), Some(0));
+        assert_eq!(age("no-cache"), Some(0));
+        for other in ["", "public", "max-age=-1", "max-age=x"] {
+            assert_eq!(age(other), None, "{other}");
+        }
     }
 
     #[test]

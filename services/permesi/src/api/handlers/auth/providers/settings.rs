@@ -6,7 +6,13 @@
 //! Login requests address proof when entry depends on it. Only hosted providers can
 //! need that proof for a list. Existing origins still need it after entry closes.
 
-use super::{Failure, Provider, catalog::Description, unavailable};
+use super::{
+    Failure, Provider,
+    catalog::{
+        AnswersFor, Claim, ClientAuthentication, Description, Identity, Issuer, Proof, Server,
+    },
+    oidc, unavailable,
+};
 use crate::cli::globals::GlobalArgs;
 use anyhow::{Context, Result, ensure};
 use base64ct::{Base64, Encoding as _};
@@ -55,7 +61,27 @@ pub(super) struct Stored {
     pub(super) new_people: NewPeople,
     /// How long people of a company stay signed in before the provider confirms them again.
     pub(super) company_hours: i32,
+    /// Everything about a server that operators added. The catalog has it for the others.
+    pub(super) added: Option<Added>,
 }
+
+/// What an added server said about itself when an operator confirmed it, and what they entered.
+pub(super) struct Added {
+    pub(super) name: String,
+    /// Only addresses in these domains count, and only from this server.
+    pub(super) domains: Vec<String>,
+    pub(super) authorization_endpoint: String,
+    pub(super) token_endpoint: String,
+    pub(super) jwks_uri: String,
+    pub(super) userinfo_endpoint: Option<String>,
+    pub(super) client_auth: ClientAuthentication,
+    pub(super) names_issuer: bool,
+}
+
+/// The columns of [`Stored`].
+pub(super) const COLUMNS: &str = "p.provider,p.client_id,p.client_secret,p.address,p.enabled,p.revision,
+    p.new_people,p.company_hours,p.name,p.domains,p.authorization_endpoint,p.token_endpoint,p.jwks_uri,
+    p.userinfo_endpoint,p.client_auth,p.names_issuer,p.pairwise,p.discovered_at";
 
 impl FromRow<'_, PgRow> for Stored {
     fn from_row(row: &PgRow) -> Result<Self, sqlx::Error> {
@@ -75,15 +101,97 @@ impl FromRow<'_, PgRow> for Stored {
                 _ => return Err(sqlx::Error::Decode("unknown new_people".into())),
             },
             company_hours: row.try_get("company_hours")?,
+            added: match provider.known() {
+                Some(_) => None,
+                None => Some(Added::from_row(row)?),
+            },
         })
     }
 }
 
+impl FromRow<'_, PgRow> for Added {
+    fn from_row(row: &PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            name: row.try_get("name")?,
+            domains: row.try_get("domains")?,
+            authorization_endpoint: row.try_get("authorization_endpoint")?,
+            token_endpoint: row.try_get("token_endpoint")?,
+            jwks_uri: row.try_get("jwks_uri")?,
+            userinfo_endpoint: row.try_get("userinfo_endpoint")?,
+            client_auth: match row.try_get("client_auth")? {
+                "basic" => ClientAuthentication::Basic,
+                "post" => ClientAuthentication::Form,
+                _ => return Err(sqlx::Error::Decode("unknown client_auth".into())),
+            },
+            names_issuer: row.try_get("names_issuer")?,
+        })
+    }
+}
+
+/// Shown for every added server: a plain key.
+const ICON: &str = include_str!("added.svg");
+
+/// Which claim proves an address from this issuer. The catalog knows whose tenants send another one
+/// than the standard. It follows from the issuer, so nobody can choose the weaker proof.
+fn proof(issuer: &str) -> Claim {
+    let owner = Description::all().iter().any(|known| {
+        matches!(known.answers_for, AnswersFor::Verified(Proof::DomainOwner))
+            && matches!(known.server, Server::Fixed { issuer: Issuer::PerTenant { before, after }, .. }
+                if oidc::tenant(issuer, before, after).is_some())
+    });
+    if owner {
+        Claim::DomainOwner
+    } else {
+        Claim::Verified
+    }
+}
+
 impl Stored {
-    /// What decides about a sign-in with it. Nothing for an added server: this version stores no
-    /// facts about one, so nobody can use it.
-    pub(super) const fn description(&self) -> Option<&'static Description> {
-        self.provider.known()
+    /// What decides about a sign-in with it: from the catalog, or from the row of an added server.
+    /// It says nothing about whether anybody may use it; [`Self::usable`] does. Nothing only for a
+    /// row that is not complete, which the database refuses to store.
+    pub(super) fn description(&self) -> Option<Description<'_>> {
+        if let Some(known) = self.provider.known() {
+            return Some(*known);
+        }
+        let added = self.added.as_ref()?;
+        let issuer = self.address.as_deref()?;
+        Some(Description {
+            id: self.provider.id(),
+            name: &added.name,
+            summary: "",
+            setup: &[],
+            console: None,
+            icon: ICON,
+            server: Server::Added {
+                issuer,
+                authorize: &added.authorization_endpoint,
+                token: &added.token_endpoint,
+                keys: &added.jwks_uri,
+                revision: self.revision,
+            },
+            identity: Identity::IdToken {
+                client: added.client_auth,
+            },
+            names_issuer: added.names_issuer,
+            choose_account: false,
+            // Without a domain the server can't confirm any address.
+            answers_for: if added.domains.is_empty() {
+                AnswersFor::Nobody
+            } else {
+                AnswersFor::Domains {
+                    domains: &added.domains,
+                    proof: proof(issuer),
+                    userinfo: added.userinfo_endpoint.as_deref(),
+                }
+            },
+        })
+    }
+
+    /// Authorizes using it for signing in or connecting: an operator turned it on, and this version
+    /// lets people use this kind of provider.
+    pub(super) fn usable(&self) -> bool {
+        self.enabled && self.provider.open_to_people()
     }
 
     /// Reads a row, or nothing if this version doesn't know its provider.
@@ -98,10 +206,9 @@ impl Stored {
     pub(super) async fn all<'e>(
         executor: impl sqlx::PgExecutor<'e>,
     ) -> Result<Vec<Self>, sqlx::Error> {
-        let rows = sqlx::query(
-            "SELECT provider,client_id,client_secret,address,enabled,revision,new_people,company_hours
-             FROM identity_providers ORDER BY provider",
-        )
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {COLUMNS} FROM identity_providers p ORDER BY p.provider"
+        )))
         .fetch_all(executor)
         .await?;
         let mut list = Vec::new();
@@ -119,25 +226,20 @@ impl Stored {
         executor: impl sqlx::PgExecutor<'e>,
         provider: Provider,
     ) -> Result<Option<Self>, sqlx::Error> {
-        sqlx::query_as(
-            "SELECT provider,client_id,client_secret,address,enabled,revision,new_people,company_hours
-             FROM identity_providers WHERE provider=$1",
-        )
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {COLUMNS} FROM identity_providers p WHERE p.provider=$1"
+        )))
         .bind(provider.id())
         .fetch_optional(executor)
         .await
     }
 
-    /// The registration if operators enabled it, with what this version knows about the provider.
+    /// The registration if people can use it now.
     pub(super) async fn enabled<'e>(
         executor: impl sqlx::PgExecutor<'e>,
         provider: Provider,
-    ) -> Result<Option<(Self, &'static Description)>, sqlx::Error> {
-        let stored = Self::read(executor, provider).await?;
-        Ok(stored.filter(|stored| stored.enabled).and_then(|stored| {
-            let description = stored.description()?;
-            Some((stored, description))
-        }))
+    ) -> Result<Option<Self>, sqlx::Error> {
+        Ok(Self::read(executor, provider).await?.filter(Self::usable))
     }
 }
 
@@ -146,7 +248,7 @@ impl Stored {
 /// was removed: an operator may have allowed them by name.
 pub(super) async fn admits_people<'e>(
     executor: impl sqlx::PgExecutor<'e>,
-    description: &Description,
+    description: &Description<'_>,
 ) -> Result<bool, sqlx::Error> {
     if !description.confirms_addresses() {
         return Ok(false);

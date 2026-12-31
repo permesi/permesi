@@ -103,7 +103,7 @@ pub(crate) struct ProviderChange {
 fn answer(
     providers: &Providers,
     policy: &registration::Policy,
-    description: &'static Description,
+    description: &'static Description<'static>,
     stored: Option<Stored>,
 ) -> ProviderSettings {
     let provider = Provider::from(description);
@@ -292,7 +292,7 @@ fn usable(value: &str) -> bool {
 }
 
 /// Refuses a setting that this provider can't honour, or a time out of range.
-fn invalid_entry(description: &Description, change: &ProviderChange) -> Option<Response> {
+fn invalid_entry(description: &Description<'_>, change: &ProviderChange) -> Option<Response> {
     let entry = change.entry?;
     if !description.entry_modes().contains(&entry.new_people) {
         return Some(rules::Refused::Provider.into_response());
