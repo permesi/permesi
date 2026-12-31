@@ -16,6 +16,148 @@ This guide uses `shop`.
 | Scheduled jobs | `genesis_tokens_rollover`, … | `shop_genesis_tokens_rollover`, … |
 | OpenBao | root namespace | namespace `shop` |
 
+## Set up the pair with the script
+
+Run from a checkout with Python 3.11 or later, PostgreSQL 19's `psql`, OpenBao's `bao` and
+OpenTofu 1.11 or later. Prepare the first pair using [SETUP.md](../SETUP.md), including the
+database mounts, PKI and `pg_cron`. The PostgreSQL host in the file must resolve from both this
+shell and OpenBao, and both must trust its TLS certificate. OpenBao must be reachable over HTTPS
+from this shell and from the Agents. PostgreSQL must ask the two new owner roles for their password
+with `scram-sha-256`; the script stops when a rule in `pg_hba.conf` lets them in without one. It can
+only test this from where it runs. Check that the rule for the address OpenBao connects from says the
+same, for the database `<name>_permesi` and, for the owner of Genesis, `postgres`. PostgreSQL must also
+write its errors in English, `lc_messages = 'C'` or `en_US.UTF-8`: the script recognizes a changed password by them.
+
+Copy [second-instance.example.toml](second-instance.example.toml) and give all three services
+distinct DNS names. Set a fresh web client UUID, for example with
+`python3 -c 'import uuid; print(uuid.uuid4())'`. The file is public configuration, and it also says to
+which PostgreSQL and OpenBao the script sends your credentials. Use only a file you trust. The script
+prints both addresses before it signs in.
+
+Keep credentials in your secret manager, with shell tracing off, and provide these environment
+variables. Other processes of the same user can read them, also from the programs the script starts, so
+run it under an account that nothing else uses. On Linux the passwords for `psql` stay in memory. On
+other systems they are in a private file for the time of each call; if the script is killed, delete the
+directory `permesi-instance-…` in your temporary directory.
+
+- `INSTANCE_BAO_TOKEN` is the OpenBao root namespace operator token. Namespace creation and
+  the Genesis rate-limit quotas require root namespace access.
+- `INSTANCE_PG_PASSWORD` authenticates the PostgreSQL administrator named in the file.
+- `INSTANCE_PG_CA_FILE` and `INSTANCE_BAO_CA_FILE` point to public CA bundles when the servers
+  use private CAs. PostgreSQL uses certificate and host name verification, including from OpenBao.
+- `INSTANCE_BOOTSTRAP_KEY` is 32 random bytes in lowercase hex. Generate it in your secret
+  manager, or load it directly into the shell environment using
+  `export INSTANCE_BOOTSTRAP_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"`.
+  Keep the same value until apply succeeds. The script derives two distinct initial database
+  owner passwords from it, and confirms a resumed run has the same key. A completed pair needs only
+  operator credentials for later inspection.
+
+```sh
+scripts/instance check shop.toml
+scripts/instance plan shop.toml
+scripts/instance apply shop.toml
+scripts/instance values --output-dir ./shop-values shop.toml
+scripts/instance drift shop.toml
+```
+
+`check` validates the file offline. `plan` is the default and reads PostgreSQL, OpenBao and the
+named OpenTofu workspace. As the PostgreSQL administrator the script reads only system catalogs and
+the job list, never a table of a service. `apply` prints the same plan, asks you to type the instance name, and
+runs pending steps in order. Use `--yes` for unattended apply. Read the printed DNS and TLS names,
+PostgreSQL mappings, mail records and Agent setup before installing the services. Values output
+includes both service Helm files, the web chart values, and a standalone `config.js` when you
+give an output directory. The web file and Helm values contain public settings and Secret references.
+
+The script compares the DNS names with those that the other pairs in this OpenBao use for Permesi and
+Genesis. It does not know the web addresses of other pairs, and it does not look for the web client
+UUID in other databases. Check yourself that both are new, that nothing else uses a DNS name, and that
+the Kubernetes namespace and the Helm release names are free before you run the printed commands. If PostgreSQL has a certificate of a private CA, mount the CA into both
+services and add `&sslrootcert=<path>` to the two generated addresses of the database.
+
+"Done" for OpenTofu means that every resource is recorded in the encrypted state. `drift` compares them
+with OpenBao and lists those that were changed or deleted there. It changes nothing. If a database
+connection, its credential role or the signing key of Genesis is the problem, it stops with an error
+about that object. `apply` does not repair drift. Do that with `tofu apply` in the workspace of the pair,
+prepared as in the manual steps below, and read its plan first.
+
+The scheduled jobs start at 00:05 and 00:15 in the time zone of `pg_cron`. They need the `cron.host`
+setting and the login rules from [SETUP.md](../SETUP.md#3-database-configuration-postgres-19), which
+also has the query that shows whether they ran.
+
+### When apply stops
+
+Keep the named encrypted workspace alongside your infrastructure backups. The default location is
+`openbao/contrib/opentofu/.instance-state/<name>`. Before the first apply you can set
+`INSTANCE_STATE_DIR` to a private absolute directory and keep using that directory for later runs.
+Keep its state and the corresponding namespace's Transit key together. If apply stops, run
+`plan` and then repeat `apply` from the same checkout with the same bootstrap key. The script
+checks the database owner logins and the named OpenBao connections before finishing rotation. It keeps
+its progress for the web client, both rotations and the email outbox in the metadata of the namespace.
+A mark counts only with the value `done`. If one is lost, for example after a restore, check that the
+step is really done and set it again: `bao namespace patch -custom-metadata=web_client=done shop`.
+The others are `permesi_owner_rotated`, `genesis_owner_rotated` and `email_outbox`.
+
+A database connection that OpenBao took just before the run ended is written again while its owner
+still has the first password and OpenBao has exactly the settings of the module.
+
+Right before OpenTofu creates anything, the script looks at the place of
+every new resource and stops if something is there, with its path. Compare it with the module, then
+remove it or import it into the workspace by hand. OpenBao offers no way to create policies, roles and
+rate limits only when they are missing. Between this look and the write, another operator of the root
+namespace could still use the same name and be overwritten, so let nobody else change OpenBao during
+`apply`. A run that stops right after OpenBao signed the intermediate certificate leaves that one
+certificate unused; the next run issues another.
+
+If the last encrypted state is lost, restore it before retrying. Preserve the outbox key ring after the
+services have started.
+
+**A password change that stopped halfway.** If `bao read -namespace=shop database/creds/permesi` fails
+with a password error, PostgreSQL and OpenBao have different passwords for the owner. OpenBao tries to
+repair this itself, so wait ten minutes and read again. If it still fails, set a new password in both
+places. For Genesis use `openbao_shop_genesis` and `genesis`:
+
+```sql
+-- As the PostgreSQL administrator with psql, in the database postgres. It asks for the password.
+SET password_encryption = 'scram-sha-256';
+\password openbao_shop_permesi
+```
+
+```bash
+# The same password for OpenBao, which then replaces it with one that only it knows.
+IFS= read -rsp 'New password: ' NEW; echo
+printf '%s' "$NEW" | bao write -namespace=shop database/config/permesi password=-
+unset NEW
+bao write -namespace=shop -f database/rotate-root/permesi
+bao read -namespace=shop database/creds/permesi
+```
+
+Then run `apply` again if the plan still shows pending steps.
+
+For a pair already configured by hand, use its existing workspace and the manual procedure
+below. The script reserves new names and refuses to take over existing installations.
+
+### Tune each pair
+
+Keep the instance name, database endpoint, OpenBao origin, DNS names and web client UUID
+fixed after provisioning. Generate fresh values when you change service or web tuning.
+
+- `database_connections` caps each named database in PostgreSQL. Budget for every pair, job,
+  and rolling update against the cluster's total connection limit.
+- `replicas` and `pool_connections` control the number of service processes and the maximum
+  pool size per process. Leave connections for overlap during updates and for maintenance.
+- `requests_per_second`, `burst` and `max_in_flight` set each service's public request limits.
+  Increase them according to measured load and available database capacity.
+- `signup.mode` supports `public`, `restricted` with an explicit list of
+  `allowed_domains`, or `closed`.
+- SMTP and optional avatar or human-check settings may differ across pairs. Put SMTP credentials,
+  avatar bucket credentials, and the Turnstile secret into the new namespace as applicable.
+  Use the exact record names printed by the script.
+
+Run `python3 scripts/test-instance.py` for the script checks. Run `just test-second-instance`
+with Podman, the PostgreSQL 19 and OpenBao images, and the checkout's Rust toolchain to exercise
+both pairs in a disposable stack. The fixture installs `pg_cron` in its own PostgreSQL image.
+You can also pass `--postgres-image` with a local PostgreSQL 19 image that already includes it.
+
 ## What the two pairs share
 
 Neither pair's services can read the other's databases, credentials, keys or secrets. The pairs are
@@ -30,7 +172,7 @@ not independent of each other, though, and they belong to **one operator**:
 
 Use separate servers when the pairs belong to different parties.
 
-## Set it up
+## Set up the pair by hand
 
 1. **PostgreSQL.** Check first that `shop/` is neither a mount nor a namespace in OpenBao. Generate two new owner passwords. Run the bootstrap of
    [SETUP.md](../SETUP.md#3-database-configuration-postgres-19) with these three lines changed:
@@ -51,8 +193,12 @@ Use separate servers when the pairs belong to different parties.
 
    ```sh
    psql … -v ON_ERROR_STOP=1 -v instance=shop -f db/sql/cron_jobs.sql
-   psql … -v ON_ERROR_STOP=1 -v instance=shop -f db/sql/check.sql
+   psql … -v ON_ERROR_STOP=1 -v instance=shop -v owner_login=1 -f db/sql/check.sql
    ```
+
+   With `owner_login=1` the checks inside the two databases run as their owners, so `check.sql` needs the
+   same three password entries as the bootstrap. After the passwords are rotated, leave it out; the
+   check then reads system catalogs only. The jobs also need `cron.host`, see SETUP.md.
 
 3. **OpenBao namespace and state key.** With a token of the root namespace:
 
