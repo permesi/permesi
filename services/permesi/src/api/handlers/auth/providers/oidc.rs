@@ -244,7 +244,11 @@ fn read(
     if claims.nonce != nonce {
         return Err("the ID token belongs to another round trip");
     }
-    if claims.sub.is_empty() || claims.sub.len() > MAX_SUBJECT_BYTES || !claims.sub.is_ascii() {
+    let printable = |byte| matches!(byte, b' '..=b'~');
+    if claims.sub.is_empty()
+        || claims.sub.len() > MAX_SUBJECT_BYTES
+        || !claims.sub.bytes().all(printable)
+    {
         return Err("the ID token has no usable identifier");
     }
     let proof = match answers {
@@ -340,6 +344,10 @@ mod tests {
             ("sub", json!("")),
             ("sub", json!("1".repeat(256))),
             ("sub", json!("ä")),
+            ("sub", json!("1\0")),
+            ("sub", json!("1\n2")),
+            ("sub", json!("\u{1b}[31m")),
+            ("sub", json!("1\u{7f}")),
         ] {
             let mut claims = valid();
             if let Some(claims) = claims.as_object_mut() {

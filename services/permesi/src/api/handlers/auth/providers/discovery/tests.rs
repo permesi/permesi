@@ -271,6 +271,30 @@ async fn check_turns_every_bad_answer_into_a_fixed_reason() -> Result<()> {
     Ok(())
 }
 
+/// The tenant that everybody's personal account is in, by its own address and by its short name.
+#[tokio::test]
+async fn check_refuses_the_tenant_of_everybody() -> Result<()> {
+    let fake = Fake::new().await?;
+    let host = "login.microsoftonline.com";
+    let issuer = format!("https://{host}/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0");
+    let short = format!("{host}/consumers/v2.0/.well-known/openid-configuration");
+    fake.says(vec![(&short, ok(&with("issuer", json!(issuer))?))])
+        .await;
+    for (entered, asked) in [
+        (issuer.clone(), 0),
+        (
+            issuer.replace("9188040d-6c67-4c5b", "9188040D-6C67-4C5B"),
+            0,
+        ),
+        (format!("https://{host}/consumers/v2.0"), 1),
+    ] {
+        let refused = check(&fake.wire, OWN, &entered).await.err();
+        assert_eq!(refused, Some(Refused::PlaceholderIssuer), "{entered}");
+        assert_eq!(fake.asked().await.len(), asked, "{entered}");
+    }
+    Ok(())
+}
+
 /// Both forms lead to the same document, so its own form is the exact one.
 #[tokio::test]
 async fn check_takes_the_slash_of_the_server() -> Result<()> {

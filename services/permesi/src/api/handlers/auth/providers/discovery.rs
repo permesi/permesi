@@ -65,7 +65,7 @@ pub(super) enum Refused {
     NotADocument,
     #[error("the document names another issuer")]
     IssuerDiffers,
-    #[error("the issuer has a placeholder")]
+    #[error("the issuer is for everybody")]
     PlaceholderIssuer,
     #[error("the issuer is this server")]
     OwnIssuer,
@@ -181,6 +181,15 @@ fn lower_host(entered: &str) -> String {
     format!("{}{path}", origin.to_ascii_lowercase())
 }
 
+/// Microsoft puts everybody's personal account into this one tenant, so it stands for no company.
+/// <https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference>
+const PERSONAL_TENANT: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
+
+/// Whether an issuer is a tenant that everybody can have an account in.
+fn everybody(issuer: &str) -> bool {
+    issuer.to_ascii_lowercase().contains(PERSONAL_TENANT)
+}
+
 /// Whether two issuers differ by nothing but the slash at the end.
 pub(super) fn same_but_slash(one: &str, other: &str) -> bool {
     let bare = |text| str::strip_suffix(text, '/').unwrap_or(text);
@@ -208,6 +217,9 @@ pub(super) async fn check(wire: &Wire, own: &str, entered: &str) -> Result<Found
         return Err(Refused::InvalidAddress);
     }
     known_already(own, entered)?;
+    if everybody(entered) {
+        return Err(Refused::PlaceholderIssuer);
+    }
     let address = format!("{}{PATH}", entered.strip_suffix('/').unwrap_or(entered));
     let answer = wire.document(&address, MAX_DOCUMENT_BYTES).await;
     let answer = answer.map_err(|error| match error {
@@ -239,7 +251,7 @@ fn known_already(own: &str, issuer: &str) -> Result<(), Refused> {
 
 fn usable(wire: &Wire, own: &str, entered: &str, document: Document) -> Result<Found, Refused> {
     let issuer = document.issuer;
-    if issuer.contains(['{', '}']) {
+    if issuer.contains(['{', '}']) || everybody(&issuer) {
         return Err(Refused::PlaceholderIssuer);
     }
     // Both forms lead to this document, so the server's own is the exact one.

@@ -2173,7 +2173,7 @@ CREATE TABLE IF NOT EXISTS identity_provider_audit_log (
 ALTER TABLE identity_provider_audit_log DROP CONSTRAINT IF EXISTS identity_provider_audit_log_actor_id_fkey,
     ADD COLUMN IF NOT EXISTS new_people TEXT,
     ADD COLUMN IF NOT EXISTS company_hours INTEGER,
-    -- Of added servers only. The hosts are those that requests go to, and nothing else of the addresses.
+    -- Of added servers only. The hosts are `token=login.example` and so on, and nothing else of the addresses.
     ADD COLUMN IF NOT EXISTS name TEXT,
     ADD COLUMN IF NOT EXISTS domains TEXT[],
     ADD COLUMN IF NOT EXISTS endpoint_hosts TEXT[],

@@ -8,6 +8,9 @@
 //! Every replica keeps the keys it read. A server may replace them at any time (`OpenID` Connect
 //! Core 10.1.1), so an unknown key ID leads to one more request, but not to more than one a minute. While
 //! the address of the keys gives no answer, those that are known stay good for a day.
+//!
+//! The request runs in a task of its own. Otherwise a visitor who leaves would end it and use up the
+//! pause for everybody else.
 
 use super::wire::{RedeemError, Wire};
 use aws_lc_rs::signature::{
@@ -22,6 +25,10 @@ use std::{
     collections::HashMap,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
+};
+use tokio::{
+    sync::{OwnedMutexGuard, oneshot},
+    task::JoinSet,
 };
 use uuid::Uuid;
 
@@ -323,9 +330,9 @@ impl Known {
     }
 
     /// Reads the keys again. If that fails, those that are known stay for their time.
-    async fn ask(&mut self, wire: &Wire, server: &Source<'_>, now: Instant) {
+    async fn ask(&mut self, wire: &Wire, (id, address): (&str, &str), now: Instant) {
         self.asked_at = Some(now);
-        let read = match wire.document(server.address, MAX_KEYS_BYTES).await {
+        let read = match wire.document(address, MAX_KEYS_BYTES).await {
             Ok(document) => KeySet::parse(&document.body)
                 .map(|keys| (keys, document.max_age))
                 .ok_or("it has no usable key".to_owned()),
@@ -341,7 +348,7 @@ impl Known {
             Err(reason) => {
                 KEY_REFRESHES.count(["failed"]);
                 tracing::warn!(
-                    provider = server.id,
+                    provider = id,
                     "Sign-in provider: could not read the signing keys, {reason}"
                 );
             }
@@ -366,6 +373,8 @@ type Shared = Arc<tokio::sync::Mutex<Known>>;
 #[derive(Default)]
 pub(super) struct KeyCache {
     servers: Mutex<HashMap<String, (Uuid, Shared)>>,
+    /// The requests under way, at most one for each entry above. They end with this cache.
+    requests: Mutex<JoinSet<()>>,
 }
 
 impl KeyCache {
@@ -384,6 +393,35 @@ impl KeyCache {
         known
     }
 
+    /// Asks for the keys, whether the caller waits for the answer or not. The timeout of the client
+    /// bounds it. Until it is there nobody else gets the lock.
+    async fn refresh(
+        &self,
+        wire: &Wire,
+        server: &Source<'_>,
+        mut known: OwnedMutexGuard<Known>,
+        now: Instant,
+    ) -> Result<OwnedMutexGuard<Known>, RedeemError> {
+        let (done, answer) = oneshot::channel();
+        let (wire, id, address) = (
+            wire.clone(),
+            server.id.to_owned(),
+            server.address.to_owned(),
+        );
+        {
+            let mut requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
+            while requests.try_join_next().is_some() {}
+            requests.spawn(async move {
+                known.ask(&wire, (&id, &address), now).await;
+                // Nobody waits any more: the lock opens here.
+                drop(done.send(known));
+            });
+        }
+        answer.await.map_err(|_| {
+            RedeemError::Unavailable("the request for the signing keys was stopped".to_owned())
+        })
+    }
+
     /// Authorizes reading the claims of an ID token: its signature is by a key of this server.
     /// Sign-ins that need the same keys wait for one request. Call it outside of any transaction.
     pub(super) async fn verify(
@@ -394,11 +432,10 @@ impl KeyCache {
         now: Instant,
     ) -> Result<(), RedeemError> {
         let token = Signed::parse(token).map_err(RedeemError::Refused)?;
-        let known = self.of(server);
-        let mut known = known.lock().await;
+        let mut known = self.of(server).lock_owned().await;
         let mut asked = false;
         if !known.younger(known.fresh_for, now) && known.may_ask(now) {
-            known.ask(wire, server, now).await;
+            known = self.refresh(wire, server, known, now).await?;
             asked = true;
         }
         if !known.younger(KEPT, now) {
@@ -421,7 +458,7 @@ impl KeyCache {
                     ));
                 }
                 Checked::UnknownKey => {
-                    known.ask(wire, server, now).await;
+                    known = self.refresh(wire, server, known, now).await?;
                     asked = true;
                 }
             }

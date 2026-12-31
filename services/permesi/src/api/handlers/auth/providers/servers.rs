@@ -49,6 +49,7 @@ use axum::{
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use service_utils::api_error::ApiError;
+use sha2::{Digest as _, Sha256};
 use sqlx::{PgConnection, PgPool, Row as _};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -86,6 +87,8 @@ pub(crate) struct ServerFacts {
 /// An added server beyond what every provider has.
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct AddedServer {
+    /// Stands for the stored settings. A change has to send it back.
+    revision: String,
     /// Whose addresses it may confirm.
     domains: Vec<DomainUse>,
     server: ServerFacts,
@@ -178,6 +181,18 @@ pub(super) async fn uses(
     Ok(uses)
 }
 
+/// Another text for other settings, so that a page that was open meanwhile can't undo a change it
+/// didn't show. The stored revision alone doesn't change with who may come in: that would end the
+/// round trips under way.
+fn version(stored: &Stored) -> String {
+    let settings = (
+        stored.revision,
+        stored.new_people.as_str(),
+        stored.company_hours,
+    );
+    hex::encode(Sha256::digest(format!("{settings:?}")))
+}
+
 /// What operators see of an added server. `None` for a built-in provider.
 pub(super) fn view(stored: &Stored, used: Use) -> Option<AddedServer> {
     let added = stored.added.as_ref()?;
@@ -189,6 +204,7 @@ pub(super) fn view(stored: &Stored, used: Use) -> Option<AddedServer> {
         userinfo: added.userinfo_endpoint.as_deref(),
     };
     Some(AddedServer {
+        revision: version(stored),
         domains: used.domains,
         server: addresses.facts(added.client_auth),
         pairwise: added.pairwise,
@@ -221,9 +237,17 @@ impl<'a> Addresses<'a> {
         }
     }
 
-    /// Where this server sends requests, for the history.
-    fn requested_hosts(&self) -> Vec<String> {
-        hosts([Some(self.token), Some(self.jwks), self.userinfo])
+    /// Where each address leads, for the history: also the page where people type their password.
+    fn purposes(&self) -> Vec<String> {
+        [
+            ("authorization", Some(self.authorization)),
+            ("token", Some(self.token)),
+            ("jwks", Some(self.jwks)),
+            ("userinfo", self.userinfo),
+        ]
+        .into_iter()
+        .filter_map(|(purpose, address)| Some(format!("{purpose}={}", host(address?)?)))
+        .collect()
     }
 
     fn facts(&self, client_auth: ClientAuthentication) -> ServerFacts {
@@ -395,13 +419,20 @@ fn refusal(refused: Refused) -> Response {
 }
 
 fn issuer_taken() -> Response {
-    conflict("issuer_taken", "This server was added already.")
+    conflict("issuer_taken", "This server is set up already.")
 }
 
 fn document_changed() -> Response {
     conflict(
         "provider_document_changed",
-        "The settings or the server's own data changed meanwhile. Check the server again.",
+        "The server says something else than when it was checked. Check it again.",
+    )
+}
+
+fn changed_meanwhile() -> Response {
+    conflict(
+        "provider_changed",
+        "Somebody changed this server meanwhile. Load it again and repeat your change.",
     )
 }
 
@@ -531,11 +562,12 @@ pub(crate) async fn check_provider(
     }
 }
 
-/// Whether an added server has this issuer, with or without a slash at the end.
+/// Whether another entry has this issuer, with or without a slash at the end: an added server, or a
+/// built-in provider whose server operators entered. One person would be two otherwise.
 fn taken(all: &[Stored], issuer: &str) -> bool {
     all.iter().any(|stored| {
         let own = stored.address.as_deref();
-        stored.added.is_some() && own.is_some_and(|own| discovery::same_but_slash(own, issuer))
+        own.is_some_and(|own| discovery::same_but_slash(own, issuer))
     })
 }
 
@@ -681,7 +713,7 @@ async fn note(
     .bind(stored.company_hours)
     .bind(&added.name)
     .bind(&added.domains)
-    .bind(addresses.requested_hosts())
+    .bind(addresses.purposes())
     .bind(action.as_str())
     .execute(connection)
     .await
@@ -896,6 +928,16 @@ pub(super) async fn change(
     let (Some(added), Some(issuer)) = (&stored.added, &stored.address) else {
         return Err(missing());
     };
+    match &change.revision {
+        Some(seen) if *seen == version(&stored) => {}
+        Some(_) => return Err(changed_meanwhile()),
+        None => {
+            return Err(wrong(
+                "provider_revision_required",
+                "Send the revision of the settings that you change.",
+            ));
+        }
+    }
     admin::usable_credentials(&change.client_id, change.client_secret.as_ref())?;
     if change.address.as_ref().is_some_and(|other| other != issuer) {
         return Err(wrong(
@@ -1001,8 +1043,8 @@ async fn store_change(
         return Ok(Err(StatusCode::NOT_FOUND.into_response()));
     };
     // Everything above was decided for these settings, also where the secret goes.
-    if current.revision != before.revision {
-        return Ok(Err(document_changed()));
+    if version(current) != version(before) {
+        return Ok(Err(changed_meanwhile()));
     }
     let renamed = before
         .added

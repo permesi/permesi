@@ -12,6 +12,7 @@
 //! like another provider or hide a part of itself.
 
 use super::super::registration::parse_domain;
+use unicode_normalization::UnicodeNormalization as _;
 
 /// Starts the identifier of every server that is not built in.
 pub(super) const PREFIX: &str = "oidc_";
@@ -61,6 +62,47 @@ pub(super) fn valid_name(name: &str) -> bool {
         && !name.contains("  ")
         && name.chars().any(char::is_alphanumeric)
         && !name.chars().any(hidden)
+        && !looks_like_an_address(name)
+        && !mixes_alphabets(name)
+}
+
+/// A name is no place for a link.
+fn looks_like_an_address(name: &str) -> bool {
+    name.nfkc()
+        .any(|character| matches!(character, '/' | ':' | '\\'))
+}
+
+/// Many Cyrillic and Greek letters look exactly like Latin ones, so a name has only one of the three.
+/// Japanese, Chinese and others go with Latin letters.
+fn mixes_alphabets(name: &str) -> bool {
+    let (mut latin, mut cyrillic, mut greek) = (false, false, false);
+    for character in name.nfkc().filter(|character| character.is_alphabetic()) {
+        match character {
+            'A'..='Z'
+            | 'a'..='z'
+            | '\u{aa}'
+            | '\u{ba}'
+            | '\u{c0}'..='\u{2af}'
+            | '\u{1d00}'..='\u{1d25}'
+            | '\u{1d6b}'..='\u{1d77}'
+            | '\u{1d79}'..='\u{1dbe}'
+            | '\u{1e00}'..='\u{1eff}'
+            | '\u{2c60}'..='\u{2c7f}'
+            | '\u{a722}'..='\u{a7ff}'
+            | '\u{ab30}'..='\u{ab64}' => latin = true,
+            '\u{400}'..='\u{52f}'
+            | '\u{1c80}'..='\u{1c8f}'
+            | '\u{1d2b}'
+            | '\u{2de0}'..='\u{2dff}'
+            | '\u{a640}'..='\u{a69f}' => cyrillic = true,
+            '\u{370}'..='\u{3ff}'
+            | '\u{1d26}'..='\u{1d2a}'
+            | '\u{1f00}'..='\u{1fff}'
+            | '\u{ab65}' => greek = true,
+            _ => {}
+        }
+    }
+    u8::from(latin) + u8::from(cyrillic) + u8::from(greek) > 1
 }
 
 /// Characters that show nothing, look like a space, or change the text around them.
@@ -74,11 +116,13 @@ fn hidden(character: char) -> bool {
             | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
 
-/// What has to differ between two names: letters and digits, without capitals.
+/// What has to differ between two names: letters and digits, without capitals and without other forms
+/// of the same letter, such as wide or bold ones.
 pub(super) fn name_key(name: &str) -> String {
-    name.chars()
+    name.nfkc()
         .filter(|character| character.is_alphanumeric())
         .flat_map(char::to_lowercase)
+        .nfkc()
         .collect()
 }
 
@@ -251,10 +295,36 @@ mod tests {
             "Acme\u{2028}x",
             "Acme\u{9b}x",
             "Acme\0",
+            "acme.example/login",
+            "Acme: sign in",
+            "https\u{ff1a}Acme",
+            "Acme\u{ff0f}x",
+            // Cyrillic, Greek and Coptic letters between Latin ones.
+            "G\u{43e}\u{43e}gle",
+            "G\u{3bf}ogle",
+            "\u{421}isco",
+            "\u{262}\u{43e}ogle",
         ] {
             assert!(!valid_name(name), "{name:?}");
         }
-        for name in ["GOOGLE", "Google.", "G o o g l e", "google"] {
+        for name in [
+            "Google Workspace",
+            "Больница 2",
+            "Ελλάς",
+            "東京 Tokyo",
+            "Łódź",
+            "Größe",
+        ] {
+            assert!(valid_name(name), "{name}");
+        }
+        for name in [
+            "GOOGLE",
+            "Google.",
+            "G o o g l e",
+            "google",
+            "\u{ff27}\u{ff4f}\u{ff4f}\u{ff47}\u{ff4c}\u{ff45}",
+            "\u{1d406}\u{1d428}\u{1d428}\u{1d420}\u{1d425}\u{1d41e}",
+        ] {
             assert_eq!(name_key(name), "google", "{name}");
         }
     }

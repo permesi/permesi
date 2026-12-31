@@ -460,3 +460,28 @@ async fn key_cache_asks_once_for_everybody() -> Result<()> {
     assert_eq!(server.asked().await, 1);
     Ok(())
 }
+
+/// Whoever hangs up while the keys are read doesn't use up the request of the others, neither the
+/// first one nor the one after the server changed its keys.
+#[tokio::test]
+async fn visitor_who_leaves_does_not_end_the_request() -> Result<()> {
+    let server = Server::new().await?;
+    let (old, new) = (Signer::p256()?, Signer::p256()?);
+    for (signer, kid, second) in [(&old, "old", 0), (&new, "new", 60)] {
+        let keys = json!({"keys":[signer.jwk(kid)?]});
+        let answer = ResponseTemplate::new(200)
+            .set_body_json(keys)
+            .set_delay(Duration::from_millis(200));
+        server
+            .fake
+            .says(vec![("keys.example.test/jwks", answer)])
+            .await;
+        let good = token(signer, kid)?;
+        let left = Duration::from_millis(50);
+        let gone = tokio::time::timeout(left, server.verify(&good, second)).await;
+        assert!(gone.is_err(), "{kid}");
+        assert_eq!(server.verify(&good, second + 1).await, Ok(()), "{kid}");
+        assert_eq!(server.fake.asked().await.len(), 1, "{kid}");
+    }
+    Ok(())
+}

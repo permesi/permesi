@@ -244,8 +244,7 @@ fn is_own_network(address: IpAddr) -> bool {
     let v4 = |address: Ipv4Addr| {
         let [a, b, ..] = address.octets();
         (address.is_private() || (a == 100 && (64..128).contains(&b)))
-            // Alibaba Cloud.
-            && address != Ipv4Addr::new(100, 100, 100, 200)
+            && !CLOUD_SERVICES_V4.contains(&address)
     };
     match address {
         IpAddr::V4(address) => v4(address),
@@ -256,12 +255,25 @@ fn is_own_network(address: IpAddr) -> bool {
     }
 }
 
+/// Alibaba Cloud and `BytePlus`, both in the shared range.
+const CLOUD_SERVICES_V4: [Ipv4Addr; 2] = [
+    Ipv4Addr::new(100, 100, 100, 200),
+    Ipv4Addr::new(100, 96, 0, 96),
+];
+
+/// A public address that Azure answers inside of a machine.
+/// <https://learn.microsoft.com/en-us/azure/virtual-network/what-is-ip-address-168-63-129-16>
+const AZURE_PLATFORM: Ipv4Addr = Ipv4Addr::new(168, 63, 129, 16);
+
 /// Where AWS (`fd00:ec2::/32`, with the metadata at `::254` and the credentials of pods at `::23`),
-/// Oracle Cloud (`fd00:c1::/32`) and Google Cloud (`fd20:ce::/64`) answer inside of a machine.
+/// Oracle Cloud (`fd00:c1::/32`), Google Cloud (`fd20:ce::/64`) and Scaleway (`fd00:42::42`) answer
+/// inside of a machine.
 fn is_cloud_service_v6(address: Ipv6Addr) -> bool {
     matches!(
         address.segments(),
-        [0xfd00, 0x0ec2 | 0x00c1, ..] | [0xfd20, 0x00ce, 0, 0, ..]
+        [0xfd00, 0x0ec2 | 0x00c1, ..]
+            | [0xfd20, 0x00ce, 0, 0, ..]
+            | [0xfd00, 0x0042, 0, 0, 0, 0, 0, 0x0042]
     )
 }
 
@@ -280,6 +292,7 @@ fn is_public_v4(address: Ipv4Addr) -> bool {
         || address.is_loopback()
         || address.is_link_local()
         || address.is_documentation()
+        || address == AZURE_PLATFORM
         || a == 0
         || a >= 224
         || (a == 100 && (64..128).contains(&b))
@@ -322,6 +335,7 @@ mod tests {
             "127.0.0.1",
             "169.254.169.254",
             "172.16.0.1",
+            "168.63.129.16",
             "192.0.0.1",
             "192.0.2.1",
             "192.88.99.1",
@@ -402,6 +416,9 @@ mod tests {
             "::127.0.0.1",
             "::ffff:127.0.0.1",
             "100.100.100.200",
+            "100.96.0.96",
+            "168.63.129.16",
+            "fd00:42::42",
             "::ffff:100.100.100.200",
             "fd00:ec2::254",
             "fd00:ec2::23",

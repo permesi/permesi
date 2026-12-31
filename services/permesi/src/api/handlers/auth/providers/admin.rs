@@ -111,6 +111,9 @@ pub(crate) struct ProviderChange {
     pub(super) domains: Option<Vec<String>>,
     /// Takes over the addresses of an added server from the check that returned this.
     pub(super) digest: Option<String>,
+    /// Required for an added server: `custom.revision` as it was read. Another one means that somebody
+    /// changed the settings since.
+    pub(super) revision: Option<String>,
 }
 
 fn answer(
@@ -253,7 +256,7 @@ pub(crate) async fn list_provider_settings(
         (status = 401, description = "No session, or no recent password or passkey."),
         (status = 403, description = "Not an enabled platform operator."),
         (status = 404, description = "No such added server."),
-        (status = 409, description = "The secret is missing, the name is taken, the added server changed since the check, or people are connected and would get other identifiers."),
+        (status = 409, description = "The secret is missing, the name is taken, the added server or its settings changed meanwhile, or people are connected and would get other identifiers."),
         (status = 422, description = "Invalid request, or an added server that can't be used anymore."),
         (status = 429, description = "Too many checks of added servers."),
         (status = 503, description = "OpenBao or the database is unavailable.")),
@@ -279,7 +282,11 @@ pub(crate) async fn put_provider_settings(
             Err(response) => response,
         };
     };
-    if change.name.is_some() || change.domains.is_some() || change.digest.is_some() {
+    if change.name.is_some()
+        || change.domains.is_some()
+        || change.digest.is_some()
+        || change.revision.is_some()
+    {
         return ApiError::new(
             StatusCode::BAD_REQUEST,
             "invalid_provider_settings",

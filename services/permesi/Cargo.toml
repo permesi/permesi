@@ -142,6 +142,7 @@ tracing = { workspace = true }
 tracing-opentelemetry = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, features = ["json", "env-filter"] }
 ulid = { workspace = true }
+unicode-normalization = "0.1.26"
 url = { workspace = true }
 utoipa = { workspace = true, features = ["axum_extras"] }
 utoipa-axum = { workspace = true }

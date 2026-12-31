@@ -97,9 +97,18 @@ impl Lab {
 
     /// Changes the server; what is not named stays as [`Self::wanted`] had it.
     async fn change(&self, changes: Value) -> Result<(StatusCode, Value)> {
-        let mut settings = json!({"enabled":true,"client_id":CLIENT_ID});
+        let mut settings =
+            json!({"enabled":true,"client_id":CLIENT_ID,"revision":self.shown_revision().await?});
         merge(&mut settings, changes);
         self.send("PUT", ACME, Some(settings)).await
+    }
+
+    /// The one that the page of this server has now.
+    async fn shown_revision(&self) -> Result<Value> {
+        let (_, list) = self.send("GET", LIST, None).await?;
+        let own = list.as_array().and_then(|list| list.last());
+        let revision = own.and_then(|own| own.pointer("/custom/revision"));
+        Ok(revision.cloned().unwrap_or_default())
     }
 
     async fn text(&self, query: &'static str) -> Result<String> {
@@ -337,7 +346,7 @@ async fn added_server_is_stored_with_its_first_rules() -> Result<()> {
         .await?;
     assert_eq!(
         history,
-        "add Acme Staff {acme.example} {sso.example.test,token.example.net} t listed"
+        "add Acme Staff {acme.example} {authorization=sso.example.test,token=token.example.net,jwks=sso.example.test} t listed"
     );
 
     // One issuer, one ID and one name each.
@@ -359,6 +368,66 @@ async fn added_server_is_stored_with_its_first_rules() -> Result<()> {
     merge(&mut wanted, other);
     let answer = lab.send("POST", LIST, Some(wanted)).await?;
     assert_eq!(code(&answer), (409, "issuer_taken"));
+    Ok(())
+}
+
+/// A page that was open since before must not undo what another operator did, also when only who may
+/// come in changed.
+#[tokio::test]
+async fn added_server_change_needs_the_settings_it_was_made_for() -> Result<()> {
+    let lab = Lab::recent().await?;
+    assert_eq!(lab.add(json!({})).await?.0, StatusCode::CREATED);
+    for change in [
+        json!({"entry":{"new_people":"nobody","company_hours":8}}),
+        json!({"entry":{"new_people":"nobody","company_hours":9}}),
+        json!({"enabled":false,"domains":[]}),
+    ] {
+        let seen = lab.shown_revision().await?;
+        assert_eq!(lab.change(change).await?.0, StatusCode::OK);
+        let stale = json!({"enabled":true,"domains":["acme.example"],"revision":seen,
+            "entry":{"new_people":"anyone","company_hours":24}});
+        let answer = lab.change(stale).await?;
+        assert_eq!(code(&answer), (409, "provider_changed"));
+    }
+    let answer = lab.change(json!({"revision":null})).await?;
+    assert_eq!(code(&answer), (400, "provider_revision_required"));
+    let left = "SELECT concat_ws(' ',enabled,domains::text,new_people,company_hours) FROM identity_providers";
+    assert_eq!(lab.text(left).await?, "f {} nobody 9");
+    Ok(())
+}
+
+/// The history shows that people would type their password somewhere else, also when that is a host
+/// the server used before.
+#[tokio::test]
+async fn history_shows_where_the_sign_in_page_moved() -> Result<()> {
+    let lab = Lab::recent().await?;
+    assert_eq!(lab.add(json!({})).await?.0, StatusCode::CREATED);
+    let moved = json!({"authorization_endpoint":"https://token.example.net/auth"});
+    lab.publishes(ISSUER, &document(moved)).await;
+    let again = json!({"address":ISSUER,"provider":"oidc_acme"});
+    let (_, checked) = lab.send("POST", CHECK, Some(again)).await?;
+    let answer = lab.change(json!({"digest":checked.get("digest")})).await?;
+    assert_eq!(answer.0, StatusCode::OK, "{answer:?}");
+    let hosts = "SELECT endpoint_hosts[1] FROM identity_provider_audit_log ORDER BY created_at DESC LIMIT 1";
+    assert_eq!(lab.text(hosts).await?, "authorization=token.example.net");
+    Ok(())
+}
+
+/// The built-in provider for this server exists already, with the same people.
+#[tokio::test]
+async fn added_server_is_no_second_entry_for_a_built_in_one() -> Result<()> {
+    let lab = Lab::recent().await?;
+    let wanted = lab.wanted(json!({})).await?;
+    lab.run(
+        "INSERT INTO identity_providers (provider,client_id,client_secret,enabled,address)
+             VALUES ('gitlab','x','vault:v1:x',FALSE,'https://sso.example.test/realms/Staff/')",
+    )
+    .await?;
+    let check = json!({ "address": ISSUER });
+    for (path, body) in [(CHECK, check), (LIST, wanted)] {
+        let answer = lab.send("POST", path, Some(body)).await?;
+        assert_eq!(code(&answer), (409, "issuer_taken"), "{path}");
+    }
     Ok(())
 }
 

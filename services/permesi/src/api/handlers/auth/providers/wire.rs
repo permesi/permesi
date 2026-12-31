@@ -80,6 +80,7 @@ pub(super) struct Tokens {
     error: Option<String>,
 }
 
+#[derive(Clone)]
 pub(super) struct Wire {
     known: reqwest::Client,
     entered: reqwest::Client,

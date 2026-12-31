@@ -1574,7 +1574,7 @@
             }
           },
           "409": {
-            "description": "The secret is missing, the name is taken, the added server changed since the check, or people are connected and would get other identifiers.",
+            "description": "The secret is missing, the name is taken, the added server or its settings changed meanwhile, or people are connected and would get other identifiers.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13370,6 +13370,7 @@
         "type": "object",
         "description": "An added server beyond what every provider has.",
         "required": [
+          "revision",
           "domains",
           "server",
           "pairwise",
@@ -13410,6 +13411,10 @@
           "pairwise": {
             "type": "boolean",
             "description": "Another client ID gives everybody another identifier there."
+          },
+          "revision": {
+            "type": "string",
+            "description": "Stands for the stored settings. A change has to send it back."
           },
           "rules": {
             "type": "integer",
@@ -16832,6 +16837,13 @@
             ],
             "description": "Another name for an added server.",
             "maxLength": 40
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required for an added server: `custom.revision` as it was read. Another one means that somebody\nchanged the settings since."
           }
         },
         "additionalProperties": false
