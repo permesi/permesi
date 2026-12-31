@@ -2,6 +2,31 @@
 
 Releases before 0.7.0 are described on the [releases page](https://github.com/permesi/permesi/releases).
 
+## Unreleased
+
+**Apply the SQL before starting the new Permesi.** Stop every replica and run `db/sql/upgrade_permesi.sql` as
+`openbao_permesi` on the database of 0.7.6. Permesi needs revision 10 to start. Genesis needs no SQL.
+See [Upgrading the database](SETUP.md#upgrading-the-database).
+
+Update Genesis, Permesi and the web app together. No new option has to be set.
+
+What changed
+
+- **Sign in to Grafana with Permesi.** The new [guide](docs/grafana.md) has the settings, and says what was tried.
+- Applications with a client secret may leave out the `nonce`, because some programs send none. Applications without a
+  secret still need one, and PKCE with S256 stays required for all. An application that relies on this stops working if you
+  go back to 0.7.6.
+- Two entries can no longer use the same sign-in server. Entries that already share an address keep working, and you can
+  change them or turn them off.
+- When a rule changes for tens of thousands of people, their access now ends in portions of 1,000 accounts. Before, such
+  a change could run out of time and leave their sessions open until the daily cleanup.
+- Names of sign-in servers can no longer use phonetic letters, or Cherokee mixed with Latin ones, to look like another
+  provider.
+- The answers of `/authorize` also send `X-Frame-Options: DENY`, for older browsers.
+- A [comparison with RFC 9700](docs/rfc9700.md), the current security advice for OAuth 2.0, shows requirement by
+  requirement what Permesi does and what is open. The [first application guide](docs/connect-your-first-app.md) says how to
+  build the application safely.
+
 ## [0.7.6] - 2026-12-31
 
 **Apply the SQL before starting the new Permesi.** Stop every replica and run `db/sql/upgrade_permesi.sql` as
