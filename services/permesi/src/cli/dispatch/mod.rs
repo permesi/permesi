@@ -821,6 +821,80 @@ mod tests {
         Ok(())
     }
 
+    /// Opening a private network needs exact hosts, and an unusable file must stop the start.
+    #[test]
+    fn provider_options_name_exact_hosts_and_usable_authorities() -> Result<()> {
+        let configured = |options: &[String]| -> Result<String> {
+            let base = [
+                "permesi",
+                "--frontend-base-url=https://permesi.dev",
+                "--opaque-server-id=auth.permesi.dev",
+                "--oidc-issuer=https://auth.permesi.dev",
+                "--admission-issuer=https://genesis.permesi.dev",
+                "--dsn=postgres://localhost/app",
+                "--socket-path=/tmp/permesi-dispatch-only.sock",
+                "--openbao-url=/tmp/permesi-dispatch-only-agent.sock",
+            ]
+            .map(str::to_owned);
+            let matches = smtp_fixture_command()
+                .mut_args(|arg| arg.env(None::<&str>))
+                .try_get_matches_from(base.iter().chain(options))?;
+            let Action::Server(args) = handler(&matches)? else {
+                anyhow::bail!("not a server action");
+            };
+            Ok(format!("{:?}", args.providers))
+        };
+        let host = |value: &str| format!("--provider-private-host={value}");
+        let everything = "--provider-private-addresses".to_owned();
+        assert!(configured(&[])?.contains("Public([])"));
+        assert!(configured(std::slice::from_ref(&everything))?.contains("Anywhere"));
+        let listed = configured(&[
+            host("a.corp.example:8443,b.corp.example"),
+            host("c.example"),
+        ])?;
+        for expected in ["8443", "b.corp.example", "c.example"] {
+            assert!(listed.contains(expected), "{listed}");
+        }
+        for refused in [
+            "",
+            "*.corp.example",
+            "10.0.0.1",
+            "a.example,",
+            "https://a.example",
+        ] {
+            assert!(configured(&[host(refused)]).is_err(), "{refused}");
+        }
+        let too_many = vec!["a.example"; 65].join(",");
+        assert!(configured(&[host(&too_many)]).is_err());
+        assert!(configured(&[everything, host("a.example")]).is_err());
+
+        let name = format!("permesi-authority-{}.pem", uuid::Uuid::new_v4());
+        let file = std::env::temp_dir().join(name);
+        let option = [format!("--provider-ca-file={}", file.display())];
+        assert!(configured(&option).is_err(), "a missing file");
+        let key = rcgen::KeyPair::generate()?;
+        let authority = rcgen::CertificateParams::new(Vec::new())?.self_signed(&key)?;
+        let block = |content: &str| {
+            format!("-----BEGIN CERTIFICATE-----\n{content}\n-----END CERTIFICATE-----\n")
+        };
+        for (content, usable) in [
+            (String::new(), false),
+            (key.serialize_pem(), false),
+            (block("AAAA"), false),
+            (block("%"), false),
+            (authority.pem() + &block("AAAA"), false),
+            (authority.pem() + &" ".repeat(1024 * 1024), false),
+            (authority.pem(), true),
+            (authority.pem().repeat(2), true),
+        ] {
+            std::fs::write(&file, &content)?;
+            let start = content.get(..content.len().min(80)).unwrap_or_default();
+            assert_eq!(configured(&option).is_ok(), usable, "{start}");
+        }
+        std::fs::remove_file(&file)?;
+        Ok(())
+    }
+
     /// An installation that raised the limit of one network before the total existed must still
     /// start, and a total below that limit must not.
     #[test]

@@ -353,7 +353,9 @@ Operators enter the provider itself, such as Google, in the console; see
 
 - `--provider-timeout-seconds` / `PERMESI_PROVIDER_TIMEOUT_SECONDS` (default `5`)
 - `--provider-login-ttl-seconds` / `PERMESI_PROVIDER_LOGIN_TTL_SECONDS` (default `600`)
-- `--provider-private-addresses` / `PERMESI_PROVIDER_PRIVATE_ADDRESSES` (default off)
+- `--provider-private-addresses` / `PERMESI_PROVIDER_PRIVATE_ADDRESSES` (default off): every private address, port and IP address, also on this machine
+- `--provider-private-host` / `PERMESI_PROVIDER_PRIVATE_HOSTS`: exact hosts in a private network that operators may enter, such as `login.corp.example:8443`. Repeat the flag, or separate several with commas. Not together with the one above
+- `--provider-ca-file` / `PERMESI_PROVIDER_CA_FILE`: PEM file with certificate authorities for the servers that operators enter
 
 ### MFA config flags
 

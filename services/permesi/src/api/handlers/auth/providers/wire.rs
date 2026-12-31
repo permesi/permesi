@@ -1,11 +1,13 @@
 //! Every request this server sends to a provider: the code exchange and the account it leads to.
 //!
 //! Security boundary: requests use the clients of [`outbound`] and end after a long answer.
-//! `--provider-private-addresses` lets an address that an operator entered lead to a provider
-//! inside the same network. Errors name neither the address with its parameters nor the content.
+//! An address that an operator entered leads into a private network only for the hosts of
+//! `--provider-private-host`, or everywhere with `--provider-private-addresses`. The authorities of
+//! `--provider-ca-file` count for entered addresses only. Errors name neither the address with its
+//! parameters nor the content.
 
 use super::catalog::{AnswersFor, ClientAuthentication};
-use crate::outbound;
+use crate::outbound::{self, Reach, Route};
 use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use secrecy::{ExposeSecret, SecretString, zeroize::Zeroizing};
@@ -59,20 +61,34 @@ pub(super) struct Tokens {
 pub(super) struct Wire {
     known: reqwest::Client,
     entered: reqwest::Client,
+    /// For the hosts of the own network that whoever runs this server named.
+    listed: reqwest::Client,
+    reach: Reach,
     /// A stand-in for all providers. It gets the host it stands for as the first part of the path.
     #[cfg(test)]
     stand_in: Option<String>,
 }
 
 impl Wire {
-    pub(super) fn new(timeout: Duration, private_addresses: bool) -> Result<Self> {
+    /// `authorities` count beside the usual ones, and never for the addresses of the catalog.
+    pub(super) fn new(
+        timeout: Duration,
+        reach: Reach,
+        authorities: &[reqwest::Certificate],
+    ) -> Result<Self> {
+        let entered = |client: reqwest::ClientBuilder| {
+            client
+                .tls_certs_merge(authorities.iter().cloned())
+                .build()
+                .context("provider client")
+        };
         Ok(Self {
             known: outbound::client(timeout)
                 .build()
                 .context("provider client")?,
-            entered: outbound::client_for_entered(timeout, private_addresses)
-                .build()
-                .context("provider client")?,
+            entered: entered(outbound::client_for_entered(timeout, reach.is_anywhere()))?,
+            listed: entered(outbound::client_for_listed(timeout))?,
+            reach,
             #[cfg(test)]
             stand_in: None,
         })
@@ -84,15 +100,31 @@ impl Wire {
         let client = client.build()?;
         Ok(Self {
             known: client.clone(),
-            entered: client,
+            entered: client.clone(),
+            listed: client,
+            reach: Reach::Public(Vec::new()),
             stand_in: Some(stand_in),
         })
     }
 
-    fn client(&self, destination: Destination) -> &reqwest::Client {
-        match destination {
-            Destination::Known => &self.known,
-            Destination::Entered => &self.entered,
+    /// The client that may connect to this address, or a refusal.
+    fn client(
+        &self,
+        destination: Destination,
+        address: &str,
+    ) -> Result<&reqwest::Client, RedeemError> {
+        if destination == Destination::Known {
+            return Ok(&self.known);
+        }
+        let route = url::Url::parse(address)
+            .ok()
+            .and_then(|url| self.reach.route(&url));
+        match route {
+            Some(Route::Entered) => Ok(&self.entered),
+            Some(Route::Listed) => Ok(&self.listed),
+            None => Err(RedeemError::Unavailable(
+                "the server address is not allowed".to_owned(),
+            )),
         }
     }
 
@@ -118,7 +150,9 @@ impl Wire {
         client: ClientAuthentication,
         redemption: &Redemption<'_>,
     ) -> Result<Tokens, RedeemError> {
-        let mut request = self.client(destination).post(self.address(address));
+        let mut request = self
+            .client(destination, address)?
+            .post(self.address(address));
         let secret = redemption.client_secret.expose_secret();
         let mut fields = vec![
             ("grant_type", "authorization_code"),
@@ -169,7 +203,7 @@ impl Wire {
         .map_err(|_| RedeemError::Unavailable("the access token is not usable".to_owned()))?;
         bearer.set_sensitive(true);
         let request = self
-            .client(destination)
+            .client(destination, address)?
             .get(self.address(address))
             .header("authorization", bearer);
         let (status, answer) = send(request).await?;
@@ -253,6 +287,7 @@ async fn send(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     /// The check has to be in the client that connects, not only in a function.
     #[tokio::test]
@@ -260,7 +295,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = format!("https://localhost:{}/", listener.local_addr()?.port());
         let token = SecretString::from("token");
-        let guarded = Wire::new(Duration::from_secs(1), false)?;
+        let guarded = Wire::new(Duration::from_secs(1), Reach::Public(Vec::new()), &[])?;
         let request = guarded.entered.get(&address).bearer_auth("token");
         let Err(RedeemError::Unavailable(reason)) = send(request).await else {
             anyhow::bail!("reached");
@@ -270,13 +305,101 @@ mod tests {
         let waiting = tokio::time::timeout(Duration::from_millis(50), listener.accept());
         assert!(waiting.await.is_err(), "nothing connected");
 
-        let open = Wire::new(Duration::from_secs(1), true)?;
+        let open = Wire::new(Duration::from_secs(1), Reach::Anywhere, &[])?;
         let (_, accepted) = tokio::join!(
             async { send(open.entered.get(&address)).await.is_err() },
             tokio::time::timeout(Duration::from_secs(1), listener.accept()),
         );
         assert!(accepted?.is_ok(), "the setting lifts the check");
         drop(token);
+        Ok(())
+    }
+
+    /// Naming a host opens the own network, not the machine this server runs on, and no other port.
+    #[tokio::test]
+    async fn listed_host_cannot_lead_to_this_machine() -> Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let host = format!("localhost:{port}")
+            .parse()
+            .map_err(anyhow::Error::msg)?;
+        let wire = Wire::new(Duration::from_secs(1), Reach::Public(vec![host]), &[])?;
+        for (address, expected) in [
+            (format!("https://localhost:{port}/"), "private address"),
+            ("https://localhost/".to_owned(), "private address"),
+            (format!("https://127.0.0.1:{port}/"), "not allowed"),
+            (format!("https://localhost:{}/", port ^ 1), "not allowed"),
+        ] {
+            let token = SecretString::from("token");
+            let answer: Result<serde_json::Value, _> =
+                wire.account(Destination::Entered, &address, &token).await;
+            let Err(RedeemError::Unavailable(reason)) = answer else {
+                anyhow::bail!("reached {address}");
+            };
+            assert!(reason.contains(expected), "{address}: {reason}");
+        }
+        let waiting = tokio::time::timeout(Duration::from_millis(50), listener.accept());
+        assert!(waiting.await.is_err(), "nothing connected");
+        Ok(())
+    }
+
+    /// An HTTPS server for `localhost` with an authority of its own, and that authority.
+    async fn private_server() -> Result<(u16, Vec<u8>)> {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let authority_key = rcgen::KeyPair::generate()?;
+        let mut authority = rcgen::CertificateParams::new(Vec::new())?;
+        authority.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let authority = rcgen::CertifiedIssuer::self_signed(authority, authority_key)?;
+        let key = rcgen::KeyPair::generate()?;
+        let certificate = rcgen::CertificateParams::new(vec!["localhost".to_owned()])?
+            .signed_by(&key, &authority)?;
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![certificate.der().clone()],
+                rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der())
+                    .map_err(anyhow::Error::msg)?,
+            )?;
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let Ok(mut stream) = acceptor.accept(stream).await else {
+                    continue;
+                };
+                let _ = stream.read(&mut [0; 4096]).await;
+                let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
+                let _ = stream.write_all(answer).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        Ok((port, authority.der().to_vec()))
+    }
+
+    /// The configured authority is trusted for entered addresses only, and only with the right name.
+    #[tokio::test]
+    async fn authority_counts_for_entered_addresses_only() -> Result<()> {
+        let (port, authority) = private_server().await?;
+        let authority = [reqwest::Certificate::from_der(&authority)?];
+        let trusting = Wire::new(Duration::from_secs(2), Reach::Anywhere, &authority)?;
+        let usual = Wire::new(Duration::from_secs(2), Reach::Anywhere, &[])?;
+        let address = format!("https://localhost:{port}/");
+        let ask = async |wire: &Wire, destination, address: &str| {
+            let token = SecretString::from("token");
+            wire.account::<serde_json::Value>(destination, address, &token)
+                .await
+                .is_ok()
+        };
+        assert!(ask(&trusting, Destination::Entered, &address).await);
+        assert!(!ask(&trusting, Destination::Known, &address).await);
+        assert!(!ask(&usual, Destination::Entered, &address).await);
+        let other = format!("https://127.0.0.1:{port}/");
+        assert!(!ask(&trusting, Destination::Entered, &other).await);
+        // The listed client has it too, but its own check comes first here.
+        assert!(send(trusting.listed.get(&address)).await.is_err());
         Ok(())
     }
 

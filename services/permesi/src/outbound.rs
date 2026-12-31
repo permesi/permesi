@@ -5,13 +5,17 @@
 //! address that an operator entered could otherwise make this server reach services that only it can
 //! reach, so its name must lead to public addresses only. That is checked when connecting and the
 //! checked addresses are the ones used, because a name can change its address at any time. The
-//! resolver never sees a plain IP address: whoever stores an address has to refuse those, as
-//! [`named_origin`] does.
+//! resolver never sees a plain IP address or a port: whoever stores an address or connects to one has
+//! to refuse those, as [`named_origin`] and [`Reach::route`] do.
+//!
+//! Whoever runs the servers can name single hosts of their own network that operators may enter.
+//! Operators can't, so somebody who takes over the console can't open the network.
 
 use anyhow::{Result, ensure};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    str::FromStr,
     sync::Arc,
     time::Duration,
 };
@@ -35,10 +39,103 @@ pub(crate) fn client_for_entered(
     if private_addresses {
         client(timeout)
     } else {
-        // A proxy would resolve the name itself.
-        client(timeout)
-            .dns_resolver(Arc::new(PublicOnly))
-            .no_proxy()
+        checked_client(timeout, Checked::PUBLIC)
+    }
+}
+
+/// A client for the hosts of [`PrivateHost`] only. Their names may also lead into a private network,
+/// but never to this machine or its link.
+pub(crate) fn client_for_listed(timeout: Duration) -> reqwest::ClientBuilder {
+    checked_client(timeout, Checked::LISTED)
+}
+
+fn checked_client(timeout: Duration, resolver: Checked) -> reqwest::ClientBuilder {
+    // A proxy would resolve the name itself.
+    client(timeout).dns_resolver(Arc::new(resolver)).no_proxy()
+}
+
+/// A host of the own network: its exact name and one port, 443 unless another one is given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PrivateHost {
+    name: String,
+    port: u16,
+}
+
+impl FromStr for PrivateHost {
+    type Err = String;
+
+    /// Reads `login.corp.example` or `login.corp.example:8443`. Patterns, IP addresses in any
+    /// notation and everything else that belongs to a URL are refused.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let refused = || "expected the exact name of a host, optionally with :port".to_owned();
+        let (name, port) = match text.split_once(':') {
+            Some((name, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => {
+                (name, port.parse().map_err(|_| refused())?)
+            }
+            Some(_) => return Err(refused()),
+            None => (text, 443),
+        };
+        let name = name.to_ascii_lowercase();
+        let plain = name.len() <= 253
+            && name.split('.').all(|label| {
+                (1..=63).contains(&label.len())
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            });
+        // `10.1` and `0x7f.1` are IP addresses in a URL.
+        let named = url::Host::parse(&name)
+            .is_ok_and(|host| matches!(host, url::Host::Domain(domain) if domain == name));
+        if !plain || !named || port == 0 {
+            return Err(refused());
+        }
+        Ok(Self { name, port })
+    }
+}
+
+/// Where the addresses that operators enter may lead.
+#[derive(Clone, Debug)]
+pub(crate) enum Reach {
+    /// To the public internet, and into the own network only for these hosts.
+    Public(Vec<PrivateHost>),
+    /// Everywhere, also to this machine. Nothing is checked.
+    Anywhere,
+}
+
+/// Which client may connect to an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Route {
+    /// The one of [`client_for_entered`].
+    Entered,
+    /// The one of [`client_for_listed`].
+    Listed,
+}
+
+impl Reach {
+    /// Decides whether this server may connect to an address that an operator entered or that such a
+    /// server named, and how. Ask before every request: the clients check names, but neither ports
+    /// nor plain IP addresses. A listed host counts only with exactly its port.
+    pub(crate) fn route(&self, url: &url::Url) -> Option<Route> {
+        let Self::Public(hosts) = self else {
+            return Some(Route::Entered);
+        };
+        let Some(url::Host::Domain(name)) = url.host() else {
+            return None;
+        };
+        let port = url.port_or_known_default();
+        if hosts
+            .iter()
+            .any(|host| host.name == name && Some(host.port) == port)
+        {
+            return Some(Route::Listed);
+        }
+        named_origin(url).then_some(Route::Entered)
+    }
+
+    pub(crate) const fn is_anywhere(&self) -> bool {
+        matches!(self, Self::Anywhere)
     }
 }
 
@@ -48,28 +145,54 @@ pub(crate) fn named_origin(url: &url::Url) -> bool {
     url.port().is_none() && matches!(url.host(), Some(url::Host::Domain(_)))
 }
 
-/// Resolves a name only if every address it has is public.
-struct PublicOnly;
+/// Resolves a name only if every address it has is allowed.
+struct Checked {
+    allowed: fn(IpAddr) -> bool,
+}
 
-impl Resolve for PublicOnly {
+impl Checked {
+    const PUBLIC: Self = Self { allowed: is_public };
+    const LISTED: Self = Self {
+        allowed: |address| is_public(address) || is_own_network(address),
+    };
+}
+
+impl Resolve for Checked {
     fn resolve(&self, name: Name) -> Resolving {
+        let allowed = self.allowed;
         Box::pin(async move {
             let found: Vec<SocketAddr> =
                 tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
-            require_public(found.iter().map(SocketAddr::ip))?;
+            require_all(found.iter().map(SocketAddr::ip), allowed)?;
             Ok::<Addrs, _>(Box::new(found.into_iter()))
         })
     }
 }
 
-fn require_public(addresses: impl Iterator<Item = IpAddr>) -> Result<()> {
+fn require_all(addresses: impl Iterator<Item = IpAddr>, allowed: fn(IpAddr) -> bool) -> Result<()> {
     let mut addresses = addresses.peekable();
     ensure!(addresses.peek().is_some(), "the name has no address");
     ensure!(
-        addresses.all(is_public),
+        addresses.all(allowed),
         "the name leads to a private address"
     );
     Ok(())
+}
+
+/// Whether an address belongs to a network that organizations number themselves: RFC 1918, the
+/// shared range of RFC 6598 and the unique local addresses of IPv6. Everything else that is not
+/// public, such as this machine and its link with the metadata services of clouds, is not in it.
+fn is_own_network(address: IpAddr) -> bool {
+    let v4 = |address: Ipv4Addr| {
+        let [a, b, ..] = address.octets();
+        address.is_private() || (a == 100 && (64..128).contains(&b))
+    };
+    match address {
+        IpAddr::V4(address) => v4(address),
+        IpAddr::V6(address) => address
+            .to_ipv4_mapped()
+            .map_or_else(|| address.is_unique_local(), v4),
+    }
 }
 
 /// Whether an address belongs to the public internet. Special ranges of the IANA registries
@@ -159,9 +282,143 @@ mod tests {
     #[test]
     fn one_private_address_refuses_the_name() -> Result<()> {
         let public: IpAddr = "8.8.8.8".parse()?;
-        assert!(require_public([public].into_iter()).is_ok());
-        assert!(require_public([public, "10.0.0.1".parse()?].into_iter()).is_err());
-        assert!(require_public(std::iter::empty()).is_err());
+        let check = |addresses: &[IpAddr], resolver: Checked| {
+            require_all(addresses.iter().copied(), resolver.allowed).is_ok()
+        };
+        let private: IpAddr = "10.0.0.1".parse()?;
+        let machine: IpAddr = "127.0.0.1".parse()?;
+        assert!(check(&[public], Checked::PUBLIC));
+        assert!(!check(&[public, private], Checked::PUBLIC));
+        assert!(!check(&[], Checked::PUBLIC));
+        assert!(check(&[public, private], Checked::LISTED));
+        assert!(!check(&[private, machine], Checked::LISTED));
+        assert!(!check(&[], Checked::LISTED));
+        Ok(())
+    }
+
+    #[test]
+    fn listed_host_leads_into_the_own_network_and_nowhere_else() -> Result<()> {
+        for address in [
+            "10.1.2.3",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "100.64.0.1",
+            "100.127.255.255",
+            "fc00::1",
+            "fdff::1",
+            "::ffff:10.0.0.1",
+            "8.8.8.8",
+            "2606:4700::1111",
+        ] {
+            assert!((Checked::LISTED.allowed)(address.parse()?), "{address}");
+        }
+        for address in [
+            "0.0.0.0",
+            "127.0.0.1",
+            "169.254.169.254",
+            "192.0.0.1",
+            "192.0.2.1",
+            "198.18.0.1",
+            "203.0.113.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "::127.0.0.1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "64:ff9b::a00:1",
+            "fe80::1",
+            "fec0::1",
+            "ff02::1",
+            "2001:db8::1",
+            "2002:a00:1::1",
+        ] {
+            assert!(!(Checked::LISTED.allowed)(address.parse()?), "{address}");
+        }
+        for next_to_it in ["172.32.0.1", "100.128.0.1", "11.0.0.1", "2606:4700::1111"] {
+            assert!(!is_own_network(next_to_it.parse()?), "{next_to_it}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn private_host_is_an_exact_name_with_one_port() {
+        for (text, name, port) in [
+            ("login.corp.example", "login.corp.example", 443),
+            ("Login.Corp.example:8443", "login.corp.example", 8443),
+            ("keycloak:443", "keycloak", 443),
+        ] {
+            let expected = PrivateHost {
+                name: name.to_owned(),
+                port,
+            };
+            assert_eq!(text.parse(), Ok(expected), "{text}");
+        }
+        for text in [
+            "",
+            ":443",
+            "corp.example:",
+            "corp.example:0",
+            "corp.example:65536",
+            "corp.example:+443",
+            "corp.example:443:1",
+            "*.corp.example",
+            "*",
+            ".corp.example",
+            "corp.example.",
+            "corp..example",
+            "-corp.example",
+            "corp_x.example",
+            "https://corp.example",
+            "corp.example/path",
+            "a@corp.example",
+            " corp.example",
+            "a.example,b.example",
+            "10.0.0.1",
+            "10.1",
+            "0x7f.1",
+            "2130706433",
+            "[fd00::1]",
+            "fd00::1",
+            "büro.example",
+        ] {
+            assert!(text.parse::<PrivateHost>().is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn route_needs_the_listed_name_and_port() -> Result<()> {
+        let hosts = ["a.corp.example:8443", "b.corp.example"]
+            .map(str::parse)
+            .into_iter()
+            .collect::<Result<Vec<PrivateHost>, _>>()
+            .map_err(anyhow::Error::msg)?;
+        let reach = Reach::Public(hosts);
+        for (address, route) in [
+            ("https://a.corp.example:8443/token", Some(Route::Listed)),
+            ("https://A.corp.example:8443", Some(Route::Listed)),
+            ("https://b.corp.example/x", Some(Route::Listed)),
+            ("https://b.corp.example:443", Some(Route::Listed)),
+            // Not this port, so only if it is public.
+            ("https://a.corp.example", Some(Route::Entered)),
+            ("https://c.corp.example", Some(Route::Entered)),
+            ("https://b.corp.example.", Some(Route::Entered)),
+            ("https://a.corp.example:8444", None),
+            ("https://x.a.corp.example:8443", None),
+            ("https://b.corp.example:8443", None),
+            ("https://10.0.0.1", None),
+            ("https://10.0.0.1:8443", None),
+            ("https://[fd00::1]", None),
+        ] {
+            assert_eq!(reach.route(&address.parse()?), route, "{address}");
+            let default = Reach::Public(Vec::new()).route(&address.parse()?);
+            let unlisted = named_origin(&address.parse()?).then_some(Route::Entered);
+            assert_eq!(default, unlisted, "{address}");
+            let anywhere = Reach::Anywhere.route(&address.parse()?);
+            assert_eq!(anywhere, Some(Route::Entered), "{address}");
+        }
         Ok(())
     }
 }

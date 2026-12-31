@@ -212,7 +212,7 @@ pub(crate) const DEFAULT_PROVIDER_TIMEOUT_SECONDS: u64 = 5;
 pub(crate) const DEFAULT_PROVIDER_LOGIN_TTL_SECONDS: i64 = 600;
 
 /// Limits for signing in with an outside provider. Operators enter the provider itself.
-fn provider_args() -> [Arg; 3] {
+fn provider_args() -> [Arg; 5] {
     [
         Arg::new("provider-timeout-seconds")
             .long("provider-timeout-seconds")
@@ -230,7 +230,21 @@ fn provider_args() -> [Arg; 3] {
             .long("provider-private-addresses")
             .env("PERMESI_PROVIDER_PRIVATE_ADDRESSES")
             .action(clap::ArgAction::SetTrue)
-            .help("Let the address of a sign-in provider that operators enter lead into a private network. Operators can then make this server connect to HTTPS services there"),
+            .help("Let the address of a sign-in provider that operators enter lead anywhere, also to this machine. Operators can then make this server connect to every HTTPS service it reaches. Prefer --provider-private-host"),
+        Arg::new("provider-private-host")
+            .long("provider-private-host")
+            .env("PERMESI_PROVIDER_PRIVATE_HOSTS")
+            .value_name("HOST[:PORT]")
+            .value_delimiter(',')
+            .action(clap::ArgAction::Append)
+            .value_parser(clap::value_parser!(crate::outbound::PrivateHost))
+            .help("Exact name of a sign-in server in a private network that operators may enter, with its port unless it is 443. Repeat it or separate several with commas"),
+        Arg::new("provider-ca-file")
+            .long("provider-ca-file")
+            .env("PERMESI_PROVIDER_CA_FILE")
+            .value_name("FILE")
+            .value_parser(clap::value_parser!(std::path::PathBuf))
+            .help("PEM file with certificate authorities to trust beside the usual ones, only for the sign-in servers whose address operators enter"),
     ]
 }
 

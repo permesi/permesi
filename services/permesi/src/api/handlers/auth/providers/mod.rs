@@ -45,8 +45,11 @@ use self::{
     settings::{NewPeople, Stored},
     wire::{Destination, RedeemError, Redemption, Wire},
 };
-use crate::cli::globals::GlobalArgs;
-use anyhow::{Context, Result, ensure};
+use crate::{
+    cli::globals::GlobalArgs,
+    outbound::{PrivateHost, Reach},
+};
+use anyhow::{Context, Result, anyhow, ensure};
 use axum::{
     http::{
         HeaderMap, HeaderValue, StatusCode,
@@ -57,7 +60,7 @@ use axum::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 use sqlx::{PgConnection, Row as _};
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 use utoipa::ToSchema;
 
 /// A provider that people can sign in with: a built-in one, or a server that operators added. In
@@ -316,15 +319,27 @@ struct Addresses {
 }
 
 /// Limits of a round trip, validated by the command line and again here.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Settings {
     timeout: Duration,
     ttl_seconds: i64,
-    private_addresses: bool,
+    /// Where the addresses that operators enter may lead.
+    reach: Reach,
+    /// Trusted for those addresses beside the usual authorities.
+    authorities: Vec<reqwest::Certificate>,
 }
 
+/// More private hosts than anybody needs. Every one of them is a hole in the wall.
+const MAX_PRIVATE_HOSTS: usize = 64;
+/// Far more than a bundle of the authorities of one organization.
+const MAX_AUTHORITIES_BYTES: u64 = 1024 * 1024;
+
 impl Settings {
-    /// Reads and validates the limits.
+    /// Reads and validates the limits, and reads the file with the authorities.
+    ///
+    /// # Errors
+    /// Returns an error for a limit out of range, both ways to open private networks at once, and
+    /// a file that holds no usable certificate.
     pub(crate) fn from_matches(matches: &clap::ArgMatches) -> Result<Self> {
         let timeout = matches
             .get_one::<u64>("provider-timeout-seconds")
@@ -332,14 +347,37 @@ impl Settings {
         let ttl = matches
             .get_one::<i64>("provider-login-ttl-seconds")
             .context("--provider-login-ttl-seconds is missing")?;
-        Self::new(
-            *timeout,
-            *ttl,
-            matches.get_flag("provider-private-addresses"),
-        )
+        let hosts: Vec<PrivateHost> = matches
+            .get_many("provider-private-host")
+            .map_or_default(|hosts| hosts.cloned().collect());
+        ensure!(
+            hosts.len() <= MAX_PRIVATE_HOSTS,
+            "--provider-private-host takes at most {MAX_PRIVATE_HOSTS} hosts"
+        );
+        let reach = if matches.get_flag("provider-private-addresses") {
+            // The list would look like a limit and be none.
+            ensure!(
+                hosts.is_empty(),
+                "--provider-private-addresses opens every address: remove it to use --provider-private-host"
+            );
+            Reach::Anywhere
+        } else {
+            Reach::Public(hosts)
+        };
+        let authorities = matches
+            .get_one::<std::path::PathBuf>("provider-ca-file")
+            .map(|file| authorities(file).context("--provider-ca-file"))
+            .transpose()?
+            .unwrap_or_default();
+        Self::new(*timeout, *ttl, reach, authorities)
     }
 
-    fn new(timeout_seconds: u64, ttl_seconds: i64, private_addresses: bool) -> Result<Self> {
+    fn new(
+        timeout_seconds: u64,
+        ttl_seconds: i64,
+        reach: Reach,
+        authorities: Vec<reqwest::Certificate>,
+    ) -> Result<Self> {
         ensure!(
             (1..=10).contains(&timeout_seconds) && (60..=3600).contains(&ttl_seconds),
             "invalid limits for signing in with a provider"
@@ -347,7 +385,8 @@ impl Settings {
         Ok(Self {
             timeout: Duration::from_secs(timeout_seconds),
             ttl_seconds,
-            private_addresses,
+            reach,
+            authorities,
         })
     }
 
@@ -356,9 +395,38 @@ impl Settings {
         Self {
             timeout: Duration::from_secs(crate::cli::commands::DEFAULT_PROVIDER_TIMEOUT_SECONDS),
             ttl_seconds: crate::cli::commands::DEFAULT_PROVIDER_LOGIN_TTL_SECONDS,
-            private_addresses: false,
+            reach: Reach::Public(Vec::new()),
+            authorities: Vec::new(),
         }
     }
+}
+
+/// Reads the certificates of a PEM file. One that can't be used is an error, and so is a file
+/// without any: ignoring it would only show when somebody tries to sign in.
+fn authorities(file: &Path) -> Result<Vec<reqwest::Certificate>> {
+    use rustls::pki_types::{CertificateDer, pem::PemObject as _};
+    use std::io::Read as _;
+    let mut pem = Vec::new();
+    std::fs::File::open(file)
+        .context("cannot open the file")?
+        .take(MAX_AUTHORITIES_BYTES + 1)
+        .read_to_end(&mut pem)
+        .context("cannot read the file")?;
+    ensure!(
+        u64::try_from(pem.len())? <= MAX_AUTHORITIES_BYTES,
+        "the file is too long"
+    );
+    let mut usable = rustls::RootCertStore::empty();
+    let mut authorities = Vec::new();
+    for certificate in CertificateDer::pem_slice_iter(&pem) {
+        let certificate = certificate.map_err(|_| anyhow!("the file is not valid PEM"))?;
+        authorities.push(reqwest::Certificate::from_der(&certificate)?);
+        usable
+            .add(certificate)
+            .map_err(|_| anyhow!("a certificate can't be used"))?;
+    }
+    ensure!(!authorities.is_empty(), "the file has no certificate");
+    Ok(authorities)
 }
 
 /// What every replica needs to talk to the providers. It holds no provider secret.
@@ -380,7 +448,11 @@ impl Providers {
     ) -> Result<Self> {
         Ok(Self {
             issuer,
-            wire: Wire::new(settings.timeout, settings.private_addresses)?,
+            wire: Wire::new(
+                settings.timeout,
+                settings.reach.clone(),
+                &settings.authorities,
+            )?,
             settings,
             globals,
             subject_key,
@@ -392,7 +464,7 @@ impl Providers {
     pub(crate) fn for_tests(globals: GlobalArgs, stand_in: String) -> Result<Self> {
         let mut providers = Self::new(
             "https://issuer.test".to_owned(),
-            Settings::new(1, 600, false)?,
+            Settings::new(1, 600, Reach::Public(Vec::new()), Vec::new())?,
             globals,
             super::SubjectKey::derive(&[9; 32])?,
         )?;
@@ -485,13 +557,12 @@ impl Providers {
         )
     }
 
-    /// Whether operators can enter this server: an exact HTTPS origin, and by default one with a
-    /// name on the usual port. Where the name leads to is checked with every connection.
+    /// Whether operators can enter this server: an exact HTTPS origin, with a name on the usual port
+    /// unless whoever runs this server allows more. Where the name leads to is checked with every connection.
     fn accepts_address(&self, address: &str) -> bool {
         address.len() <= MAX_ADDRESS_BYTES
             && crate::oauth::config::parse_issuer(address).is_ok()
-            && (self.settings.private_addresses
-                || url::Url::parse(address).is_ok_and(|url| crate::outbound::named_origin(&url)))
+            && url::Url::parse(address).is_ok_and(|url| self.settings.reach.route(&url).is_some())
     }
 
     /// Exchanges a code and returns whose account at the provider it is.

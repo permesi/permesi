@@ -233,7 +233,7 @@ fn build_app_config(args: &Args, openbao_addr: String) -> api::AppConfig {
 
     auth_config.password_reset = args.password_reset;
     auth_config.human_check.clone_from(&args.human_check);
-    auth_config.providers = args.providers;
+    auth_config.providers.clone_from(&args.providers);
     tracing::info!(
         configured = args.human_check.is_some(),
         "human check on signup, resend and password reset"

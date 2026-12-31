@@ -8,7 +8,7 @@ const SWITCH: &str = "/v1/auth/admin/email-registration";
 const PUBLIC: &str = "/v1/auth/settings";
 
 impl Lab {
-    async fn elevate(&self) -> Result<()> {
+    pub(super) async fn elevate(&self) -> Result<()> {
         self.run(
             "INSERT INTO platform_operator_elevations (session_id,operator_revision,expires_at)
              SELECT s.id,o.token_revision,NOW()+INTERVAL '5 minutes'
@@ -18,13 +18,13 @@ impl Lab {
         .await
     }
 
-    async fn turn(&self, enabled: bool) -> Result<(StatusCode, Value)> {
+    pub(super) async fn turn(&self, enabled: bool) -> Result<(StatusCode, Value)> {
         self.send("PUT", SWITCH, Some(json!({ "enabled": enabled })))
             .await
     }
 
     /// Whether the console may offer to turn it off.
-    async fn can_turn_off(&self) -> Result<bool> {
+    pub(super) async fn can_turn_off(&self) -> Result<bool> {
         let (status, body) = self.send("GET", SWITCH, None).await?;
         assert_eq!(status, StatusCode::OK, "{body}");
         let open = body

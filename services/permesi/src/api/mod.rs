@@ -308,7 +308,7 @@ fn build_auth_state(
     let auth_config = &config.auth;
     let providers = auth::providers::Providers::new(
         config.oauth.issuer.clone(),
-        auth_config.providers,
+        auth_config.providers.clone(),
         globals.clone(),
         auth::SubjectKey::derive(&secrets.opaque_server_seed)?,
     )?;

@@ -5,13 +5,18 @@ use super::*;
 const ADDED: &str = "oidc_ab";
 const UNKNOWN: &str = "nope";
 
-/// Turned on in the database, with a connected account: more than any route can store.
+/// Turned on in the database, open to anyone, with a rule and connected accounts: more than any route
+/// can store.
 async fn added_by_hand(lab: &Lab) -> Result<()> {
     lab.run(
         "INSERT INTO identity_providers (provider,client_id,client_secret,enabled,address,name,domains,
-             authorization_endpoint,token_endpoint,jwks_uri,client_auth,names_issuer,pairwise,discovered_at)
+             authorization_endpoint,token_endpoint,jwks_uri,client_auth,names_issuer,pairwise,discovered_at,new_people)
          VALUES ('oidc_ab','client','vault:v1:x',TRUE,'https://a.example','Example',ARRAY['company.example'],
-             'https://a.example/auth','https://a.example/token','https://a.example/keys','basic',FALSE,FALSE,NOW())",
+             'https://a.example/auth','https://a.example/token','https://a.example/keys','basic',FALSE,FALSE,NOW(),'anyone')",
+    )
+    .await?;
+    lab.run(
+        "INSERT INTO entry_rules (provider,kind,value) VALUES ('oidc_ab','domain','company.example')",
     )
     .await?;
     lab.run(
@@ -70,10 +75,28 @@ async fn added_server_is_as_unknown_as_any_other_text() -> Result<()> {
             "SELECT count(*) FROM users WHERE NOT EXISTS (SELECT FROM user_identities WHERE user_id=users.id)",
         ),
         (0, "SELECT count(*) FROM provider_exchanges"),
-        (0, "SELECT count(*) FROM entry_rules"),
+        (1, "SELECT count(*) FROM entry_rules"),
     ] {
         assert_eq!(lab.count(table).await?, count, "{table}");
     }
     assert_eq!(lab.calls_to_google().await, 0);
+    Ok(())
+}
+
+/// Registration with email must not close while the only provider that looks open can't be used.
+#[tokio::test]
+async fn added_server_does_not_count_as_a_way_in() -> Result<()> {
+    let lab = Lab::new().await?;
+    lab.elevate().await?;
+    added_by_hand(&lab).await?;
+    assert!(!lab.can_turn_off().await?);
+    let (status, body) = lab.turn(false).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("no_provider_for_new_people"));
+
+    // A built-in provider with the same settings does.
+    lab.run("UPDATE identity_providers SET new_people='anyone' WHERE provider='google'")
+        .await?;
+    assert!(lab.can_turn_off().await?);
     Ok(())
 }

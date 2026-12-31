@@ -134,8 +134,22 @@ exchange supplies the access token. The `sub` in the response must exactly match
 
 For GitLab and Permesi an operator enters the address: `https://` and a name, without a port or path. Permesi connects to it
 only when the name leads to public addresses, checks this for every connection, and never follows a redirect. Otherwise an
-operator could make the server reach services that only it can reach. If your GitLab or Permesi is inside of your own network, set
-`--provider-private-addresses`; ports and plain IP addresses are allowed then too. TLS is always verified.
+operator could make the server reach services that only it can reach.
+
+If your GitLab or Permesi is inside of your own network, whoever runs this server names it, because operators must not be able to
+open the network themselves:
+
+- `--provider-private-host=login.corp.example:8443` allows exactly this name with exactly this port, or 443 without one. Repeat
+  it for more, or separate them with commas in `PERMESI_PROVIDER_PRIVATE_HOSTS`. The name may then lead to the private ranges
+  `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` and `fc00::/7`. It can never lead to the machine itself or to
+  link-local addresses, where clouds offer their metadata. Patterns and IP addresses are refused.
+- `--provider-private-addresses` is the older option. It opens every address, port and IP address, also on the machine
+  itself, for every server that operators enter. Prefer the list. Permesi doesn't start with both.
+
+TLS is always verified, and nothing turns that off. If the certificate comes from your own authority, put the certificate of that
+authority into a PEM file and set `--provider-ca-file`. It is trusted beside the usual authorities, for entered addresses only: not for
+Google or another provider with a fixed address, OpenBao or mail. Permesi reads the file when it starts, and
+doesn't start if it has no usable certificate. Restart it after changing the file.
 
 The address can't change while people are connected, because another server could give the same identifier to somebody else.
 
@@ -339,7 +353,9 @@ If the provider itself shows an error about the redirect URI, the return address
 | --- | --- | --- |
 | `--provider-timeout-seconds` / `PERMESI_PROVIDER_TIMEOUT_SECONDS` | `5` (1–10) | How long to wait for the provider |
 | `--provider-login-ttl-seconds` / `PERMESI_PROVIDER_LOGIN_TTL_SECONDS` | `600` (60–3600) | How long somebody may take at the provider |
-| `--provider-private-addresses` / `PERMESI_PROVIDER_PRIVATE_ADDRESSES` | off | Let an entered server address lead into a private network |
+| `--provider-private-addresses` / `PERMESI_PROVIDER_PRIVATE_ADDRESSES` | off | Let an entered server address lead everywhere, also into every private network. Prefer the next one |
+| `--provider-private-host` / `PERMESI_PROVIDER_PRIVATE_HOSTS` | none (up to 64) | Exact hosts in a private network that operators may enter, with a port unless it is 443 |
+| `--provider-ca-file` / `PERMESI_PROVIDER_CA_FILE` | none | PEM file with more certificate authorities for entered addresses |
 
 Starting, and returning with the cookie of a round trip, count against the network limit `provider_login`, which grows and can be raised like the
 one for passwords. One network can hold only its share of pending sign-ins, and the oldest one goes when there are too
