@@ -1,5 +1,16 @@
 -- Genesis schema verification. It only reads, so it can run at any time as the schema owner, also
 -- while Genesis is serving.
+--
+-- The revision is the only row it reads. With `catalog_only` set it looks at system catalogs only.
+
+\if :{?catalog_only}
+\else
+DO $$ BEGIN
+    IF (SELECT max(revision) FROM public.schema_revisions) IS DISTINCT FROM 1 THEN
+        RAISE EXCEPTION 'unexpected Genesis schema revision';
+    END IF;
+END $$;
+\endif
 
 DO $$
 DECLARE
@@ -8,9 +19,6 @@ DECLARE
     owner OID;
     object REGCLASS;
 BEGIN
-    IF (SELECT max(revision) FROM public.schema_revisions) IS DISTINCT FROM 1 THEN
-        RAISE EXCEPTION 'unexpected Genesis schema revision';
-    END IF;
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_partitioned_table
             WHERE partrelid = 'public.tokens'::regclass AND partstrat = 'r')
         OR NOT EXISTS (SELECT FROM pg_catalog.pg_constraint WHERE conrelid = 'public.tokens'::regclass

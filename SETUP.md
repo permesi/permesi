@@ -167,6 +167,16 @@ PostgreSQL 19 warns at login when a role's password expires within `password_exp
     psql "postgres://<admin>@<host>:5432/postgres" -v ON_ERROR_STOP=1 -f db/sql/check.sql
     ```
 
+    This reads system catalogs only and works at any time, also after OpenBao has rotated the owner
+    passwords. On the first install, run steps 3 and 4 in the subshell of step 1, after the bootstrap
+    `psql` command. The temporary passfile is still there, so the owners can sign in for the full check,
+    which includes the recorded schema revision:
+
+    ```sh
+    psql -X --no-password -U "$DB_ADMIN" -d postgres -v ON_ERROR_STOP=1 -f db/sql/cron_jobs.sql
+    psql -X --no-password -U "$DB_ADMIN" -d postgres -v ON_ERROR_STOP=1 -v owner_login=1 -f db/sql/check.sql
+    ```
+
 5.  **Verify OpenBao DB connectivity** (after OpenTofu applies):
 
     ```sh
@@ -325,7 +335,13 @@ sudo dnf install pg_cron_19
 ```
 shared_preload_libraries = 'pg_cron'
 cron.database_name = 'postgres'
+# The directory of the Unix socket, see SHOW unix_socket_directories;
+cron.host = '/var/run/postgresql'
 ```
+
+   Without `cron.host` the jobs connect to `localhost` over TCP, where the `peer` rules described in
+   `db/sql/cron_jobs.sql` do not apply, and every run ends with `connection failed`. Set up those rules
+   in `pg_ident.conf` and `pg_hba.conf` as well.
 
 3. Restart Postgres (example):
 
@@ -341,6 +357,14 @@ sudo systemctl restart postgresql
 
 ```sh
 psql "postgres://<admin>@<host>:5432/postgres" -v ON_ERROR_STOP=1 -f db/sql/cron_jobs.sql
+```
+
+6. The jobs run shortly after midnight in the time zone `SHOW cron.timezone` prints. Look at the
+   result the next day, also after you add a pair; each job should say `succeeded`:
+
+```sql
+SELECT jobname, status, return_message, start_time
+FROM cron.job_run_details JOIN cron.job USING (jobid) ORDER BY start_time DESC LIMIT 10;
 ```
 
 If `pg_cron` is not enabled, you can run the maintenance functions from system cron or manually.

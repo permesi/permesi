@@ -10,6 +10,7 @@
 --
 -- Requirements:
 --   - cron.database_name = 'postgres'
+--   - cron.host = the directory of the Unix socket, for the peer rules below; the default is TCP
 --   - pg_cron installed and listed in shared_preload_libraries
 --   - genesis/permesi databases and openbao_* roles already created
 --

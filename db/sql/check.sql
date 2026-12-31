@@ -10,6 +10,9 @@
 --   - Genesis/Permesi schemas and key functions exist
 --
 -- `-v instance=<name>` checks a further instance; see instance.sql.
+-- `-v owner_login=1` signs in as the owner of each database for the checks inside it, and also
+-- checks the recorded schema revision. It needs the passwords of both owners, so use it before
+-- OpenBao rotates them. Without it the administrator looks at system catalogs only.
 
 \set ON_ERROR_STOP 1
 \ir instance.sql
@@ -111,7 +114,14 @@ END;
 $$;
 
 \echo 'Checking genesis schema...'
+\if :{?owner_login}
+\connect :genesis_db :genesis_owner
+\else
+\set catalog_only 1
 \connect :genesis_db
+\endif
+SET search_path = pg_catalog, pg_temp;
+SET quote_all_identifiers = off;
 
 DO $$
 BEGIN
@@ -129,7 +139,13 @@ $$;
 \ir verify_genesis.sql
 
 \echo 'Checking permesi schema...'
+\if :{?owner_login}
+\connect :permesi_db :permesi_owner
+\else
 \connect :permesi_db
+\endif
+SET search_path = pg_catalog, pg_temp;
+SET quote_all_identifiers = off;
 
 DO $$
 BEGIN
@@ -197,4 +213,8 @@ BEGIN
 END;
 $$;
 
+\if :{?owner_login}
 \echo 'Check complete.'
+\else
+\echo 'Check complete, without the schema revision recorded in the Genesis database: that needs -v owner_login=1. Genesis checks it at every start.'
+\endif

@@ -24,7 +24,8 @@
 - `instance.sql` — names of the databases and roles a run is about. `-v instance=<name>` makes
   `00_init.sql`, `cron_jobs.sql` and `check.sql` work on a [second instance](../../docs/second-instance.md).
 - `cron_jobs.sql` — **only place** where pg_cron jobs are registered (run against `postgres`).
-- `check.sql` — post-bootstrap verification (run against `postgres`).
+- `check.sql` — post-bootstrap verification (run against `postgres`). The administrator reads system
+  catalogs only; `-v owner_login=1` lets the owners check their own databases as well.
 - `reset_all.sql` — destructive reset for dev/test (run against `postgres`).
 
 Run the shipped `00_init.sql` with PostgreSQL 19 `psql` as the cluster
