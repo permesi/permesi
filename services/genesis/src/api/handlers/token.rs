@@ -367,34 +367,18 @@ mod tests {
         Ok(())
     }
 
-    #[derive(Clone, Default)]
-    struct Captured(Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Captured {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            if let Ok(mut buffer) = self.0.lock() {
-                buffer.extend_from_slice(bytes);
-            }
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     #[test]
     fn unknown_client_is_warned_about_a_limited_number_of_times() -> Result<()> {
-        let captured = Captured::default();
-        let writer = captured.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .with_max_level(tracing::Level::WARN)
-            .with_writer(move || writer.clone())
-            .finish();
+        let recording = test_support::logs::Recording::new(|sink| {
+            tracing_subscriber::fmt()
+                .json()
+                .with_max_level(tracing::Level::WARN)
+                .with_writer(move || sink.clone())
+                .finish()
+        });
         let limit = WarningLimit::new(3, Duration::from_secs(60));
         let (unknown, address) = (Uuid::new_v4(), IpAddr::from([203, 0, 113, 10]));
-        tracing::subscriber::with_default(subscriber, || {
+        tracing::dispatcher::with_default(&recording.subscriber(), || {
             for _ in 0..50 {
                 let refused = refuse_unknown_client(&limit, unknown, Some(address));
                 assert_eq!(
@@ -403,11 +387,7 @@ mod tests {
                 );
             }
         });
-        let bytes = captured
-            .0
-            .lock()
-            .map_or_else(|_| Vec::new(), |buffer| buffer.clone());
-        let lines = String::from_utf8(bytes)?;
+        let lines = recording.text("Unknown client ID refused")?;
         assert_eq!(lines.lines().count(), 3, "{lines}");
         for line in lines.lines() {
             let entry: serde_json::Value = serde_json::from_str(line)?;

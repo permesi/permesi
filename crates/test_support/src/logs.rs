@@ -10,6 +10,10 @@
 //! a callsite first registered in such a race can be cached as disabled. A hygiene test
 //! must never pass because nothing was captured, so the operation is repeated, with the
 //! cache rebuilt each time, until a line the caller knows must appear has been seen.
+//!
+//! A test that cannot repeat its operation, or needs a subscriber of its own, uses
+//! [`Recording`] instead. It avoids the race: only while a single subscriber exists does
+//! `tracing` ask the thread that reaches a callsite first and remember the answer for all.
 
 use std::{
     future::Future,
@@ -17,11 +21,56 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tracing::instrument::WithSubscriber;
+use tracing::{Dispatch, instrument::WithSubscriber, subscriber::NoSubscriber};
 use tracing_subscriber::fmt::format::FmtSpan;
 
-#[derive(Clone)]
-struct Sink(Arc<Mutex<Vec<u8>>>);
+/// Collects what a subscriber writes.
+#[derive(Clone, Default)]
+pub struct Sink(Arc<Mutex<Vec<u8>>>);
+
+/// Records what one subscriber writes, also while other tests reach the same callsites on threads
+/// where nobody listens.
+pub struct Recording {
+    sink: Sink,
+    subscriber: Dispatch,
+    /// With a second one `tracing` asks all subscribers, whichever thread comes first.
+    _other: Dispatch,
+}
+
+impl Recording {
+    /// `subscriber` builds the subscriber around the writer it is given.
+    pub fn new<S: Into<Dispatch>>(subscriber: impl FnOnce(Sink) -> S) -> Self {
+        let sink = Sink::default();
+        let other = Dispatch::new(NoSubscriber::default());
+        let subscriber = subscriber(sink.clone()).into();
+        tracing::callsite::rebuild_interest_cache();
+        Self {
+            sink,
+            subscriber,
+            _other: other,
+        }
+    }
+
+    /// For [`WithSubscriber::with_subscriber`] or [`tracing::dispatcher::with_default`].
+    #[must_use]
+    pub fn subscriber(&self) -> Dispatch {
+        self.subscriber.clone()
+    }
+
+    /// Everything written so far.
+    ///
+    /// # Errors
+    /// Returns an error if `marker`, which the recorded code always writes, is missing. So a check
+    /// that something is not in the text never passes because there is no text.
+    pub fn text(&self, marker: &str) -> anyhow::Result<String> {
+        let text = text(&self.sink.0);
+        anyhow::ensure!(
+            text.contains(marker),
+            "expected log marker {marker:?} was never captured"
+        );
+        Ok(text)
+    }
+}
 
 impl io::Write for Sink {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -88,4 +137,34 @@ where
         "expected log marker {marker:?} was never captured"
     );
     Ok(logs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recording_sees_events_that_another_thread_reaches_first() -> anyhow::Result<()> {
+        fn event() {
+            tracing::info!("reached twice");
+        }
+        let recording = Recording::new(|sink| {
+            tracing_subscriber::fmt()
+                .with_writer(move || sink.clone())
+                .finish()
+        });
+        assert!(recording.text("reached twice").is_err());
+        std::thread::spawn(event)
+            .join()
+            .map_err(|_| anyhow::anyhow!("the other thread failed"))?;
+        tracing::dispatcher::with_default(&recording.subscriber(), event);
+        assert_eq!(
+            recording
+                .text("reached twice")?
+                .matches("reached twice")
+                .count(),
+            1
+        );
+        Ok(())
+    }
 }

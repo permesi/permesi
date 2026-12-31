@@ -632,26 +632,13 @@ async fn token_exchange_production_tracing_excludes_bearer_material() -> Result<
     let redirect = f.decide(&page, "allow", "").await?;
     let code = parameter(redirect.location.as_deref().context("callback")?, "code")?;
     let client = f.client.to_string();
-    let output = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let sink = LogSink(output.clone());
-    let subscriber = Arc::new(
-        tracing_subscriber::fmt()
-            .without_time()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::TRACE)
-            .with_writer(move || sink.clone())
-            .finish(),
-    );
+    let recording = trace_recording();
+    let subscriber = recording.subscriber();
     let (status, body) = exchange(&f.router, &fields(&code, &client, REDIRECT, VERIFIER), None)
         .with_subscriber(subscriber)
         .await?;
     assert_eq!(status, StatusCode::OK);
-    let logs = String::from_utf8(
-        output
-            .lock()
-            .map_err(|_| anyhow::anyhow!("log capture failed"))?
-            .clone(),
-    )?;
+    let logs = recording.text("http.request")?;
     for secret in [
         &code,
         VERIFIER,

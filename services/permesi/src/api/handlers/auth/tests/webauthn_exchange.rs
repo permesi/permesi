@@ -12,21 +12,6 @@ use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential, Web
 
 const ORIGIN: &str = "https://example.com";
 
-#[derive(Clone)]
-struct TraceSink(Arc<std::sync::Mutex<Vec<u8>>>);
-impl std::io::Write for TraceSink {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .map_err(|_| std::io::Error::other("capture poisoned"))?
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 /// Actual success/replay/capacity/outage events have fixed dimensions and disclose no state/subject.
 #[tokio::test]
 async fn webauthn_outcome_tracing_excludes_protocol_state_and_subjects() -> Result<()> {
@@ -46,10 +31,8 @@ async fn webauthn_outcome_tracing_excludes_protocol_state_and_subjects() -> Resu
         1000,
     )?
     .with_policy(policy);
-    let output = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let sink = TraceSink(output.clone());
-    let json_sink = sink.clone();
-    let subscriber = Arc::new(
+    let recording = test_support::logs::Recording::new(|sink| {
+        let json_sink = sink.clone();
         tracing_subscriber::fmt()
             .without_time()
             .with_ansi(false)
@@ -58,8 +41,9 @@ async fn webauthn_outcome_tracing_excludes_protocol_state_and_subjects() -> Resu
             .with(service_utils::logging::fmt_layer(
                 service_utils::logging::LogFormat::Json,
                 move || json_sink.clone(),
-            )),
-    );
+            ))
+    });
+    let subscriber = recording.subscriber();
     let binding = || Binding {
         purpose: Purpose::PasskeyLogin,
         origin: ORIGIN,
@@ -100,11 +84,7 @@ async fn webauthn_outcome_tracing_excludes_protocol_state_and_subjects() -> Resu
             .await
             .is_err()
     );
-    let bytes = output
-        .lock()
-        .map_err(|_| anyhow!("capture poisoned"))?
-        .clone();
-    let logs = std::str::from_utf8(&bytes)?;
+    let logs = recording.text("authentication exchange outcome")?;
     for value in [
         "authentication exchange outcome",
         r#""fields":{"#,

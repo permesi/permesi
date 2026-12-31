@@ -177,31 +177,12 @@ async fn newcomers_need_an_operator_who_lets_them_in() -> Result<()> {
 /// Runs one sign-in and returns the line that says why it was refused. Another thread, where nobody
 /// reads the log, refuses the same sign-in first, as other tests do at any time.
 async fn logged_refusal(lab: &Arc<Lab>, subject: &str, about: &Value) -> Result<String> {
-    use std::{io, sync::Mutex};
     use tracing::instrument::WithSubscriber as _;
-    #[derive(Clone, Default)]
-    struct Log(Arc<Mutex<Vec<u8>>>);
-    impl io::Write for Log {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            let mut log = self.0.lock().map_err(|_| io::ErrorKind::Other)?;
-            log.extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let log = Log::default();
-    let writer = log.clone();
-    // While only one subscriber exists, tracing asks the thread that logs an event first whether anybody
-    // wants it, and remembers the answer for all threads. With a second one it asks both of them.
-    let [subscriber, _second] = [writer.clone(), writer].map(|writer| {
-        tracing::Dispatch::new(
-            tracing_subscriber::fmt()
-                .with_ansi(false)
-                .with_writer(move || writer.clone())
-                .finish(),
-        )
+    let recording = test_support::logs::Recording::new(|sink| {
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish()
     });
     let expected = if about.get("email").is_none() {
         "no_new_people"
@@ -211,10 +192,9 @@ async fn logged_refusal(lab: &Arc<Lab>, subject: &str, about: &Value) -> Result<
     let (elsewhere, who, said) = (Arc::clone(lab), subject.to_owned(), about.clone());
     tokio::spawn(async move { elsewhere.refused_entry(&who, &said, expected).await }).await??;
     lab.refused_entry(subject, about, expected)
-        .with_subscriber(subscriber)
+        .with_subscriber(recording.subscriber())
         .await?;
-    let written = log.0.lock().map_err(|_| anyhow!("log"))?.clone();
-    let written = String::from_utf8(written)?;
+    let written = recording.text("refused, ")?;
     let mut lines = written.lines().filter(|line| line.contains("refused, "));
     let line = lines.next().context("no reason in the log")?.to_owned();
     assert_eq!(lines.next(), None, "more than one reason");

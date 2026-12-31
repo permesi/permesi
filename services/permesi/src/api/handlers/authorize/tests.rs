@@ -1263,20 +1263,16 @@ async fn authorize_rate_limits_are_shared_and_separate_from_login() -> Result<()
     Ok(())
 }
 
-/// Captures production trace output without printing credentials from test requests.
-#[derive(Clone)]
-struct LogSink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-impl std::io::Write for LogSink {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .map_err(|_| std::io::Error::other("log lock poisoned"))?
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
+/// Records everything that production tracing would write at its highest level.
+fn trace_recording() -> test_support::logs::Recording {
+    test_support::logs::Recording::new(|sink| {
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || sink.clone())
+            .finish()
+    })
 }
 
 #[tokio::test]
@@ -1284,16 +1280,8 @@ async fn authorize_production_tracing_excludes_raw_codes_verifiers_and_cookies()
     use tracing::instrument::WithSubscriber;
     let mut f = Fixture::new().await?;
     f.router = service_utils::request_id::with_request_correlation(f.router);
-    let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let sink = LogSink(output.clone());
-    let subscriber = Arc::new(
-        tracing_subscriber::fmt()
-            .without_time()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::TRACE)
-            .with_writer(move || sink.clone())
-            .finish(),
-    );
+    let recording = trace_recording();
+    let subscriber = recording.subscriber();
     let code = f.issue().with_subscriber(subscriber.clone()).await?;
     assert!(
         f.redeem(&f.pool, &code, f.client, REDIRECT, VERIFIER)
@@ -1313,12 +1301,7 @@ async fn authorize_production_tracing_excludes_raw_codes_verifiers_and_cookies()
     }
     .with_subscriber(subscriber.clone())
     .await?;
-    let logs = String::from_utf8(
-        output
-            .lock()
-            .map_err(|_| anyhow::anyhow!("log lock poisoned"))?
-            .clone(),
-    )?;
+    let logs = recording.text("http.request")?;
     for secret in [
         &code,
         &f.token,
@@ -1327,7 +1310,6 @@ async fn authorize_production_tracing_excludes_raw_codes_verifiers_and_cookies()
     ] {
         assert!(!logs.contains(secret));
     }
-    assert!(logs.contains("http.request"));
     assert!(logs.contains("sqlstate_class=\"22\""));
     assert!(!logs.contains("sensitive_database_value"));
     Ok(())

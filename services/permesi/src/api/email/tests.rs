@@ -450,24 +450,12 @@ async fn outbox_runtime_login_and_schema_reapplication_preserve_claims() -> Resu
 /// the error text holds.
 #[tokio::test]
 async fn storage_failure_is_logged_with_its_kind_and_without_its_text() -> Result<()> {
-    #[derive(Clone, Default)]
-    struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
-    impl std::io::Write for Log {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            let mut log = self.0.lock().map_err(|_| std::io::ErrorKind::Other)?;
-            log.extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let log = Log::default();
-    let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
+    let recording = test_support::logs::Recording::new(|sink| {
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish()
+    });
     let mut config = fixtures::delivery(1)?;
     config.database_timeout_ms = 7;
     let Err(late) = bounded(&config, std::future::pending::<Result<()>>()).await else {
@@ -484,7 +472,7 @@ async fn storage_failure_is_logged_with_its_kind_and_without_its_text() -> Resul
     let Err(step) = storage::maintain(&pool, &config).await else {
         anyhow::bail!("expected no connection for the step");
     };
-    tracing::subscriber::with_default(subscriber, || {
+    tracing::dispatcher::with_default(&recording.subscriber(), || {
         let timed_out = anyhow::Error::new(sqlx::Error::PoolTimedOut).context("alice@example.com");
         report_storage_failure(Purpose::PasswordReset, 1, &timed_out);
         let other = anyhow::anyhow!("no key for alice@example.com");
@@ -498,7 +486,7 @@ async fn storage_failure_is_logged_with_its_kind_and_without_its_text() -> Resul
         report_storage_failure(Purpose::Verification, 1, &waiting);
         report_storage_failure(Purpose::SecurityNotice, 1, &step);
     });
-    let written = String::from_utf8(log.0.lock().map_err(|_| anyhow::anyhow!("log"))?.clone())?;
+    let written = recording.text("password_reset")?;
     let lines: Vec<&str> = written.lines().collect();
     let [first, second, third, fourth, fifth] = lines[..] else {
         anyhow::bail!("expected five lines: {written}");

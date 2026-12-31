@@ -897,16 +897,8 @@ async fn refresh_production_tracing_excludes_original_and_successor_bearers() ->
     use tracing::instrument::WithSubscriber as _;
     let mut t = TokenFixture::new().await?;
     t.f.router = service_utils::request_id::with_request_correlation(t.f.router.clone());
-    let output = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let sink = LogSink(output.clone());
-    let subscriber = Arc::new(
-        tracing_subscriber::fmt()
-            .without_time()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::TRACE)
-            .with_writer(move || sink.clone())
-            .finish(),
-    );
+    let recording = trace_recording();
+    let subscriber = recording.subscriber();
     let first = issue(&t).with_subscriber(subscriber.clone()).await?;
     let original = first["refresh_token"].as_str().context("refresh")?;
     let (status, next) = refresh(&t.f.router, t.f.client, original, None)
@@ -920,12 +912,7 @@ async fn refresh_production_tracing_excludes_original_and_successor_bearers() ->
             .0,
         StatusCode::BAD_REQUEST
     );
-    let logs = String::from_utf8(
-        output
-            .lock()
-            .map_err(|_| anyhow::anyhow!("log capture failed"))?
-            .clone(),
-    )?;
+    let logs = recording.text("http.request")?;
     for secret in [
         original,
         next["refresh_token"].as_str().context("successor")?,
