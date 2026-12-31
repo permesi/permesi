@@ -22,7 +22,7 @@ use crate::{
     oauth::{
         application,
         machines::{
-            Error,
+            Error, MAX_MACHINES,
             manage::{self, Change, Scopes},
         },
         service::ApplicationContext,
@@ -53,6 +53,12 @@ impl IntoResponse for Error {
             Self::TwoValidSecrets => (
                 "two_valid_secrets",
                 "Two secrets are valid. End one first.".to_owned(),
+            ),
+            Self::Limit => (
+                "machine_limit",
+                format!(
+                    "The application has {MAX_MACHINES} machines. Delete one that is not used any more."
+                ),
             ),
             Self::Stopped => (
                 "machine_stopped",
@@ -140,7 +146,7 @@ pub(crate) async fn list_machines(
         (status = 401, description = "Missing or invalid full session, or `reauthentication_required`: the sign-in is too old."),
         (status = 403, description = "Enabled platform operator and trusted origin required."),
         (status = 404, description = "Application not found."),
-        (status = 409, description = "A machine with this name exists, or `scope_shared_with_people`: a client has one of the added scopes too and `shared_with_people` is not set."),
+        (status = 409, description = "A machine with this name exists, `machine_limit`: the application has 5,000 machines that are not deleted, or `scope_shared_with_people`: a client has one of the added scopes too and `shared_with_people` is not set."),
         (status = 415, description = "JSON content type required."),
         (status = 422, description = "JSON payload deserialization failed."),
         (status = 503, description = "The deadline passed; look before repeating."),

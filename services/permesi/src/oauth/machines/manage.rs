@@ -8,7 +8,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{
-    Error, Machine, NewSecret, SecretRecord, SeenFrom,
+    Error, MAX_MACHINES, Machine, NewSecret, SecretRecord, SeenFrom,
     secret::{generate, holds_secret},
 };
 use crate::{
@@ -173,10 +173,20 @@ pub(crate) async fn create(
     let name = validate_name(name)?;
     let names = validate_scopes(scopes.names)?;
     let mut tx = policy.begin(pool).await?;
+    locking::adding_machine(&mut tx, context.application_id).await?;
     if !lock_application(&mut tx, context.application_id).await? {
         return Err(service::Error::NotFound.into());
     }
     authorize_operator(&mut tx, context).await?;
+    let machines: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM application_machines WHERE application_id = $1 AND deleted_at IS NULL",
+    )
+    .bind(context.application_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if machines >= MAX_MACHINES {
+        return Err(Error::Limit);
+    }
     let chosen = choose_scopes(&mut tx, context, &names).await?;
     if !scopes.shared_with_people {
         refuse_shared(&mut tx, &chosen).await?;

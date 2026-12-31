@@ -613,3 +613,105 @@ async fn machine_list_continues_after_fifty() -> Result<()> {
     assert_eq!(f.send("GET", &path, None).await?.0, StatusCode::BAD_REQUEST);
     Ok(())
 }
+
+/// Machines beside the ones that a test makes through the API, each with two valid secrets.
+async fn fill(f: &Fixture, count: i64) -> Result<()> {
+    sqlx::query(
+        "WITH made AS (INSERT INTO application_machines (application_id,name)
+             SELECT $1,'fill '||n FROM generate_series(1,$2) n RETURNING id)
+         INSERT INTO application_machine_secrets (machine_id,secret_hash)
+             SELECT id,sha256(id::text::bytea) FROM made",
+    )
+    .bind(f.application)
+    .bind(count)
+    .execute(&f.db.pool)
+    .await?;
+    sqlx::query(
+        "UPDATE application_machine_secrets SET expires_at=clock_timestamp()+interval '1 day'
+         WHERE machine_id IN (SELECT id FROM application_machines WHERE name LIKE 'fill %')",
+    )
+    .execute(&f.db.pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO application_machine_secrets (machine_id,secret_hash)
+         SELECT machine_id,sha256(('2'||machine_id)::bytea) FROM application_machine_secrets s
+         JOIN application_machines m ON m.id=s.machine_id WHERE m.name LIKE 'fill %'",
+    )
+    .execute(&f.db.pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn machine_limit_holds_for_simultaneous_requests_of_one_application() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    fill(&f, 4_999).await?;
+    // Reading goes on and adding waits, so both have counted before one of them adds its machine.
+    let mut barrier = f.db.pool.begin().await?;
+    sqlx::query("LOCK TABLE application_machines IN SHARE MODE")
+        .execute(&mut *barrier)
+        .await?;
+    let release = async {
+        lifecycle::wait_for_waiters(&f.db.pool, 2).await?;
+        barrier.commit().await?;
+        anyhow::Ok(())
+    };
+    let add = |name| f.send("POST", "/machines", Some(json!({"name":name,"scopes":[]})));
+    let (first, second, released) = tokio::join!(add("one"), add("two"), release);
+    released?;
+    let mut answers = [first?, second?];
+    answers.sort();
+    let limit = (StatusCode::CONFLICT, "machine_limit".to_owned());
+    assert_eq!(
+        answers,
+        [(StatusCode::CREATED, String::new()), limit.clone()]
+    );
+
+    // A stopped machine keeps its place, a deleted one gives it back.
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM application_machines WHERE name='fill 1'")
+        .fetch_one(&f.db.pool)
+        .await?;
+    let path = format!("/machines/{id}");
+    f.send("PATCH", &path, Some(json!({"disabled":true})))
+        .await?;
+    assert_eq!(add("three").await?, limit);
+    assert_eq!(
+        f.send("DELETE", &path, None).await?.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(add("three").await?.0, StatusCode::CREATED);
+    assert_eq!(add("four").await?, limit);
+
+    let other = insert_application(&f.db.pool, f.owner, "Other").await?;
+    let (status, _) = request(
+        &f.router,
+        "POST",
+        &format!("/v1/applications/{other}/machines"),
+        &f.token,
+        Some(json!({"name":"four","scopes":[]})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED);
+    Ok(())
+}
+
+/// The largest application still goes in one transaction, far within the deadline of five seconds.
+#[tokio::test]
+async fn application_with_all_its_machines_is_deleted_in_time() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    fill(&f, 5_000).await?;
+    let started = std::time::Instant::now();
+    let (status, _) = request(&f.router, "DELETE", &f.base, &f.token, None).await?;
+    let took = started.elapsed();
+    println!("5,000 machines with 10,000 secrets were deleted in {took:?}");
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let left: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM application_machines WHERE deleted_at IS NULL)
+             +(SELECT count(*) FROM application_machine_secrets WHERE revoked_at IS NULL)",
+    )
+    .fetch_one(&f.db.pool)
+    .await?;
+    assert_eq!(left, 0);
+    assert!(took < std::time::Duration::from_millis(2_500), "{took:?}");
+    Ok(())
+}

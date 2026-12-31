@@ -12,6 +12,7 @@
 //! 3) Stopping, deleting, ending a secret and taking a permission away work at once and need no
 //!    recent sign-in. A stopped machine has no secret that comes back when it starts again.
 //!
+//! Adding a machine first takes an advisory lock of the application, so that the limit holds.
 //! Lock order: the advisory lock of the machine, then its application, the machine, the operator,
 //! the permissions of the application, and last what hangs on the machine.
 //!
@@ -28,6 +29,10 @@ use sqlx::{FromRow, Row, postgres::PgRow};
 use uuid::Uuid;
 
 use super::{ValidationError, service};
+
+/// The most machines of one application that are not deleted, stopped ones included. Deleting the
+/// application ends all of them in one transaction, which has to stay short.
+pub(crate) const MAX_MACHINES: i64 = 5_000;
 
 /// A machine without anything secret.
 #[derive(Debug)]
@@ -120,6 +125,8 @@ pub(crate) enum Error {
     SecretChanged,
     TwoValidSecrets,
     Stopped,
+    /// The application has [`MAX_MACHINES`] already.
+    Limit,
 }
 
 impl From<service::Error> for Error {

@@ -55,6 +55,22 @@ pub(crate) async fn lock_owned_machine(
     Ok(owned)
 }
 
+/// Makes transactions that add a machine to one application wait for each other until they end, so
+/// each counts what the one before it added. It comes before every other lock, and nothing that
+/// signs people in or issues tokens takes it.
+pub(crate) async fn adding_machine(
+    tx: &mut Transaction<'_, Postgres>,
+    application: Uuid,
+) -> Result<(), sqlx::Error> {
+    advisory(
+        tx,
+        b"permesi/oauth/machine-creation/v1\0",
+        application,
+        true,
+    )
+    .await
+}
+
 /// Coordinates current-client authority until the caller's transaction finishes.
 /// This lock grants no permission; all client and application predicates must still be checked.
 pub(crate) async fn client(

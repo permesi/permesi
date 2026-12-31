@@ -126,8 +126,8 @@ Machines are below `/v1/applications/{app_id}/machines`:
 | `POST …/machines/{id}/secrets` | Makes a new secret; `expected_current` names the present one | yes |
 | `DELETE …/machines/{id}/secrets/{secret_id}` | Ends a secret at once | |
 
-`409` has a code that says why: `scope_shared_with_people`, `secret_changed`, `two_valid_secrets` or
-`machine_stopped`.
+`409` has a code that says why: `machine_limit`, `scope_shared_with_people`, `secret_changed`,
+`two_valid_secrets` or `machine_stopped`.
 
 Clients, secrets and scopes are below the same address; see
 [OAuth foundation](oauth-foundation.md#management-api). Pausing and revoking only take access away and must
@@ -158,8 +158,8 @@ in [mutation deadlines](mutation-deadlines.md).
 
 ## Listings and size limits
 
-Nothing limits how many applications, clients or people there are, so no request may cost more as they
-grow. Each listing, and `GET /v1/me/sessions`, returns at most 50 rows, newest first:
+Nothing limits how many applications, clients or people there are, and an application can have
+thousands of machines, so no request may cost more as they grow. Each listing, and `GET /v1/me/sessions`, returns at most 50 rows, newest first:
 
 ```json
 {"items": [], "next_cursor": null}
@@ -187,6 +187,7 @@ Application names are unique among applications that are not deleted.
 
 Operators find applications under Platform admin → Applications (`/console/applications`). The page
 for a new one asks for the name, who can sign in, the kind of client and its callback address, and shows
+| Machines of one application, stopped ones included | 5,000 |
 beside the form what people will see. Afterwards it shows the client ID, issuer, audience and, once, the
 secret. An application has pages for Overview, Who can sign in, Clients and Scopes. The Activity
 link opens [sign-in activity](sign-in-activity.md) filtered by this application.
