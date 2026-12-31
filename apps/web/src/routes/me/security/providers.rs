@@ -14,7 +14,7 @@ use crate::{
     },
     features::{
         auth::{state::use_auth, types::AccountKind},
-        providers::{self, Connection, Outcome, Provider},
+        providers::{self, Connection, Outcome, Provider, servers::split},
     },
     routes::{
         login::FIRST,
@@ -32,18 +32,6 @@ use leptos_router::{
 };
 
 const FALLBACK: &str = "That didn't work. Please try again in a moment.";
-
-/// The connected providers and the first of the others, and what is left. The order stays.
-fn split(list: Vec<Connection>) -> (Vec<Connection>, Vec<Connection>) {
-    let mut free = FIRST.saturating_sub(list.iter().filter(|one| one.connected).count());
-    list.into_iter().partition(|one| {
-        let first = one.connected || free > 0;
-        if !one.connected {
-            free = free.saturating_sub(1);
-        }
-        first
-    })
-}
 
 /// One row for each provider that is enabled or still connected.
 #[component]
@@ -110,7 +98,7 @@ fn Rows(
     changed: Callback<&'static str>,
 ) -> impl IntoView {
     let count = list.len();
-    let (first, rest) = split(list);
+    let (first, rest) = split(list, FIRST, |one| one.connected);
     let more = !rest.is_empty();
     let rest = StoredValue::new(rest);
     let row = move |connection| view! { <ProviderRow connection reauth changed /> };

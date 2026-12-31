@@ -95,7 +95,8 @@ export function serverReply(method, path, input) {
   if (input.domains) {
     server.custom.domains = input.domains.map(name => server.custom.domains.find(one => one.domain === name) ?? domain(name));
     rules = rules.filter(rule => input.domains.includes(rule.kind === 'domain' ? rule.value : rule.value.split('@')[1]));
-    if (!input.domains.length) { server.entry = null; server.entry_modes = []; }
+    // The real one also stores nobody for later, whatever came with it.
+    if (!input.domains.length) { server.entry = {new_people: 'nobody', company_hours: 12}; server.entry_modes = []; }
   }
   if (input.digest) server.custom = {...server.custom, server: {...addresses, ...found}, checked_at: '2027-01-01T08:00:00Z'};
   return [200, server];
@@ -103,6 +104,7 @@ export function serverReply(method, path, input) {
 
 const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`;
 const valueOf = id => `document.getElementById(${JSON.stringify(id)}).value`;
+const chosen = choice => `document.querySelector('input[name=server-new-people]:checked')?.value===${JSON.stringify(choice)}`;
 const dialog = id => `document.getElementById(${JSON.stringify(id)})`;
 
 // Every refusal of a check, with a part of what the operator reads.
@@ -302,8 +304,23 @@ async function checkAdding({goto, wait, click, fill, evaluate, call, requests, s
   await evaluate("document.querySelector('input[name=server-new-people][value=listed]').click()");
   await wait(says('Nobody is listed yet.'));
   assert.equal(await evaluate("document.querySelector('input[name=server-company]').checked"), false, 'No company is listed unasked');
-  await click('Let in everyone at @linden.example.com').catch(() => {});
-  await evaluate("document.querySelector('input[name=server-company]').checked||document.querySelector('input[name=server-company]').click()");
+  const choose = async choice => {
+    await evaluate(`document.querySelector('input[name=server-new-people][value=${choice}]').click()`);
+    if (choice === 'listed') await evaluate("document.querySelector('input[name=server-company]').click()");
+  };
+  await evaluate("document.querySelector('input[name=server-company]').click()");
+  // A choice that went with its domain doesn't come back unseen with one that is only typed when saving.
+  for (const choice of ['listed', 'anyone']) {
+    await click('Remove linden.example.com');
+    await wait(chosen('nobody'));
+    await fill('server-domain', 'linden.example.com');
+    next.create = refusal(503, 'dependency_unavailable');
+    await click('Save server');
+    await wait("document.getElementById('server-save-error')?.innerText.includes('store the settings right now')");
+    const {domains, entry, initial_rules} = sent('/v1/admin/providers').at(-1);
+    assert.deepEqual([domains, entry.new_people, initial_rules], [['linden.example.com'], 'nobody', []], choice);
+    await choose(choice === 'listed' ? 'anyone' : 'listed');
+  }
   // Typed and not yet added: saving takes it along.
   await fill('server-domain', 'linden-tools.example.net');
   await screenshots('server-details');
@@ -341,7 +358,7 @@ async function checkAdding({goto, wait, click, fill, evaluate, call, requests, s
   // Somebody took the identifier meanwhile.
   next.create = refusal(409, 'provider_id_taken');
   await click('Save server');
-  await wait("document.getElementById('server-check-error')?.innerText.includes('Another server has this identifier.')");
+  await wait("document.getElementById('server-check-error')?.innerText.includes('It may be your own last save')");
   await click('Check server');
   await wait("document.getElementById('server-hosts-confirmed')");
   await evaluate("document.getElementById('server-hosts-confirmed').click()");
@@ -444,7 +461,7 @@ async function checkEditing({goto, wait, click, fill, evaluate, requests, screen
   assert.deepEqual(changes().at(-1), {enabled: true, client_id: 'permesi', entry: {new_people: 'nobody', company_hours: 12}, domains: []}, 'Without a domain nobody new comes in');
   await click('Save');
   await wait(says('Saved.'));
-  assert.deepEqual(changes().at(-1).domains, ['new.example.com']);
+  assert.deepEqual([changes().at(-1).domains, changes().at(-1).entry.new_people], [['new.example.com'], 'listed']);
   assert.equal(await evaluate("document.querySelector('h1').innerText.includes('Linden Staff')"), true);
 
   // Somebody else changes it: nothing is overwritten, and what was typed stays until it is loaded again.
@@ -453,7 +470,7 @@ async function checkEditing({goto, wait, click, fill, evaluate, requests, screen
   Object.assign(servers[0], {name: 'Their name', enabled: false});
   servers[0].custom.revision = 'r-theirs';
   await click('Save');
-  await wait(says('Somebody else changed this server since you opened it.'));
+  await wait(says('Somebody else, or your own last save, changed this server.'));
   assert.deepEqual([servers[0].name, servers[0].enabled], ['Their name', false]);
   assert.deepEqual(await evaluate(`[${['server-name', 'server-client-secret'].map(valueOf)}]`), ['My name', 'fourth-secret']);
   await screenshots('server-outdated');
@@ -466,10 +483,27 @@ async function checkEditing({goto, wait, click, fill, evaluate, requests, screen
   servers[0].client_id = 'their-client';
   await click('Remove new.example.com');
   await click('Remove domain and sign them out');
-  await wait(says('Somebody else changed this server since you opened it.'));
+  await wait(says('Somebody else, or your own last save, changed this server.'));
   assert.equal(servers[0].custom.domains.length, 1);
   await click('Load it again');
   await wait(`${valueOf('server-client-id')}==='their-client'`);
+
+  // An earlier choice doesn't come back unseen with a domain that is only typed when saving.
+  for (const choice of ['anyone', 'listed']) {
+    servers = [make('oidc_linden_tools', 'Linden Tools', {entry: {new_people: choice, company_hours: 12}}, {domains: [domain('linden.example.com')]})];
+    await goto(page);
+    await wait(chosen(choice));
+    await fill('server-company-hours', '');
+    await click('Remove linden.example.com');
+    await click('Remove domain and sign them out');
+    await wait(`!${dialog('server-domain-removal')}.open && ${chosen('nobody')}`);
+    await fill('server-domain', 'later.example.com');
+    await click('Save');
+    await wait(says('Saved.'));
+    const {domains, entry} = changes().at(-1);
+    assert.deepEqual([domains, entry], [['later.example.com'], {new_people: 'nobody', company_hours: 24}], choice);
+    assert(await evaluate(chosen('nobody')));
+  }
 
   // The identifiers of connected people depend on the client ID.
   servers = [make('oidc_linden_tools', 'Linden Tools', {enabled: false}, {pairwise: true, connected: 1})];
@@ -502,7 +536,7 @@ async function checkRemoving({goto, wait, click, fill, evaluate, requests, scree
   await goto(page);
   await wait(says("It can't be removed yet:"));
   const card = await evaluate("document.getElementById('server-removal').innerText");
-  for (const text of ['It is on.', '12 accounts came from it', '14 people have connected it', '3 rules name it: 1 on this page and 2 under Applications']) assert(card.includes(text), text);
+  for (const text of ['It is on.', '12 accounts came from it', '14 people have connected it', "but a company account can't", '3 rules name it: 1 on this page and 2 under Applications']) assert(card.includes(text), text);
   assert(await evaluate(says(hostile)));
   assert.equal(await evaluate('window.owned'), undefined, 'A name never runs');
   await screenshots('server-in-use');

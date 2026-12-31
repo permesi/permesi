@@ -13,7 +13,10 @@ use crate::{
 };
 use leptos::prelude::*;
 
-/// The choice as made, whether or not it is possible at the moment.
+const DEFAULT_HOURS: u16 = 24;
+
+/// The choice as shown. [`AccessFields`] takes it back to nobody when the last domain goes, so that a
+/// domain added later doesn't let people in by a choice that nobody saw any more.
 #[derive(Clone, Copy)]
 pub(super) struct AccessDraft {
     pub people: RwSignal<NewPeople>,
@@ -25,7 +28,7 @@ impl AccessDraft {
     pub fn of(entry: Option<Entry>) -> Self {
         let entry = entry.unwrap_or(Entry {
             new_people: NewPeople::Nobody,
-            company_hours: 24,
+            company_hours: DEFAULT_HOURS,
         });
         Self {
             people: RwSignal::new(entry.new_people),
@@ -39,11 +42,31 @@ impl AccessDraft {
         self.hours.set(now.hours.get_untracked());
     }
 
+    /// What stays without a domain. Hours that can't be sent would be out of sight then.
+    fn close(self) {
+        if self.people.get_untracked() != NewPeople::Nobody {
+            self.people.set(NewPeople::Nobody);
+        }
+        let hours = self.hours.get_untracked();
+        if !hours
+            .trim()
+            .parse()
+            .is_ok_and(|hours| (1..=720).contains(&hours))
+        {
+            self.hours.set(DEFAULT_HOURS.to_string());
+        }
+    }
+
     /// What to send. Without a domain only nobody is possible, and there is nothing to send.
     pub fn entry(self, has_domains: bool) -> Option<Entry> {
         has_domains.then(|| Entry {
             new_people: self.people.get_untracked(),
-            company_hours: self.hours.get_untracked().trim().parse().unwrap_or(24),
+            company_hours: self
+                .hours
+                .get_untracked()
+                .trim()
+                .parse()
+                .unwrap_or(DEFAULT_HOURS),
         })
     }
 }
@@ -87,13 +110,22 @@ pub(super) fn AccessFields(
     #[prop(optional)] companies: Option<Companies>,
 ) -> impl IntoView {
     let signup = StoredValue::new(signup);
-    let chosen = move |choice| {
-        if has_domains.get() {
-            draft.people.get() == choice
-        } else {
-            choice == NewPeople::Nobody
+    let chosen = move |choice| draft.people.get() == choice;
+    Effect::new(move |_| {
+        if !has_domains.get() {
+            draft.close();
         }
-    };
+    });
+    if let Some(Companies { domains, listed }) = companies {
+        // The same for a company whose domain was taken out and typed again.
+        Effect::new(move |_| {
+            domains.with(|domains| {
+                if listed.with_untracked(|all| all.iter().any(|one| !domains.contains(one))) {
+                    listed.update(|all| all.retain(|one| domains.contains(one)));
+                }
+            });
+        });
+    }
     view! {
         <fieldset class="min-w-0 space-y-3">
             <legend class="text-sm font-medium">"Who may come in without registering first?"</legend>

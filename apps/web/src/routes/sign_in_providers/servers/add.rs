@@ -248,6 +248,7 @@ fn AddServer(known: Vec<Settings>) -> impl IntoView {
                     error.try_set(Some(refused("no_answer")));
                 }
                 Err(err) => {
+                    let mut err = err;
                     match servers::code(&err) {
                         Some("provider_document_changed") => {
                             notice.try_set("The server's addresses changed since you checked them. Look at them again. Everything you typed was kept.");
@@ -256,9 +257,13 @@ fn AddServer(known: Vec<Settings>) -> impl IntoView {
                             });
                             return;
                         }
+                        // The browser may send a request again by itself when its answer is lost.
+                        Some("provider_id_taken") => {
+                            err = refused("provider_id_taken_on_save");
+                            draft.step.try_set(Step::Address);
+                        }
                         Some(
-                            "provider_id_taken"
-                            | "invalid_provider_id"
+                            "invalid_provider_id"
                             | "provider_name_taken"
                             | "invalid_provider_name"
                             | "issuer_taken",

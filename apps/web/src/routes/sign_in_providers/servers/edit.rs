@@ -352,7 +352,7 @@ fn Outdated(page: Page) -> impl IntoView {
     view! {
         <Show when=move || page.outdated.get()>
             <div id="server-outdated" class="space-y-3">
-                <Alert kind=AlertKind::Warning message="Somebody else changed this server since you opened it. What you typed is still here and was not saved. Loading the server again replaces it.".to_owned() />
+                <Alert kind=AlertKind::Warning message="Somebody else, or your own last save, changed this server. What you typed is still here. Loading the server again replaces it.".to_owned() />
                 <button type="button" class=SECONDARY disabled=move || busy.get() on:click=move |_| { load.dispatch(()); }>
                     <Icon name=IconName::Refresh size=icon_size::INLINE />
                     {move || if busy.get() { "Loading…" } else { "Load it again" }}
@@ -511,6 +511,7 @@ fn SettingsForm(
                     page.domains.clear();
                     page.found.try_set(None);
                     page.name.try_set(stored.provider.name.clone());
+                    page.access.reset(stored.entry);
                     page.client
                         .try_set(stored.client_id.clone().unwrap_or_default());
                     page.stored(stored);
@@ -574,7 +575,7 @@ fn SettingsForm(
             </Show>
             <Refusal id="server-save-error" error />
             <Show when=move || page.outdated.get()>
-                <Alert kind=AlertKind::Error message="Not saved, because somebody else changed this server. Load it again at the top of this page.".to_owned() />
+                <Alert kind=AlertKind::Error message="Not saved, because somebody else, or your own last save, changed this server. Load it again at the top of this page.".to_owned() />
             </Show>
             <div class="flex justify-end">
                 <Button button_type="submit" disabled=Signal::derive(move || busy.get() || page.outdated.get())>{move || if busy.get() { "Saving…" } else { "Save" }}</Button>

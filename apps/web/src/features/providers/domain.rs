@@ -271,6 +271,22 @@ pub fn differences(stored: &Custom, found: &Checked) -> Vec<(&'static str, Strin
     rows
 }
 
+/// The connected ones and the first of the others, up to `first` together, and what is left. No
+/// connected one is ever left, and the order stays.
+#[must_use]
+pub fn split<T>(list: Vec<T>, first: usize, is_connected: impl Fn(&T) -> bool) -> (Vec<T>, Vec<T>) {
+    let connected = list.iter().filter(|one| is_connected(one)).count();
+    let mut free = first.saturating_sub(connected);
+    list.into_iter().partition(|one| {
+        if is_connected(one) {
+            return true;
+        }
+        let shown = free > 0;
+        free = free.saturating_sub(1);
+        shown
+    })
+}
+
 /// Everything that keeps the server from being removed, with what to do about it.
 #[must_use]
 pub fn obstacles(enabled: bool, custom: &Custom) -> Vec<String> {
@@ -280,7 +296,7 @@ pub fn obstacles(enabled: bool, custom: &Custom) -> Vec<String> {
     }
     if custom.accounts > 0 {
         list.push(format!(
-            "{} came from it, and that is part of their history.",
+            "{} came from it. That stays, so turn the server off instead.",
             count(custom.accounts, "account")
         ));
     }
@@ -291,13 +307,15 @@ pub fn obstacles(enabled: bool, custom: &Custom) -> Vec<String> {
             format!("{} people have", custom.connected)
         };
         list.push(format!(
-            "{people} connected it. They can disconnect it under Security."
+            "{people} connected it. A personal account can disconnect it under Security, but a company account can't."
         ));
     }
     if custom.rules + custom.application_rules > 0 {
+        let rules = custom.rules + custom.application_rules;
         list.push(format!(
-            "{} name it: {} on this page and {} under Applications, Who can sign in.",
-            count(custom.rules + custom.application_rules, "rule"),
+            "{} {} it: {} on this page and {} under Applications, Who can sign in.",
+            count(rules, "rule"),
+            if rules == 1 { "names" } else { "name" },
             custom.rules,
             custom.application_rules
         ));
@@ -395,6 +413,10 @@ fn settings_text(code: &str) -> Option<&'static str> {
         "provider_id_taken" => {
             "Another server has this identifier. Choose a different one. The return address changes with it."
         }
+        // The same code as the answer to a save.
+        "provider_id_taken_on_save" => {
+            "A server with this identifier exists now. It may be your own last save: look at the list under Sign-in providers first. Otherwise choose a different identifier."
+        }
         "provider_name_taken" => {
             "Another provider has this name, or one that looks the same. Choose a different one so that people can tell them apart."
         }
@@ -405,7 +427,7 @@ fn settings_text(code: &str) -> Option<&'static str> {
             "The server's addresses changed since you looked at them. Check again, look at the addresses and save once more."
         }
         "provider_changed" | "provider_revision_required" => {
-            "Somebody else changed this server meanwhile. Load it again."
+            "Somebody else, or your own last save, changed this server. Load it again."
         }
         // Not from the server: nothing arrived.
         "no_answer" => {
@@ -443,7 +465,7 @@ fn settings_text(code: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
 
-    const CODES: [&str; 43] = [
+    const CODES: [&str; 44] = [
         "invalid_provider_address",
         "not_found",
         "issuer_taken",
@@ -473,6 +495,7 @@ mod tests {
         "invalid_entry_rule",
         "domain_not_confirmed",
         "provider_id_taken",
+        "provider_id_taken_on_save",
         "provider_name_taken",
         "too_many_providers",
         "provider_document_changed",
@@ -604,6 +627,14 @@ mod tests {
     }
 
     #[test]
+    fn split_hides_no_connected_provider() {
+        let (first, rest) = split((0..10).collect(), 6, |one| *one >= 8);
+        assert_eq!((first, rest), (vec![0, 1, 2, 3, 8, 9], vec![4, 5, 6, 7]));
+        let (first, rest) = split((0..9).collect(), 6, |one| *one < 8);
+        assert_eq!((first, rest), ((0..8).collect(), vec![8]));
+    }
+
+    #[test]
     fn obstacles_name_only_what_is_in_the_way() {
         let mut custom = Custom::unused(server(""));
         assert_eq!(obstacles(false, &custom), Vec::<String>::new());
@@ -613,6 +644,13 @@ mod tests {
         let list = obstacles(false, &custom).join("\n");
         assert!(list.contains("1 person has connected it"));
         assert!(list.contains("2 rules name it: 0 on this page and 2 under"));
-        assert!(!list.contains("account"));
+        assert!(!list.contains("came from it"));
+        custom.application_rules = 0;
+        custom.rules = 1;
+        assert!(
+            obstacles(false, &custom)
+                .join("\n")
+                .contains("1 rule names it: 1 on")
+        );
     }
 }
