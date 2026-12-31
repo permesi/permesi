@@ -62,6 +62,57 @@ if service_matches "${service_pid}"; then
         cleanup_status=1
     fi
 fi
+# Lists what still runs for this engine and could write to its directories: `conmon`, which watches a
+# container or an exec session, and the `podman container cleanup` that it starts at the end.
+engine_processes() {
+    local dir pid arg
+    local -a args
+    for dir in /proc/[1-9]*; do
+        pid="${dir#/proc/}"
+        mapfile -d '' -t args 2>/dev/null < "${dir}/cmdline" || continue
+        case "${args[0]:-}" in
+            conmon | */conmon | podman | */podman) ;;
+            *) continue ;;
+        esac
+        for arg in "${args[@]}"; do
+            if [[ "${arg}" == "${service_dir}/"* || "${arg}" == "${runtime_dir}/"* ]]; then
+                echo "${pid}"
+                break
+            fi
+        done
+    done
+}
+
+# Podman keeps the `conmon` of an exec session that came through the API for five more minutes, also
+# when the container is gone, and lets it run `podman container cleanup` then.
+waits_to_clean_up() {
+    local -a args
+    mapfile -d '' -t args 2>/dev/null < "/proc/$1/cmdline" || return 1
+    [[ "${args[0]:-}" == *conmon && " ${args[*]} " == *" --exit-delay "* ]]
+}
+
+# That cleanup creates the store again while it is being deleted. Nothing is left for it to do, so end
+# those that wait and let the ones that have begun finish. SIGTERM would only start all of them now.
+remaining=()
+for attempt in {1..100}; do
+    mapfile -t remaining < <(engine_processes)
+    if [[ "${#remaining[@]}" -eq 0 ]]; then
+        break
+    fi
+    if [[ "${attempt}" -eq 76 ]]; then
+        echo "::warning::Stopping processes of the job's container engine that did not finish: ${remaining[*]}"
+    fi
+    for pid in "${remaining[@]}"; do
+        if waits_to_clean_up "${pid}" || [[ "${attempt}" -gt 75 ]]; then
+            kill -KILL "${pid}" 2>/dev/null || true
+        fi
+    done
+    sleep 0.2
+done
+if [[ "${#remaining[@]}" -ne 0 ]]; then
+    echo "::error::Processes of the job's container engine did not end: ${remaining[*]}"
+    cleanup_status=1
+fi
 # The storage namespace can bind-mount the overlay driver and netns directories.
 # Detach only these job-owned mounts before deleting subordinate-UID layer files.
 if ! timeout 60s "${engine[@]}" unshare bash -s -- "${service_dir}" "${runtime_dir}" <<'REMOVE_STORAGE'

@@ -308,8 +308,12 @@ The host bus address is also exported for clients that use it.
 
 The Node 24 action registers a post hook that removes its containers, networks,
 volumes, and images through explicitly scoped engine commands, stops its recorded
-API process, and deletes its directories from the job's user namespace. This
-removes files owned by subordinate UIDs that ordinary runner cleanup cannot delete.
+API process, and deletes its directories from the job's user namespace. Podman
+keeps a `conmon` process for five minutes after every exec session of the API, which
+then runs `podman container cleanup` and would create the store again. The hook ends
+those that wait and lets a cleanup that has begun finish before it deletes anything.
+A process that does not end, or a directory that cannot be deleted, fails the job. Deleting
+in that namespace also removes files of subordinate UIDs, which ordinary runner cleanup cannot.
 Setup never migrates shared Podman state or removes another job's service or
 socket, and cleanup never runs `podman system reset`. Runner maintenance handles
 shared migrations while jobs are stopped and orphaned resources after a runner

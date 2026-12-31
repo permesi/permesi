@@ -263,6 +263,57 @@ exit 1
         self.assertEqual(cleanup.returncode, 0, cleanup.stderr)
         self.assert_service_stopped(states["STATE_service_pid"])
 
+    def engine_process(self, name, script, store, *args):
+        """Start a stand-in that looks like a process of the engine with this store."""
+        process = subprocess.Popen(
+            [name, "-c", script, name, *args, "--root", f"{store}/storage"],
+            executable="/bin/bash",
+        )
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process
+
+    def test_cleanup_ends_sessions_that_would_write_to_the_deleted_store(self):
+        result, _ = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        states = self.saved_state()
+        store = Path(states["STATE_service_dir"])
+        (store / "storage").mkdir()
+        # As the cleanup that conmon starts later does: it creates the store if there is none.
+        script = 'while [[ -d "${!#}" ]]; do sleep 0.01; done; mkdir -p "${!#}/libpod"'
+        waiting = [self.engine_process(name, script, store, "--exit-delay", "300")
+                   for name in ["conmon", "/usr/bin/conmon"]]
+        foreign = self.engine_process(
+            "conmon", "while :; do sleep 0.1; done", self.stores / "pci.foreign",
+            "--exit-delay", "300",
+        )
+        cleanup = self.run_cleanup(states)
+        self.assertEqual(cleanup.returncode, 0, cleanup.stderr)
+        self.assertEqual([process.wait(5) for process in waiting], [-signal.SIGKILL] * 2)
+        self.assertFalse(store.exists())
+        self.assertIsNone(foreign.poll(), "another job's session")
+
+    def test_cleanup_waits_for_a_podman_that_has_begun(self):
+        result, _ = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        states = self.saved_state()
+        store = Path(states["STATE_service_dir"])
+        begun = self.engine_process(
+            "podman", 'sleep 1; mkdir -p "${!#}/libpod"', store, "container", "cleanup"
+        )
+        cleanup = self.run_cleanup(states)
+        self.assertEqual(cleanup.returncode, 0, cleanup.stderr)
+        self.assertEqual(begun.poll(), 0)
+        self.assertFalse(store.exists())
+
+    def test_cleanup_reports_a_store_it_cannot_delete(self):
+        result, _ = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.fake("rm", "#!/bin/sh\necho 'rm: cannot remove' >&2\nexit 1\n")
+        cleanup = self.run_cleanup(self.saved_state())
+        self.assertNotEqual(cleanup.returncode, 0)
+        self.assertIn("rm: cannot remove", cleanup.stderr)
+
     def test_cleanup_rejects_paths_outside_saved_job_directory_shape(self):
         result = self.run_cleanup({
             "STATE_service_dir": str(self.stores),
