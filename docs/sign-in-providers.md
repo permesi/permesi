@@ -141,8 +141,8 @@ with `RS256`, `PS256` or `ES256`.
 1. Under **Sign-in Providers** choose **Add a server**. Enter the name that people see on the button, an identifier such as
    `oidc_acme`, and the issuer: the address before `/.well-known/openid-configuration`, with its path. The identifier is part
    of the return address, `<issuer of this server>/v1/auth/provider/oidc_acme/callback`. It and the issuer never change after
-   saving. The name can't be the one of another provider, contain `/`, `\` or `:`, or mix Latin letters with Cyrillic or Greek
-   ones.
+   saving. The name can't be the one of another provider, contain `/`, `\` or `:`, or mix Latin, Cyrillic,
+   Greek and Cherokee letters. Small capitals and similar letters of phonetic writing, such as `ɢ` or `ᴏ`, are refused too.
 2. Choose **Check server**. Permesi reads the document and shows every address it would use. Look at the hosts that differ
    from the one you entered, and confirm them: people type their password at one, and the token address receives the client
    secret. If you restrict outgoing connections, allow all of these hosts. Nothing is stored yet.

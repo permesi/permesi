@@ -62,6 +62,7 @@ pub(super) fn valid_name(name: &str) -> bool {
         && name.chars().any(char::is_alphanumeric)
         && !name.chars().any(hidden)
         && !looks_like_an_address(name)
+        && !name.nfkc().any(phonetic)
         && !mixes_alphabets(name)
 }
 
@@ -71,10 +72,22 @@ fn looks_like_an_address(name: &str) -> bool {
         .any(|character| matches!(character, '/' | ':' | '\\'))
 }
 
-/// Many Cyrillic and Greek letters look exactly like Latin ones, so a name has only one of the three.
-/// Japanese, Chinese and others go with Latin letters.
+/// Small capitals and other letters of phonetic writing that look like ordinary Latin ones. No language
+/// needs them for a name, so they are refused also without any other letter. Letters that some languages
+/// do write with, such as `ə` or `ɛ`, are not among them.
+fn phonetic(character: char) -> bool {
+    matches!(character,
+        '\u{251}' | '\u{261}' | '\u{262}' | '\u{26a}' | '\u{274}' | '\u{276}' | '\u{280}' | '\u{281}'
+        | '\u{28f}' | '\u{299}' | '\u{29b}' | '\u{29c}' | '\u{29f}'
+        | '\u{1d00}'..='\u{1d25}' | '\u{1d6b}'..='\u{1d77}' | '\u{1d79}'..='\u{1dbe}'
+        | '\u{a730}' | '\u{a731}' | '\u{a776}' | '\u{a7af}' | '\u{a7fa}' | '\u{ab30}'..='\u{ab64}'
+        | '\u{1df00}'..='\u{1df2a}')
+}
+
+/// Many Cyrillic, Greek and Cherokee letters look exactly like Latin ones, so a name has only one of the
+/// four. Japanese, Chinese and others go with Latin letters.
 fn mixes_alphabets(name: &str) -> bool {
-    let (mut latin, mut cyrillic, mut greek) = (false, false, false);
+    let (mut latin, mut cyrillic, mut greek, mut cherokee) = (false, false, false, false);
     for character in name.nfkc().filter(|character| character.is_alphabetic()) {
         match character {
             'A'..='Z'
@@ -82,13 +95,9 @@ fn mixes_alphabets(name: &str) -> bool {
             | '\u{aa}'
             | '\u{ba}'
             | '\u{c0}'..='\u{2af}'
-            | '\u{1d00}'..='\u{1d25}'
-            | '\u{1d6b}'..='\u{1d77}'
-            | '\u{1d79}'..='\u{1dbe}'
             | '\u{1e00}'..='\u{1eff}'
             | '\u{2c60}'..='\u{2c7f}'
-            | '\u{a722}'..='\u{a7ff}'
-            | '\u{ab30}'..='\u{ab64}' => latin = true,
+            | '\u{a722}'..='\u{a7ff}' => latin = true,
             '\u{400}'..='\u{52f}'
             | '\u{1c80}'..='\u{1c8f}'
             | '\u{1d2b}'
@@ -98,10 +107,15 @@ fn mixes_alphabets(name: &str) -> bool {
             | '\u{1d26}'..='\u{1d2a}'
             | '\u{1f00}'..='\u{1fff}'
             | '\u{ab65}' => greek = true,
+            '\u{13a0}'..='\u{13fd}' | '\u{ab70}'..='\u{abbf}' => cherokee = true,
             _ => {}
         }
     }
-    u8::from(latin) + u8::from(cyrillic) + u8::from(greek) > 1
+    [latin, cyrillic, greek, cherokee]
+        .into_iter()
+        .filter(|&found| found)
+        .count()
+        > 1
 }
 
 /// Characters that show nothing, look like a space, or change the text around them.
@@ -303,6 +317,20 @@ mod tests {
             "G\u{3bf}ogle",
             "\u{421}isco",
             "\u{262}\u{43e}ogle",
+            // Small capitals and other phonetic letters, between Latin ones and alone.
+            "\u{262}oogle",
+            "G\u{1d0f}\u{1d0f}gle",
+            "\u{1d0d}icrosoft",
+            "\u{262}\u{1d0f}\u{1d0f}\u{262}\u{29f}\u{1d07}",
+            "\u{ab}Goo\u{261}le\u{bb}",
+            "\u{251}pple",
+            "\u{a730}acebook",
+            "Goog\u{a7af}",
+            // Cherokee.
+            "\u{13c0}oogle",
+            "\u{13a0}cme",
+            "\u{ab75}cme",
+            "\u{13c0}\u{43e}",
         ] {
             assert!(!valid_name(name), "{name:?}");
         }
@@ -313,6 +341,16 @@ mod tests {
             "東京 Tokyo",
             "Łódź",
             "Größe",
+            "Işık Yazılım",
+            "Türk Hava Yolları",
+            "Công ty Điện lực",
+            // The same with separate accents.
+            "Co\u{302}ng ty \u{110}ie\u{323}\u{302}n lu\u{31b}\u{323}c",
+            "Azərbaycan",
+            "Eʋegbe",
+            "Ɔkɛseni",
+            "東京ガス",
+            "ᏣᎳᎩ",
         ] {
             assert!(valid_name(name), "{name}");
         }
