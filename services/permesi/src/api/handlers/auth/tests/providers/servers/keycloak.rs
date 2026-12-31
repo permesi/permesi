@@ -44,6 +44,12 @@ impl Lab {
     }
 }
 
+/// The identifier of the key that signs now.
+async fn signing_key(server: &KeycloakContainer) -> Result<Value> {
+    let keys = server.admin(Method::GET, "/staff/keys", None).await?;
+    keys.pointer("/active/RS256").cloned().context("RS256")
+}
+
 #[tokio::test]
 #[ignore = "requires the Keycloak image; run just test-keycloak"]
 async fn keycloak_signs_people_in_until_it_does_not() -> Result<()> {
@@ -89,9 +95,11 @@ async fn keycloak_signs_people_in_until_it_does_not() -> Result<()> {
     let realm = server.admin(Method::GET, "/staff", None).await?;
     let key = json!({"name":"new","providerId":"rsa-generated","providerType":"org.keycloak.keys.KeyProvider",
         "parentId":realm.get("id"),"config":{"priority":["1000"],"algorithm":["RS256"],"keySize":["2048"]}});
+    let old = signing_key(&server).await?;
     server
         .admin(Method::POST, "/staff/components", Some(&key))
         .await?;
+    assert_ne!(signing_key(&server).await?, old);
     tokio::time::sleep(std::time::Duration::from_secs(61)).await;
     let landing = lab.through(&server, "ann").await?.context("ann")?;
     assert_eq!(landing.location, DONE, "after a rotation");

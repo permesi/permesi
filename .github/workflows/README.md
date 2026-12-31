@@ -56,7 +56,8 @@ before interpreting queue or wall-time differences as a speedup.
 ## Workflow Overview
 
 - **`test.yml`**: Handles formatting, strict native and browser-target WASM Clippy, dependency auditing for the web app, and
-  unit/integration tests. The OpenTofu Module job runs the offline OpenBao module checks
+  unit/integration tests. The Keycloak job signs in through a real server, whose image comes from quay.io.
+  The OpenTofu Module job runs the offline OpenBao module checks
   (`tofu fmt`, `validate` and `test` against mocked providers) with the provider lock
   file read-only, so a provider build that does not match the committed checksums fails. A separate hosted OpenAPI drift job generates both service
   contracts and compares them byte-for-byte with the committed artifacts; failure
