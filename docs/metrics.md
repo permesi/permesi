@@ -55,7 +55,8 @@ The names start with `permesi_` or `genesis_`.
 | `…_openbao_requests_total` | `result` | Requests to OpenBao: `ok`, `refused` (a client error, such as a denied policy) or `failed`, also when there was no answer in time |
 | `…_openbao_credential_expiry_timestamp_seconds` | `credential` | When the `token` (`agent_token` with an OpenBao Agent) and the `database_login` end unless they are renewed |
 | `permesi_sign_ins_total` | `method`, `result` | Steps of signing in, see below |
-| `permesi_provider_failures_total` | `provider` | Sign-ins and new connections of an account that ended because the provider gave no usable answer. A refused ID token is only in the log |
+| `permesi_provider_failures_total` | `provider` | Sign-ins and new connections of an account that ended because the provider gave no usable answer. All servers that operators added share the name `custom`; the log names them. A refused ID token is only in the log |
+| `permesi_provider_key_refreshes_total` | `result` | Requests for the signing keys of added servers: `ok` or `failed` |
 | `permesi_banned_requests_total` | | Requests refused because their network is banned |
 | `permesi_task_last_success_timestamp_seconds` | `task` | When each background task last worked, or when it started if it has not worked yet |
 

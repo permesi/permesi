@@ -11,6 +11,7 @@ the operator enters the registration that the provider gave to this instance.
 | GitLab | GitLab.com or your own | ID token subject | Verified email in the ID token |
 | Discord | Fixed | Account number from `/users/@me` | Verified email in the same reply |
 | Permesi | The other server | ID token subject | Verified email from `/userinfo` for that subject |
+| [A server you add](#add-a-server-of-your-own) | The one you enter | ID token subject | Verified email in a domain that you entered |
 
 There are two ways to use a provider.
 
@@ -48,6 +49,7 @@ You need to be a [platform operator](operator-designation.md).
    | Microsoft | `login.microsoftonline.com` |
    | GitHub | `github.com`, `api.github.com` |
    | GitLab, Permesi | The server you enter |
+   | A server you add | Every host that the check shows, also the one of the signing keys |
    | Discord | `discord.com` |
 
 3. In the Permesi console open **Platform Admin → Sign-in Providers** and open the provider. The page shows the steps
@@ -130,13 +132,72 @@ together with the address of that server, which is its `PERMESI_OIDC_ISSUER`. Al
 Permesi returns the address only through [UserInfo](../services/permesi/src/oauth/userinfo.rs). The same
 exchange supplies the access token. The `sub` in the response must exactly match the ID token's subject.
 
+### Add a server of your own
+
+Any server that speaks OpenID Connect can be added, such as Keycloak or a Microsoft Entra tenant, up to 16 of them.
+It needs a discovery document, the authorization code flow with a client secret, PKCE with `S256`, and ID tokens signed
+with `RS256`, `PS256` or `ES256`.
+
+1. Choose **Add a server** and enter its issuer: the address before `/.well-known/openid-configuration`, with its path.
+   Permesi reads the document and shows every address it would use. Look at the hosts that differ from the one you
+   entered: people type their password at one, and the token address receives the client secret. Nothing is stored yet.
+2. Choose an ID such as `oidc_acme`. It is part of the return address,
+   `<issuer of this server>/v1/auth/provider/oidc_acme/callback`, and never changes. Register that address at the server
+   and enter the client ID and secret here.
+3. Give it the name that people see on the button. It can't be the one of another provider, hold a link or mix Latin
+   letters with Cyrillic or Greek ones.
+4. Enter the domains whose addresses this server may confirm. **Without a domain nobody new comes in**, and people can only
+   connect it to an account they have. With domains, an address counts only if it is in exactly one of them and the
+   server confirms it: `email_verified` has to be `true` in the ID token. Domains where everybody can get an address, such
+   as `gmail.com`, are refused.
+
+**The operators of that server can claim any address in these domains.** Enter only those that belong to them. With
+domains you can choose **Only addresses and companies I list** as with Google. A company such as `@acme.example` is here
+every confirmed address in that domain.
+
+Removing a domain also deletes its rules and signs out at once whom nothing else lets in. Permesi uses the stored
+addresses and never takes over new ones by itself. If the server moves one, use **Check again** and confirm them. The
+issuer never changes: for another one, add another server. To remove a server, turn it off first; that is
+refused while anybody is connected to it or rules name it.
+
+If somebody else changed the server while your page was open, saving answers `409 provider_changed`. Load the page
+again, so that you don't undo their change without seeing it.
+
+#### Keycloak
+
+1. In the realm create a client of the type **OpenID Connect** and turn on **Client authentication**. Leave only
+   **Standard flow** on.
+2. Enter the return address under **Valid redirect URIs**, exactly and without `*`. Under **Advanced** you can require
+   `S256` for PKCE.
+3. The issuer is `https://<host>/realms/<realm>`, and the secret is under **Credentials**.
+4. People need **Email verified** on their account there. Turn it on only for addresses that somebody checked, and don't
+   let people change their address without checking it again.
+
+This is tested with Keycloak 26.8.
+
+#### A Microsoft Entra tenant
+
+Use this for one tenant whose people you list by domain. The built-in [Microsoft](#microsoft) is for everybody.
+
+1. Register an app for **Accounts in this organizational directory only**, with a **Web** redirect to the return address.
+2. The issuer is `https://login.microsoftonline.com/<tenant ID>/v2.0`, with the ID and not a name. `common`,
+   `organizations`, `consumers` and the tenant of personal accounts are refused, because everybody can be in them.
+3. Add the optional claims `email` and `xms_edov` to the ID token. Here `xms_edov` has to be `true` in place of `email_verified`.
+4. Enter only domains that the tenant has verified. **Guests of a tenant can carry confirmed addresses of other
+   companies**, so what counts are the domains entered here. Whoever is a guest with an address in one of them comes in
+   like an employee.
+
+People get another identifier for every client ID there, so it can't change while anybody is connected.
+We have not tested this with a real tenant.
+
 ### The address of a server
 
-For GitLab and Permesi an operator enters the address: `https://` and a name, without a port or path. Permesi connects to it
-only when the name leads to public addresses, checks this for every connection, and never follows a redirect. Otherwise an
+For GitLab and Permesi an operator enters the address: `https://` and a name, without a port or path. A [server that you
+add](#add-a-server-of-your-own) can have a path, and a port only if it is on the list below. Permesi connects to it
+only when the name leads to public addresses, checks this for every connection, and never follows a redirect. The addresses that an added server names in its document are checked the same way. Otherwise an
 operator could make the server reach services that only it can reach.
 
-If your GitLab or Permesi is inside of your own network, whoever runs this server names it, because operators must not be able to
+If such a server is inside of your own network, whoever runs this server names it, because operators must not be able to
 open the network themselves:
 
 - `--provider-private-host=login.corp.example:8443` allows exactly this name with exactly this port, or 443 without one. Repeat
@@ -155,7 +216,7 @@ authority into a PEM file and set `--provider-ca-file`. It is trusted beside the
 Google or another provider with a fixed address, OpenBao or mail. Permesi reads the file when it starts, and
 doesn't start if it has no usable certificate. Restart it after changing the file.
 
-The address can't change while people are connected, because another server could give the same identifier to somebody else.
+The address of GitLab or Permesi can't change while people are connected, because another server could give the same identifier to somebody else.
 
 ### Change or turn it off
 
@@ -164,7 +225,8 @@ The address can't change while people are connected, because another server coul
 - **New client ID:** it always needs its own secret. People stay connected, except with Microsoft.
 - **Off:** nobody can start or finish signing in with it, and connections stay. Sessions that exist go on.
 
-Every change is recorded in `identity_provider_audit_log` with the operator and without the secret, for a year. If
+Every change is recorded in `identity_provider_audit_log` with the operator and without the secret, for a year. For an added server
+it also has the name, the domains and the host of every address. If
 the operator's account is deleted, the entry stays without a name. A change of the settings also ends the sign-ins that
 are under way; saving the same settings again, without entering a secret, does not.
 
@@ -175,10 +237,11 @@ An operator chooses who can get an account on the first sign-in with each provid
 | Choice | Who comes in |
 | --- | --- |
 | **Nobody** | No new people. This is the default. Accounts that connected the provider still sign in with it. People who first came in through it can't sign in any more |
-| **Only addresses and companies I list** | Google only. A specific address or a managed domain such as `@example.com` |
+| **Only addresses and companies I list** | Google and added servers with domains. A specific address or a domain such as `@example.com` |
 | **Anyone** | New people with the required address proof who meet the signup policy. They can use applications open to everyone |
 
-Only Google can grant entry by a list, on this server or in an application. The other providers can verify
+Only Google and [added servers](#add-a-server-of-your-own) can grant entry by a list, on this server or in an application. An added
+server does it inside of its own domains only. The other providers can verify
 an address without controlling who keeps it. They always create personal accounts. Their operators can choose
 **Nobody** or **Anyone**.
 
@@ -194,7 +257,7 @@ an address without controlling who keeps it. They always create personal account
 
 Domains in `--signup-refused-domain` can't come in at all.
 
-An application can let in Google addresses and companies of its own, on its page **Who can sign in**. That also works while the
+An application can let in addresses and companies of its own, from Google or an added server, on its page **Who can sign in**. That also works while the
 provider's choice is **Nobody**. These people get this application and no other. So "only alice@gmail.com may use this
 application" is one entry there. Somebody blocked in an application stays blocked, whatever a list says.
 
@@ -217,7 +280,8 @@ providers that let new people in; the sign-in page offers every enabled one.
    on Gmail or Google Workspace. An address verified once by another provider can qualify only for **Anyone**.
 3. **A listed address belongs to the first person who comes in with it.** If the address is given to somebody else later,
    that person is refused. Remove the entry and add it again to let them in.
-4. **A company is what Google says about the account, not the text after the `@`.** It has to be the same domain exactly.
+4. **With Google, a company is what Google says about the account, not the text after the `@`.** It has to be the same domain exactly. With an
+   added server it is the domain of the confirmed address, because that server answers only for the domains you entered.
    `@gmail.com` is refused as a company, because everybody can have such an address.
 5. **An unfinished registration with the same address goes away.** Otherwise somebody could register the address
    in advance and share the account later.
@@ -238,7 +302,7 @@ Which kind an account is depends on what let the person in the first time, and n
 | Asked again | After the usual lifetime of a session | Also when the time of the company is over |
 
 **Ask the company again after** is that time, 24 hours by default and between 1 hour and 30 days. It counts from the last
-sign-in with the provider and covers applications too. When it is over the person clicks **Continue with Google** once
+sign-in with the provider and covers applications too. When it is over the person clicks the button of the provider once
 more, usually without a password. So somebody who left the company, and whom nobody reported, is out by then at the latest.
 To end it at once, [suspend the account](account-containment.md).
 
@@ -310,7 +374,11 @@ The row holds `state`, the cookie and the session only as hashes, next to the pr
 connection, the account. The PKCE verifier and the nonce are derived from the cookie's random value, so a copy
 of the database cannot complete a sign-in.
 
-**Why no signature check:** the ID token comes directly from the provider's token endpoint over verified TLS.
+**An added server signs, too.** Its tokens count only with a valid signature of a key from its key address, beside everything
+below. Permesi keeps the keys for as long as the server allows, between five minutes and an hour, and asks again for an unknown one
+at most once a minute. If the key address gives no answer, the known keys stay good for a day.
+
+**Why no signature check for the built-in ones:** the ID token comes directly from the provider's token endpoint over verified TLS.
 [OpenID Connect Core 3.1.3.7](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation) allows this
 to replace checking the signature, and the keys to check it with would come over the same kind of connection. All other
 rules apply: issuer, audience, authorized party, expiry, issue time, nonce and a usable identifier. No ID token
@@ -344,8 +412,9 @@ For these refusals, look for `Sign-in provider: refused` in the log, which needs
 | `nobody connected this account …` | See [who may come in](#let-people-in-without-registering) or connect under Security |
 | `a usable email with xms_edov=true is required` | Check the [Microsoft registration](#microsoft) and the domain verification |
 | `the provider confirmed no usable email address` | Check the address, its verification and the permissions granted to the provider app |
-| `no rule lets this address in` | Check the entry setting or, for Google, add the address to the list |
-| `the signup mode accepts nobody with this address` | Check `--signup-mode` or the allowed domains. Google also supports lists |
+| `an email in the entered domains with email_verified=true is required`, or `xms_edov=true` | The added server confirmed no address, or one outside of its [domains](#add-a-server-of-your-own) |
+| `no rule lets this address in` | Check the entry setting or, for Google and added servers, add the address to the list |
+| `the signup mode accepts nobody with this address` | Check `--signup-mode` or the allowed domains. Google and added servers also support lists |
 | `the domain of the address is refused here` | It is in `--signup-refused-domain` |
 | `the account is suspended, …` | Reactivate the account, if that is right |
 
@@ -374,6 +443,7 @@ many. Both are described in [authentication operations](authentication-operation
 | `GET /v1/auth/provider/{provider}/callback` | The provider sends the browser here |
 | `GET /v1/me/providers`, `POST` and `DELETE /v1/me/providers/{provider}` | The owner of the account |
 | `GET /v1/admin/providers`, `PUT /v1/admin/providers/{provider}` | Enabled platform operators |
+| `POST /v1/admin/providers/check`, `POST /v1/admin/providers`, `DELETE /v1/admin/providers/{provider}` | The same with a recent password or passkey: check, add and remove a server |
 | `GET` and `POST /v1/admin/providers/{provider}/rules`, `DELETE /v1/admin/providers/{provider}/rules/{rule_id}` | Enabled platform operators; a change needs a recent password or passkey |
 | `GET` and `POST /v1/applications/{app_id}/rules`, `DELETE /v1/applications/{app_id}/rules/{rule_id}` | The same, for one application |
 | `POST /v1/auth/passkey/reauth/start` and `/finish` | The owner of the account, to confirm a change with a passkey |
@@ -382,9 +452,9 @@ Operator settings include `entry_modes`. Supplying `listed` or adding an instanc
 a provider without that mode returns HTTP 400 with `provider_confirms_no_addresses`. This code means the
 provider cannot vouch for addresses on a list.
 
-## Add a provider
+## Add a built-in provider
 
-A provider is one file with facts, one icon and one line. There is no code to write, no page to change and no database change.
+This is for developers. Operators [add a server](#add-a-server-of-your-own) without any code. A provider is one file with facts, one icon and one line. There is no code to write, no page to change and no database change.
 
 1. Check that the provider supports the authorization code flow for a server with a secret and PKCE (`S256`), and tells who signed in with
    either an ID token (OpenID Connect) or an address that returns a permanent `id`. An identifier that can be given to somebody else,

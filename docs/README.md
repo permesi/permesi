@@ -29,7 +29,7 @@ This directory holds the engineering, security, protocol, and operational docume
 - [Password & MFA Session Lifecycle](mfa-lifecycle.md) — Atomic session/proof/refresh revocation on password rotation and recovery, factor completion guards, 10-minute recency checks, and primary-login MFA challenge lockouts.
 - [Deleting an Account](account-deletion.md) — Who can delete one, what goes, what stays without a name, and for how long.
 - [Registration & Verification Security](registration-security.md) — Public/restricted/closed signup admission, reserved-domain denial, atomic pending-only verification, and the sealed durable outbox with verified-TLS SMTP delivery.
-- [Sign-in Providers](sign-in-providers.md) — Letting people sign in with an account at Google, Microsoft, GitHub, GitLab, Discord or another Permesi: setup, rules, errors, what is checked, and how to add a provider
+- [Sign-in Providers](sign-in-providers.md) — Letting people sign in with an account at Google, Microsoft, GitHub, GitLab, Discord, another Permesi or any OpenID Connect server: setup, rules, errors, what is checked, and how to add a provider
 - [Human Check](human-check.md) — Choosing Cloudflare Turnstile or a puzzle in the browser for signup, resend and password reset, and when visitors are asked
 - [Authentication Admission & Operations](authentication-operations.md) — Cluster-wide pending-state quotas, per-subject HMAC caps, transport/proxy IP trust, 429/503 responses, outcome tracing, private email delivery metrics, and XChaCha20-Poly1305 key lifetime policy.
 - [Metrics](metrics.md) — What Permesi and Genesis report to Prometheus, how to turn it on, and why the port must stay private.

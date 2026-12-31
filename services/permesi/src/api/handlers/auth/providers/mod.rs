@@ -182,10 +182,10 @@ impl Provider {
         self.known().is_some() || Self::added_ready()
     }
 
-    /// Whether operators can add servers, and people sign in with them. Not in a release yet: every
-    /// route, list and stored preference treats them as unknown, whatever is stored. Tests use them.
+    /// Whether operators can add servers, and people sign in with them. The one switch for all of it:
+    /// without it every route, list and stored preference treats them as unknown, whatever is stored.
     pub(crate) const fn added_ready() -> bool {
-        cfg!(test)
+        true
     }
 
     const fn method(self) -> super::activity::Method {

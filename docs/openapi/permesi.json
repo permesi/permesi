@@ -1267,7 +1267,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Adds a server that an operator checked, with its first rules, or nothing at all. Not in use yet:\nthis version answers 404.",
+        "summary": "Adds a server that an operator checked, with its first rules, or nothing at all.",
         "operationId": "add_provider",
         "requestBody": {
           "content": {
@@ -1312,16 +1312,6 @@
           },
           "403": {
             "description": "Not an enabled platform operator.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Not available yet.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1383,7 +1373,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Reads what a server says about itself, for an operator to confirm. Stores nothing. Not in use yet:\nthis version answers 404.",
+        "summary": "Reads what a server says about itself, for an operator to confirm. Stores nothing.",
         "operationId": "check_provider",
         "requestBody": {
           "content": {
@@ -1437,7 +1427,7 @@
             }
           },
           "404": {
-            "description": "Not available yet, or the server to check again does not exist.",
+            "description": "The server to check again does not exist.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1624,7 +1614,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Removes an added server that is off and that nobody depends on. The history keeps it. Not in use\nyet, because this version has no added servers.",
+        "summary": "Removes an added server that is off and that nobody depends on. The history keeps it.",
         "operationId": "delete_provider",
         "parameters": [
           {

@@ -57,7 +57,8 @@ Store the account ID (`sub`) as the identity, never the e-mail address: an addre
 ### Add a provider button
 
 To add a Sign in with Google button, build the same `/authorize` request and add
-`provider=google`. Use the provider ID from `GET /v1/auth/providers`. For example
+`provider=google`. Use the provider ID from `GET /v1/auth/providers`; a server that operators
+added has one such as `oidc_acme`. For example
 
 ```text
 https://auth.example.com/authorize?client_id=…&response_type=code&scope=openid&redirect_uri=…&state=…&nonce=…&code_challenge=…&code_challenge_method=S256&provider=google

@@ -5,8 +5,7 @@
 //! and therefore never changes.
 //!
 //! Security boundary: a well-formed identifier says nothing about whether the server exists. Only its
-//! row in `identity_providers` does, and everything about the server comes from there. While
-//! [`super::Provider::added_ready`] is off, no request can name one and no list has one.
+//! row in `identity_providers` does, and everything about the server comes from there.
 //!
 //! People decide by the name whether to type their password at the other server, so it can't look
 //! like another provider or hide a part of itself.

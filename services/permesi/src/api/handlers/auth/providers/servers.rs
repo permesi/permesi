@@ -16,8 +16,7 @@
 //!
 //! Security boundary: every route needs an enabled operator with a recent password or passkey, also the
 //! check, because it makes this server send requests. Whoever changes something is checked again on the
-//! transaction that writes. Requests and encryption happen before any lock. Until
-//! [`Provider::added_ready`] says so, the routes answer as if they didn't exist.
+//! transaction that writes. Requests and encryption happen before any lock.
 
 use super::{
     super::{
@@ -508,15 +507,14 @@ async fn begin<'a>(
     Ok((principal, providers))
 }
 
-/// Reads what a server says about itself, for an operator to confirm. Stores nothing. Not in use yet:
-/// this version answers 404.
+/// Reads what a server says about itself, for an operator to confirm. Stores nothing.
 #[utoipa::path(post, path = "/v1/admin/providers/check",
     request_body = ProviderCheck,
     responses((status = 200, description = "What would be stored, and its digest.", body = CheckedServer),
         (status = 400, description = "Malformed JSON or an address that no issuer can have."),
         (status = 401, description = "No session, or no recent password or passkey."),
         (status = 403, description = "Not an enabled platform operator."),
-        (status = 404, description = "Not available yet, or the server to check again does not exist."),
+        (status = 404, description = "The server to check again does not exist."),
         (status = 409, description = "The server was added already."),
         (status = 422, description = "Invalid request, or a server that can't be used. The code says why."),
         (status = 429, description = "Too many checks."),
@@ -739,15 +737,13 @@ async fn shown(
         .ok_or_else(|| storage("read", &"incomplete settings"))
 }
 
-/// Adds a server that an operator checked, with its first rules, or nothing at all. Not in use yet:
-/// this version answers 404.
+/// Adds a server that an operator checked, with its first rules, or nothing at all.
 #[utoipa::path(post, path = "/v1/admin/providers",
     request_body = NewProvider,
     responses((status = 201, description = "Stored.", body = ProviderSettings),
         (status = 400, description = "Malformed JSON, or a value that can't be used. The code says which."),
         (status = 401, description = "No session, or no recent password or passkey."),
         (status = 403, description = "Not an enabled platform operator."),
-        (status = 404, description = "Not available yet."),
         (status = 409, description = "The ID, name or server is taken, the server changed since the check, or there are too many."),
         (status = 422, description = "Invalid request, or a server that can't be used. The code says why."),
         (status = 429, description = "Too many checks."),
@@ -1129,8 +1125,7 @@ async fn store_change(
     Ok(Ok(entry_changed))
 }
 
-/// Removes an added server that is off and that nobody depends on. The history keeps it. Not in use
-/// yet, because this version has no added servers.
+/// Removes an added server that is off and that nobody depends on. The history keeps it.
 #[utoipa::path(delete, path = "/v1/admin/providers/{provider}",
     params(("provider" = String, Path, description = "The added server.")),
     responses((status = 204, description = "Removed."),
