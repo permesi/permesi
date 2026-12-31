@@ -73,6 +73,7 @@ impl CredentialService {
         let (hash, application): (String, Uuid) = sqlx::query_as(
             "SELECT s.secret_hash,c.application_id FROM oauth_client_secrets s
              JOIN oauth_clients c ON c.id=s.client_id AND c.client_type='confidential'
+                AND c.auth_method='client_secret_basic'
                 AND c.disabled_at IS NULL AND c.deleted_at IS NULL
              JOIN applications a ON a.id=c.application_id
                 AND a.disabled_at IS NULL AND a.deleted_at IS NULL

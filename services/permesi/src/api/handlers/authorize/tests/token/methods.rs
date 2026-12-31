@@ -124,3 +124,31 @@ async fn client_authentication_logs_the_expected_method_before_any_hash() -> Res
     }
     Ok(())
 }
+
+/// `/introspect` finds the secret in a second query, when the method may have changed already.
+#[tokio::test]
+async fn introspection_finds_no_secret_of_a_client_with_another_method() -> Result<()> {
+    let t = TokenFixture::new().await?;
+    let api = Api::new(&t, t.f.application, "Confidential").await?;
+    let sent = STANDARD.decode(api.basic.strip_prefix("Basic ").context("no Basic")?)?;
+    let sent = String::from_utf8(sent)?;
+    let (_, secret) = sent.split_once(':').context("no secret")?;
+    let credentials = &t.f.state.oauth.credentials;
+    ensure!(
+        credentials
+            .reader(&t.f.pool, api.client, secret)
+            .await
+            .is_ok()
+    );
+    sqlx::raw_sql(
+        "ALTER TABLE oauth_clients DROP CONSTRAINT oauth_clients_auth_method_check;
+         UPDATE oauth_clients SET auth_method='private_key_jwt' WHERE client_type='confidential'",
+    )
+    .execute(&t.f.pool)
+    .await?;
+    ensure!(matches!(
+        credentials.reader(&t.f.pool, api.client, secret).await,
+        Err(crate::oauth::credentials::CredentialError::InvalidCredentials)
+    ));
+    Ok(())
+}

@@ -127,7 +127,9 @@ use value-free OAuth JSON. Invalid grants/requests return 400; failed Basic auth
 returns 401 with a Basic challenge; shared budget exhaustion returns 429; unavailable
 exchange dependencies return 503. PostgreSQL/HMAC IP and client/IP-pair budgets
 apply to the independent `token_exchange` action before hashing/signing. The form is read once,
-before the budgets, and a request that cannot be read is charged to its network as well. Token budgets
+before the budgets, and a form that is complete but malformed is charged to its network as well. A body
+above the general limit, one that arrives too slowly and one that finds no free reader are refused
+before, without a charge. Token budgets
 are independently configured, preserving login policy. A known client ID cannot exhaust
 all users' allowance across other IPs. Missing IPs share a sentinel; the existing trusted
 proxy boundary must sanitize forwarding headers. Storage failures fail closed. No automatic exchange
