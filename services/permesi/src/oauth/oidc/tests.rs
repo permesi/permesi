@@ -196,6 +196,54 @@ async fn oidc_jwks_rotation_is_shared_across_replicas() -> Result<()> {
     Ok(())
 }
 
+/// Any other token of this server, such as an ID token, is no access token, even with the same claims
+/// and a valid signature.
+#[tokio::test]
+async fn oidc_verifier_accepts_only_the_type_of_access_tokens() -> Result<()> {
+    use test_support::{openbao::OpenBaoContainer, runtime};
+    runtime::ensure_container_runtime()?;
+    let openbao = OpenBaoContainer::start("bridge").await?;
+    openbao
+        .enable_secrets_engine("transit/permesi", "transit")
+        .await?;
+    openbao
+        .create_transit_key("transit/permesi", "oidc-signing", "rsa-2048")
+        .await?;
+    let transport = OpenBaoTransport::from_target(
+        "test",
+        openbao_client::OpenBaoTarget::parse(openbao.base_url())?,
+    )?;
+    let mut globals = crate::cli::globals::GlobalArgs::new(openbao.base_url().into(), transport);
+    globals.set_token(SecretString::from("root-token"));
+    globals.openbao_transit_mount = "transit/permesi".into();
+    let mut config = OAuthConfig::for_tests();
+    config.issuer = "https://issuer.test".into();
+    let state = OAuthState::new(config, &globals);
+    let key = state.signing_key().await?;
+    let id = uuid::Uuid::new_v4();
+    let claims = json!({"iss":"https://issuer.test","sub":id,"aud":"https://issuer.test/apps/jobs",
+        "iat":1000,"exp":1300,"jti":id,"client_id":id,"scope":"openid","principal_kind":"user",
+        "application_id":id,"grant_id":id});
+    for (typ, accepted) in [
+        ("at+jwt", true),
+        ("JWT", false),
+        ("logout+jwt", false),
+        ("AT+JWT", false),
+        ("", false),
+    ] {
+        let token = state.sign_jwt(&key, typ, &claims).await?;
+        let verified = state
+            .verify_access_token(token.expose_secret(), "https://issuer.test/apps/jobs", 1100)
+            .await;
+        match verified {
+            Ok(verified) => assert!(accepted && verified.sub == id, "{typ}"),
+            Err(AccessVerifyError::Invalid) => assert!(!accepted, "{typ}"),
+            Err(AccessVerifyError::Unavailable) => anyhow::bail!("no keys for {typ}"),
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn oidc_review_regression_concurrent_jwks_requests_coalesce_openbao_reads() -> Result<()> {
     use wiremock::{

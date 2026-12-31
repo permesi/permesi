@@ -154,6 +154,50 @@ impl Case {
         Ok(claims)
     }
 
+    /// Answers with this access token, and with an error that repeats the code if `refused`. Returns
+    /// the ID token, if this provider has one.
+    async fn says_secrets(
+        &self,
+        lab: &Lab,
+        trip: &Trip,
+        subject: &str,
+        (code, access): (&str, &str),
+        refused: bool,
+    ) -> Result<Option<String>> {
+        let mut answer = json!({"access_token":access,"token_type":"bearer"});
+        let mut secret = None;
+        match self.says {
+            Says::Token(issuer) => {
+                let claims = Self::claims(issuer, trip, subject)?.to_string();
+                let id_token = format!("e30.{}.c2ln", URL_SAFE_NO_PAD.encode(claims));
+                answer = json!({"access_token":access,"token_type":"bearer","id_token":id_token});
+                secret = Some(id_token);
+            }
+            Says::Account(address, kind) => {
+                let id = match kind {
+                    Kind::Number => json!(subject.parse::<u64>()?),
+                    Kind::Text => json!(subject),
+                };
+                Mock::given(method("GET"))
+                    .and(path(address))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":id})))
+                    .with_priority(1)
+                    .mount(&lab.google)
+                    .await;
+            }
+        }
+        if refused {
+            answer =
+                json!({"error":"invalid_grant","access_token":access,"error_description":code});
+        }
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+            .with_priority(1)
+            .mount(&lab.google)
+            .await;
+        Ok(secret)
+    }
+
     /// Lets the provider confirm `subject`, as an account or in a token.
     async fn confirms(&self, lab: &Lab, trip: &Trip, subject: &str) -> Result<()> {
         let answer = match self.says {
@@ -362,6 +406,9 @@ async fn every_provider_refuses_what_it_did_not_say() -> Result<()> {
             let landing = other.land(&lab, &trip, &query).await?;
             landing.refused("/login", "failed");
             assert_eq!(lab.calls_to_google().await, 0, "{id} at {}", other.id);
+            // Refused before the trip is touched, not only because the settings are others.
+            let waiting = "SELECT count(*) FROM provider_exchanges";
+            assert_eq!(lab.count(waiting).await?, 1, "{id} at {}", other.id);
             lab.run("DELETE FROM provider_exchanges").await?;
         }
 
@@ -588,5 +635,98 @@ async fn provider_server_is_exact_and_stays_while_people_use_it() -> Result<()> 
             .fetch_all(lab.pool())
             .await?;
     assert_eq!(history.last(), Some(&Some(other.to_owned())));
+    Ok(())
+}
+
+/// What passes between the browser, the provider and this server opens accounts, so it is in no line
+/// of the log, at any level and however the sign-in ends.
+#[tokio::test]
+async fn every_provider_round_trip_leaves_no_secret_in_the_log() -> Result<()> {
+    use tracing::instrument::WithSubscriber;
+    let mut lab = Lab::without_provider().await?;
+    lab.f.confirm().await?;
+    let recording = test_support::logs::Recording::new(|sink| {
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .with_span_events(tracing_subscriber::fmt::format::FmtSpan::NEW)
+            .with_writer(move || sink.clone())
+            .finish()
+    });
+    let mut secrets = vec![CLIENT_SECRET.to_owned()];
+    let router = std::mem::take(&mut lab.f.router);
+    lab.f.router = service_utils::request_id::with_request_correlation(router);
+    for case in &CASES {
+        let id = case.id;
+        let configured = case
+            .configure(&lab, case.server)
+            .with_subscriber(recording.subscriber())
+            .await?;
+        assert_eq!(configured.0, StatusCode::OK, "{id}");
+        // Connects, comes in, answers for somebody unknown, is refused with its code, and returns to
+        // another browser, with another sender and with an error.
+        for (step, from) in [
+            ("done", case.connection()),
+            ("done", case.login()),
+            ("stranger", case.login()),
+            ("refused", case.login()),
+            ("cookie", case.login()),
+            ("sender", case.login()),
+            ("error", case.login()),
+        ] {
+            let trip = lab
+                .leave(&from)
+                .with_subscriber(recording.subscriber())
+                .await?;
+            let code = format!("code-{}", Uuid::new_v4());
+            let access = format!("access-{}", Uuid::new_v4());
+            let subject = if step == "stranger" { "4712" } else { "4711" };
+            case.confirms(&lab, &trip, subject).await?;
+            let tokens = (code.as_str(), access.as_str());
+            secrets.extend(
+                case.says_secrets(&lab, &trip, subject, tokens, step == "refused")
+                    .await?,
+            );
+            let sender = if step == "sender" {
+                Some("https://evil.example")
+            } else {
+                case.returns
+            };
+            let query = Case::query(&trip, sender)?.replace("one-time", &code);
+            let query = if step == "error" {
+                query.replace("code=", "error=access_denied&error_description=")
+            } else {
+                query
+            };
+            let cookie = if step == "cookie" {
+                "another"
+            } else {
+                &trip.cookie
+            };
+            let landing = lab
+                .land_at(&case.callback(), &lab.f.token, Some(cookie), &query)
+                .with_subscriber(recording.subscriber())
+                .await?;
+            assert_eq!(
+                landing.location.ends_with("provider=done"),
+                step == "done",
+                "{id} {step}: {landing:?}"
+            );
+            secrets.extend([code, access, trip.cookie.clone()]);
+            secrets.extend(landing.session);
+            for name in ["state", "nonce", "code_challenge"] {
+                secrets.extend(trip.sent.get(name).cloned());
+            }
+            lab.run("DELETE FROM provider_exchanges").await?;
+        }
+    }
+    let logs = recording.text("Sign-in provider: refused")?;
+    assert!(
+        logs.contains("/v1/auth/provider/{provider}/callback"),
+        "the requests themselves are recorded"
+    );
+    for secret in secrets {
+        assert!(!logs.contains(&secret), "{secret} is in the log");
+    }
     Ok(())
 }

@@ -58,6 +58,37 @@ fn opt_out_variables_are_read_by_value_not_by_presence() {
     }
 }
 
+/// A TCP listener needs a certificate, and only a Unix socket does without: nothing serves plain
+/// HTTP because the setting was forgotten.
+#[test]
+fn tcp_listener_needs_a_certificate() {
+    let start = |transport: &[&str]| {
+        let fixed = [
+            "genesis",
+            "--openbao-url=unix:///run/openbao/agent.sock",
+            "--admission-issuer=https://genesis.permesi.dev",
+            "--dsn=postgres://app@localhost/app",
+        ];
+        let matches = commands::new()
+            .mut_args(|arg| arg.env(None::<&str>))
+            .try_get_matches_from(fixed.iter().chain(transport));
+        temp_env::with_vars_unset(["PGHOST", "PGHOSTADDR", "PGSSLMODE"], || {
+            matches
+                .map_err(|error| error.to_string())
+                .and_then(|matches| handler(&matches).map(|_| ()).map_err(|e| format!("{e:#}")))
+        })
+    };
+    assert_eq!(start(&["--tls-pem-bundle=bundle"]), Ok(()));
+    assert_eq!(start(&["--socket-path=/run/genesis.sock"]), Ok(()));
+    for missing in [&[][..], &["--port=8443"]] {
+        let refused = start(missing).err().unwrap_or_default();
+        assert!(
+            refused.contains("--tls-pem-bundle"),
+            "{missing:?}: {refused}"
+        );
+    }
+}
+
 /// Runs the real binary with a configuration it refuses after logging has started. The
 /// two opt-outs log their notices first, so a run has both ordinary events and a failure.
 fn refused_run(log_format: Option<&str>, environment: &[(&str, &str)]) -> std::io::Result<Output> {
