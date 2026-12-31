@@ -95,7 +95,7 @@ const AUDIENCE: &str = "https://localhost:1234/apps/00000000-0000-0000-0000-0000
 
 /// Constructs canonical fixture claims; every mutation starts from a working control.
 fn claims(now: i64) -> Value {
-    json!({"iss":"https://localhost:1234","aud":AUDIENCE,"sub":Uuid::new_v4(),"client_id":Uuid::new_v4(),"jti":Uuid::new_v4(),"grant_id":Uuid::new_v4(),"application_id":APPLICATION,"scope":"openid jobs:read","iat":now,"exp":now+60})
+    json!({"iss":"https://localhost:1234","aud":AUDIENCE,"sub":Uuid::new_v4(),"client_id":Uuid::new_v4(),"jti":Uuid::new_v4(),"grant_id":Uuid::new_v4(),"application_id":APPLICATION,"scope":"openid jobs:read","principal_kind":"user","iat":now,"exp":now+60})
 }
 
 /// Supplies only public cached keys; a known-kid signature failure must not fetch or refresh.
@@ -199,6 +199,45 @@ async fn bearer_of_one_application_is_refused_by_another() -> Result<()> {
     let token = test_tokens::sign(&header, &claims(jiff::Timestamp::now().as_second()))?;
     verifier.authenticate(&token, APPLICATION).await?;
     assert!(verifier.authenticate(&token, Uuid::new_v4()).await.is_err());
+    Ok(())
+}
+
+/// An API for people must not take a program for one, even if the token is right in every other way.
+#[tokio::test]
+async fn bearer_of_another_or_no_kind_is_refused() -> Result<()> {
+    let verifier = verifier().await?;
+    let header = json!({"alg":"RS256","typ":"at+jwt","kid":"test-key"});
+    let good = claims(jiff::Timestamp::now().as_second());
+    verifier
+        .authenticate(&test_tokens::sign(&header, &good)?, APPLICATION)
+        .await?;
+    for kind in [
+        json!("machine"),
+        json!("User"),
+        json!(""),
+        json!(null),
+        json!(["user"]),
+    ] {
+        let mut bad = good.clone();
+        bad["principal_kind"] = kind;
+        assert!(
+            verifier
+                .authenticate(&test_tokens::sign(&header, &bad)?, APPLICATION)
+                .await
+                .is_err()
+        );
+    }
+    let mut missing = good.clone();
+    missing
+        .as_object_mut()
+        .ok_or_else(|| Failure::harness("Claims are no object."))?
+        .remove("principal_kind");
+    assert!(
+        verifier
+            .authenticate(&test_tokens::sign(&header, &missing)?, APPLICATION)
+            .await
+            .is_err()
+    );
     Ok(())
 }
 

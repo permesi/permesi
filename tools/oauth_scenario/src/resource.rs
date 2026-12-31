@@ -2,7 +2,7 @@
 //!
 //! Flow Overview: authenticate a bounded bearer JWT against fixed issuer JWKS,
 //! verify RS256/at+jwt, time and resource audience, then enforce the application
-//! and jobs:read. A single-flight bounded cache refreshes unknown kids at most once
+//! and jobs:read. It serves people, so a token of any other or no kind is refused. A single-flight bounded cache refreshes unknown kids at most once
 //! per cooldown. Header URLs, browser cookies and internal Principal permissions
 //! confer no authority. This stateless JWT policy deliberately retains authority
 //! until expiration; a resource server that needs an earlier end asks `/introspect`.
@@ -54,6 +54,8 @@ struct Claims {
     application_id: Uuid,
     grant_id: Uuid,
     scope: String,
+    /// Who acts. Required, so a token without a kind is refused like one of another kind.
+    principal_kind: String,
     iat: i64,
     exp: i64,
     nbf: Option<i64>,
@@ -264,6 +266,7 @@ fn parse_keys(document: &Value) -> Result<HashMap<String, PublicKey>> {
 fn validate_claims(claims: &Claims, issuer: &str, application: Uuid, now: i64) -> Result<()> {
     check(
         claims.iss == issuer
+            && claims.principal_kind == "user"
             && claims.aud == format!("{issuer}/apps/{application}")
             && claims.application_id == application
             && claims.iat <= now
@@ -278,7 +281,7 @@ fn validate_claims(claims: &Claims, issuer: &str, application: Uuid, now: i64) -
             && !claims.client_id.is_nil()
             && !claims.jti.is_nil()
             && !claims.grant_id.is_nil(),
-        "Bearer issuer, audience, time or identity is invalid.",
+        "Bearer issuer, kind, audience, time or identity is invalid.",
     )?;
     let scopes = claims.scope.split(' ').collect::<Vec<_>>();
     check(

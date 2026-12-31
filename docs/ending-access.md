@@ -11,11 +11,15 @@ Permesi therefore answers a second question: does this token still count now?
 
 | Your API is about to | Check |
 | --- | --- |
-| Show something ordinary | The signature, issuer, audience and expiry. The delay above is acceptable |
+| Show something ordinary | The signature, issuer, audience, `principal_kind` and expiry. The delay above is acceptable |
 | Pay, delete, publish, change rights, show sensitive data | Ask Permesi with `POST /introspect`, every time |
 | Do anything at all, but must never act for somebody who lost access | Ask Permesi for every request |
 
 If Permesi does not answer, refuse the request. An error never means that the token counts.
+
+`principal_kind` says who acts, in the token and in the answer of `/introspect`. For a person it is `user`.
+An API for people accepts only `user` and refuses a token with another kind or without one, so that a kind
+added later is never taken for a person.
 
 ## Ask about a token
 
@@ -45,7 +49,8 @@ Everything else, with status 200:
 ```
 
 That is also the answer for refresh and ID tokens and for tokens of another application, so a client cannot
-learn anything about them. Check the `scope` yourself: `active` does not mean that this request is allowed.
+learn anything about them. Check the `scope` and `principal_kind` yourself: `active` does not mean that this
+request is allowed, or that a person made it.
 
 The endpoint follows [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662.html) and is listed as
 `introspection_endpoint` in the discovery document. Do not keep an answer. If you must, keep it for a few

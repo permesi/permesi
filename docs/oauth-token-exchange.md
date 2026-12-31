@@ -57,8 +57,8 @@ supplies authority.
 Access tokens follow the [RFC 9068](https://www.rfc-editor.org/rfc/rfc9068.html) shape:
 `typ=at+jwt`, fixed `alg=RS256`, public `kid`, `iss`, user `sub`, resource `aud`, `iat`,
 `exp`, random `jti`, public `client_id`, exact space-delimited granted `scope`, and one
-`application_id` and `grant_id`. Resource servers must verify the
-signature, fixed algorithm/type, exact issuer/resource audience, expiry, application
+`application_id` and `grant_id`. `principal_kind` is `user`: a person acts. Resource servers must verify the
+signature, fixed algorithm/type, exact issuer/resource audience, `principal_kind`, expiry, application
 context and required delegated scopes. These JWTs never authenticate internal Permesi
 management APIs. They contain pseudonymous identifiers, not profile/email attributes.
 

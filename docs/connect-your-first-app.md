@@ -88,7 +88,9 @@ Software that you didn't write yourself usually does this already. If you write 
 
 ## 5. Decide how fast access must end
 
-If your app has an API that accepts access tokens, checking the signature is enough for ordinary requests.
+If your app has an API that accepts access tokens, checking the token itself is enough for ordinary requests:
+the signature, the issuer, the audience from step 3, the expiry, the `scope`, and that `principal_kind` is
+`user`. Refuse a token with another kind or without one: its `sub` is not the account of a person.
 It still accepts the token for up to five minutes after somebody was suspended or disconnected your app.
 Before a payment, a deletion or a change of rights, ask Permesi whether the token still counts:
 [Ending access](ending-access.md). There you also find how Permesi can tell your app to end its own session.
