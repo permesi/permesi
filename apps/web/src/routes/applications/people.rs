@@ -25,7 +25,7 @@ use crate::{
         providers::{self, RuleOwner},
     },
     routes::{
-        entry_rules::EntryRules,
+        entry_rules::{Confirmer, EntryRules},
         oauth::{
             common::{
                 CARD, EmptyState, FormError, INPUT, LABEL, LINK, Loading, SECONDARY,
@@ -205,12 +205,12 @@ fn Newcomers(paths: StoredValue<ApplicationPaths>, decided: RwSignal<u32>) -> im
             Ok(list) => {
                 let ready: Vec<_> = list.into_iter()
                     .filter(|settings| settings.enabled && settings.supports_rules() && settings.entry.is_some())
-                    .map(|settings| settings.provider)
+                    .map(|settings| Confirmer { domains: settings.domains(), provider: settings.provider })
                     .collect();
                 if ready.is_empty() {
                     view! {
                         <p class="text-sm text-gray-600 dark:text-gray-300">
-                            "To list addresses or companies, turn on Google under "
+                            "To list addresses or companies, turn on Google, or add a server with email domains, under "
                             <A href=paths::SIGN_IN_PROVIDERS attr:class=LINK>"Sign-in providers"</A>" first."
                         </p>
                     }.into_any()
@@ -267,7 +267,7 @@ fn AddPersonForm(rule: Access, email: RwSignal<String>, ask: Callback<Change>) -
         }>
             <label for="add-person" class=LABEL>{format!("{action} by e-mail address")}</label>
             <div class="flex flex-wrap items-start gap-3">
-                <div class="min-w-0 flex-1 basis-60"><input id="add-person" type="email" class=INPUT required maxlength="255" autocomplete="off" placeholder="alice@example.com" prop:value=move || email.get() on:input=move |ev| email.set(event_target_value(&ev)) /></div>
+                <div class="min-w-0 flex-1 basis-60"><input id="add-person" type="email" class=INPUT required maxlength="255" autocomplete="off" prop:value=move || email.get() on:input=move |ev| email.set(event_target_value(&ev)) /></div>
                 <Button button_type="submit">{action}</Button>
             </div>
         </form>

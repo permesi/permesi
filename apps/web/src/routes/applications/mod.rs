@@ -13,7 +13,7 @@ mod overview;
 mod people;
 
 pub(crate) use create::CreateApplicationPage;
-pub(crate) use list::ApplicationsPage;
+pub(crate) use list::{ApplicationsPage, PRIMARY_LINK};
 pub(crate) use overview::{ApplicationLayout, ApplicationOverviewPage};
 pub(crate) use people::PeoplePage;
 

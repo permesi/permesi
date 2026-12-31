@@ -97,11 +97,17 @@ pub mod paths {
     pub const APPLICATIONS: &str = crate::features::oauth::paths::APPLICATIONS;
     pub const APPLICATION_NEW: &str = "/console/applications/new";
     pub const SIGN_IN_PROVIDERS: &str = "/console/providers";
+    pub const SIGN_IN_PROVIDER_NEW: &str = "/console/providers/new";
     pub const USERS: &str = "/console/users";
 
     /// Public profile page, by public ID or username.
     pub fn public_profile(profile: &str) -> String {
         format!("/{profile}")
+    }
+
+    /// The page of a server that operators added.
+    pub fn sign_in_provider(id: &str) -> String {
+        format!("{SIGN_IN_PROVIDERS}/{id}")
     }
 
     pub fn user_detail(id: &str) -> String {
@@ -168,6 +174,8 @@ pub fn AppRoutes() -> impl IntoView {
                 </ParentRoute>
                 <ParentRoute path=path!("providers") view=OperatorArea>
                     <Route path=path!("") view=sign_in_providers::SignInProvidersPage />
+                    <Route path=path!("new") view=sign_in_providers::AddServerPage />
+                    <Route path=path!(":provider") view=sign_in_providers::EditServerPage />
                 </ParentRoute>
                 <Route path=path!("users") view=UsersListPage />
                 <Route path=path!("users/:id") view=UserDetailPage />

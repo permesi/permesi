@@ -13,7 +13,7 @@ use leptos::prelude::*;
 use leptos_router::components::A;
 
 const ROW: &str = "group flex min-h-[56px] w-full min-w-0 cursor-pointer items-center gap-3.5 rounded-[inherit] px-4 py-3.5 transition-colors hover:bg-gray-50 focus-visible:relative focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none sm:px-5 dark:hover:bg-gray-700/50";
-pub(super) const PRIMARY_LINK: &str = "inline-flex w-full cursor-pointer items-center justify-center rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-800 focus-visible:ring-4 focus-visible:ring-blue-300 focus-visible:outline-none sm:w-auto dark:bg-blue-600 dark:hover:bg-blue-700 dark:focus-visible:ring-blue-800";
+pub(crate) const PRIMARY_LINK: &str = "inline-flex w-full cursor-pointer items-center justify-center rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-800 focus-visible:ring-4 focus-visible:ring-blue-300 focus-visible:outline-none sm:w-auto dark:bg-blue-600 dark:hover:bg-blue-700 dark:focus-visible:ring-blue-800";
 
 /// Lists every application of this instance, newest first.
 #[component]

@@ -9,7 +9,7 @@ use crate::{
     components::{Button, ui::CopyValue},
     features::providers::{self, Change, Entry, NewPeople, RuleOwner, Settings, Signup},
     routes::{
-        entry_rules::EntryRules,
+        entry_rules::{Confirmer, EntryRules},
         oauth::{
             common::{CARD, FormError, INPUT, LABEL, LINK, forget},
             reauth::{ReauthenticateDialog, needs_reauthentication},
@@ -128,7 +128,7 @@ pub(super) fn ProviderForm(saved: RwSignal<Settings>) -> impl IntoView {
         {move || saved.with(lists_people).then(|| {
             let provider = provider.get_value();
             view! {
-                <section class="mb-4 px-1"><EntryRules owner=RuleOwner::Provider(provider.id.clone()) providers=vec![provider] /></section>
+                <section class="mb-4 px-1"><EntryRules owner=RuleOwner::Provider(provider.id.clone()) providers=vec![Confirmer { provider, domains: None }] /></section>
             }
         })}
         <ReauthenticateDialog id="provider-settings-reauth" error_id="provider-settings-reauth-error" open=reauth verified=move |()| {

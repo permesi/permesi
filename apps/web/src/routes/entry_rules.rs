@@ -6,8 +6,9 @@
 //! the server asks, and the operator then repeats the change.
 
 use crate::{
+    app_lib::AppError,
     components::{Alert, AlertKind, Button, IconName, StatusBadge, StatusTone, ui::Dialog},
-    features::providers::{self, EntryRule, Provider, RuleKind, RuleOwner},
+    features::providers::{self, EntryRule, Provider, RuleKind, RuleOwner, servers},
     routes::oauth::{
         common::{CARD, DESTRUCTIVE, FormError, INPUT, LABEL, Loading, SECONDARY, error_message},
         reauth::{ReauthenticateDialog, needs_reauthentication},
@@ -21,18 +22,76 @@ enum Change {
     Remove(EntryRule),
 }
 
+/// A provider that can confirm addresses. An added server does so only in its own domains.
+#[derive(Clone)]
+pub(super) struct Confirmer {
+    pub provider: Provider,
+    /// None for a built-in provider, which knows its addresses itself.
+    pub domains: Option<Vec<String>>,
+}
+
+impl Confirmer {
+    /// What a rule can be for, below the field.
+    fn help(&self) -> String {
+        const COMPANY: &str = "you let in everybody whose account that company manages. They can only sign in through the company.";
+        match self.domains.as_deref() {
+            Some([first, ..]) => format!(
+                "{} confirms addresses in {}. With @{first} {COMPANY}",
+                self.provider.name,
+                self.named_domains()
+            ),
+            _ => format!("With @example.com {COMPANY}"),
+        }
+    }
+
+    fn named_domains(&self) -> String {
+        const SHOWN: usize = 5;
+        let all = self.domains.as_deref().unwrap_or_default();
+        let first = all
+            .iter()
+            .take(SHOWN)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        match all.len().saturating_sub(SHOWN) {
+            0 => first,
+            more => format!("{first} and {more} more"),
+        }
+    }
+
+    fn explain(&self, error: &AppError) -> String {
+        if servers::code(error) == Some("domain_not_confirmed") {
+            format!(
+                "{} is not set up to confirm this domain, only {}. Add the domain to it under Sign-in providers first, or choose the provider that manages it.",
+                self.provider.name,
+                self.named_domains()
+            )
+        } else {
+            error_message(error)
+        }
+    }
+}
+
 /// `providers` are the ones that can confirm an address; there is at least one. `on_change` hears of
 /// every saved rule, because removing one can end somebody's access.
 #[component]
 pub(super) fn EntryRules(
     owner: RuleOwner,
-    providers: Vec<Provider>,
+    providers: Vec<Confirmer>,
     #[prop(optional)] on_change: Option<Callback<()>>,
 ) -> impl IntoView {
     let everywhere = matches!(owner, RuleOwner::Provider(_));
     let owner = StoredValue::new(owner);
-    let choice = RwSignal::new(providers.first().map_or_default(|first| first.id.clone()));
+    let choice = RwSignal::new(
+        providers
+            .first()
+            .map_or_default(|first| first.provider.id.clone()),
+    );
     let providers = StoredValue::new(providers);
+    let chosen = move || {
+        let id = choice.get();
+        providers.with_value(|all| all.iter().find(|one| one.provider.id == id).cloned())
+    };
     let value = RwSignal::new(String::new());
     let error = RwSignal::new(String::new());
     let removing = RwSignal::new(None::<EntryRule>);
@@ -68,7 +127,9 @@ pub(super) fn EntryRules(
             open.set(false);
             reauth.set(true);
         }
-        Some(Err(err)) => error.set(error_message(&err)),
+        Some(Err(err)) => error.set(
+            untrack(chosen).map_or_else(|| error_message(&err), |chosen| chosen.explain(&err)),
+        ),
         None => {}
     });
     let busy = send.pending();
@@ -93,26 +154,14 @@ pub(super) fn EntryRules(
                 <label for="entry-rule" class=LABEL>"Address, or @company"</label>
                 <div class="flex flex-wrap items-start gap-3">
                     <ProviderChoice providers choice />
-                    <div class="min-w-0 flex-1 basis-60"><input id="entry-rule" class=INPUT required maxlength="255" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="alice@gmail.com" aria-describedby="entry-rule-help entry-rule-error"
+                    <div class="min-w-0 flex-1 basis-60"><input id="entry-rule" class=INPUT required maxlength="255" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="entry-rule-help entry-rule-error"
                         prop:value=move || value.get() disabled=move || busy.get() on:input=move |ev| value.set(event_target_value(&ev)) /></div>
                     <Button button_type="submit" disabled=busy>"Let in"</Button>
                 </div>
-                <p id="entry-rule-help" class="text-xs text-gray-500 dark:text-gray-400">"With @example.com you let in everybody whose account that company manages. They can only sign in through the company."</p>
+                <p id="entry-rule-help" class="text-xs text-gray-500 [overflow-wrap:anywhere] dark:text-gray-400">{move || chosen().map(|chosen| chosen.help())}</p>
                 <Show when=move || !open.get()><FormError id="entry-rule-error" error /></Show>
             </form>
-            {move || match rules.get() {
-                Some(Ok(list)) if list.is_empty() => ().into_any(),
-                Some(Ok(list)) => view! {
-                    <ul aria-label="People without an account" class="divide-y divide-gray-200 rounded-xl border border-gray-200 bg-white dark:divide-gray-700 dark:border-gray-700 dark:bg-gray-800">
-                        {list.into_iter().map(|rule| {
-                            let name = providers.with_value(|all| all.iter().find(|one| one.id == rule.provider).map(|one| one.name.clone()));
-                            view! { <Row rule name ask=Callback::new(move |rule| { error.set(String::new()); removing.set(Some(rule)); open.set(true); }) /> }
-                        }).collect_view()}
-                    </ul>
-                }.into_any(),
-                Some(Err(err)) => view! { <Alert kind=AlertKind::Error message=error_message(&err) /> }.into_any(),
-                None => view! { <Loading message="Loading addresses…" /> }.into_any(),
-            }}
+            <RuleList rules providers ask=Callback::new(move |rule| { error.set(String::new()); removing.set(Some(rule)); open.set(true); }) />
         </section>
         <Dialog id="entry-rule-removal" title="Stop letting them in" icon=IconName::Users open busy>
             <p class="mb-4 break-words text-sm">{move || removing.get().map(|rule| format!("{} can no longer come in this way. Whoever has no other way in is signed out now, also from applications.", rule.label()))}</p>
@@ -131,17 +180,41 @@ pub(super) fn EntryRules(
     }
 }
 
+/// The rules, each with the provider that confirms it.
+#[component]
+fn RuleList(
+    rules: LocalResource<Result<Vec<EntryRule>, AppError>>,
+    providers: StoredValue<Vec<Confirmer>>,
+    ask: Callback<EntryRule>,
+) -> impl IntoView {
+    view! {
+            {move || match rules.get() {
+                Some(Ok(list)) if list.is_empty() => ().into_any(),
+                Some(Ok(list)) => view! {
+                    <ul aria-label="People without an account" class="divide-y divide-gray-200 rounded-xl border border-gray-200 bg-white dark:divide-gray-700 dark:border-gray-700 dark:bg-gray-800">
+                        {list.into_iter().map(|rule| {
+                            let name = providers.with_value(|all| all.iter().find(|one| one.provider.id == rule.provider).map(|one| one.provider.name.clone()));
+                            view! { <Row rule name ask /> }
+                        }).collect_view()}
+                    </ul>
+                }.into_any(),
+                Some(Err(err)) => view! { <Alert kind=AlertKind::Error message=error_message(&err) /> }.into_any(),
+                None => view! { <Loading message="Loading addresses…" /> }.into_any(),
+            }}
+    }
+}
+
 /// Which provider has to confirm the address. With only one there is nothing to choose.
 #[component]
 fn ProviderChoice(
-    providers: StoredValue<Vec<Provider>>,
+    providers: StoredValue<Vec<Confirmer>>,
     choice: RwSignal<String>,
 ) -> impl IntoView {
     let list = providers.get_value();
     (list.len() > 1).then(|| {
         view! {
-            <select class=format!("{INPUT} sm:w-48") aria-label="Provider" on:change=move |ev| choice.set(event_target_value(&ev))>
-                {list.into_iter().map(|provider| view! { <option value=provider.id>{provider.name}</option> }).collect_view()}
+            <select class=format!("{INPUT} min-w-0 max-w-full sm:w-48") aria-label="Provider" on:change=move |ev| choice.set(event_target_value(&ev))>
+                {list.into_iter().map(|Confirmer { provider, .. }| view! { <option value=provider.id>{provider.name}</option> }).collect_view()}
             </select>
         }
     })
@@ -160,7 +233,7 @@ fn Row(rule: EntryRule, name: Option<String>, ask: Callback<EntryRule>) -> impl 
         <li class="flex min-w-0 flex-wrap items-center gap-3 px-4 py-3.5 sm:px-5">
             <div class="min-w-0 flex-1 basis-60">
                 <p class="break-all text-sm font-medium">{label.clone()}</p>
-                {name.map(|name| view! { <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{format!("Confirmed by {name}")}</p> })}
+                {name.map(|name| view! { <p class="mt-1 text-xs text-gray-500 [overflow-wrap:anywhere] dark:text-gray-400">{format!("Confirmed by {name}")}</p> })}
             </div>
             <StatusBadge tone=state.0 label=state.1 />
             <button type="button" class=SECONDARY aria-label=format!("Remove {label}") on:click=move |_| ask.run(entry.get_value())>"Remove"</button>

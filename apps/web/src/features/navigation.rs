@@ -3,7 +3,7 @@
 //!
 //! Permesi separates two navigation contexts for the same authenticated person:
 //! - **Personal Account** (`/account*`)
-//! - **Administration** (`/console/applications*`, `/console/admin*`, `/console/users*`, `/console/providers`)
+//! - **Administration** (`/console/applications*`, `/console/admin*`, `/console/users*`, `/console/providers*`)
 //!
 //! All helpers here control presentation only; backend APIs remain authoritative
 //! for authentication and operator permissions.
@@ -27,6 +27,7 @@ impl NavigationContext {
             || normalized == "/console/users"
             || normalized.starts_with("/console/users/")
             || normalized == "/console/providers"
+            || normalized.starts_with("/console/providers/")
         {
             Self::Administration
         } else {
@@ -203,6 +204,19 @@ pub fn header_breadcrumbs(path: &str) -> Vec<String> {
         return vec!["Admin".to_owned(), "Users".to_owned(), "User".to_owned()];
     }
 
+    if let Some(rest) = relative.strip_prefix("/providers/")
+        && !rest.is_empty()
+    {
+        let page = if rest == "new" {
+            "Add a server"
+        } else {
+            "Edit server"
+        };
+        return ["Admin", "Sign-in providers", page]
+            .map(str::to_owned)
+            .to_vec();
+    }
+
     relative
         .trim_matches('/')
         .split('/')
@@ -328,6 +342,8 @@ mod tests {
             "/console/admin",
             "/console/users",
             "/console/users/123",
+            "/console/providers/new",
+            "/console/providers/oidc_linden",
         ] {
             assert_eq!(
                 NavigationContext::from_path(administration),
@@ -384,6 +400,14 @@ mod tests {
         assert_eq!(
             header_breadcrumbs("/console/applications/new"),
             ["Admin", "Applications", "Create"]
+        );
+        assert_eq!(
+            header_breadcrumbs("/console/providers/new"),
+            ["Admin", "Sign-in providers", "Add a server"]
+        );
+        assert_eq!(
+            header_breadcrumbs("/console/providers/oidc_linden"),
+            ["Admin", "Sign-in providers", "Edit server"]
         );
     }
 

@@ -22,6 +22,9 @@ pub mod authorization;
 #[path = "features/genesis/domain.rs"]
 pub mod genesis;
 
+#[path = "features/providers/domain.rs"]
+pub mod provider_servers;
+
 #[path = "features/dashboard/domain.rs"]
 pub mod dashboard;
 

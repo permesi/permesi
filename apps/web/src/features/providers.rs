@@ -6,6 +6,9 @@
 //! anything: the page always asks the server who is signed in. No code, state or secret of the
 //! round trip ever reaches this app.
 
+mod domain;
+pub mod servers;
+
 use crate::{
     app_lib::{
         AppError,
@@ -169,9 +172,18 @@ pub struct Settings {
     /// Who may sign up at this server, which also counts for new people of a provider.
     #[serde(default)]
     pub signup: Option<Signup>,
+    /// Only for a server that operators added.
+    #[serde(default)]
+    pub custom: Option<servers::Custom>,
 }
 
 impl Settings {
+    /// The domains an added server may confirm. None for a built-in provider, which knows its own.
+    pub fn domains(&self) -> Option<Vec<String>> {
+        let custom = self.custom.as_ref()?;
+        Some(custom.domains.iter().map(|one| one.name.clone()).collect())
+    }
+
     /// A provider can offer instance and application rules only if the server offers listed entry.
     pub fn supports_rules(&self) -> bool {
         self.entry_modes.contains(&NewPeople::Listed)

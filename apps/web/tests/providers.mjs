@@ -35,6 +35,7 @@ export const knownProviders = () => [settings];
 /** Answers the provider endpoints while one of the checks below runs. */
 export function providerReply(method, path, input) {
   if (!active) return null;
+  assert(!(input && 'revision' in input), 'A built-in provider has none');
   if (/^\/v1\/(admin\/providers\/google|applications\/[^/]+)\/rules/.test(path)) {
     if (method === 'GET') return [200, rules];
     if (!recent) return reauthenticate;
@@ -457,7 +458,7 @@ export async function checkApplicationRules({goto, wait, click, fill, evaluate, 
   const ready = settings;
   settings = {...ready, enabled: false};
   await goto(`${route}/people`);
-  await wait(says('turn on Google under'));
+  await wait(says('turn on Google, or add a server'));
   settings = {...ready, enabled: true};
   await goto(`${route}/people`);
   const lists = () => requests.filter(request => request.method === 'GET' && request.path.endsWith('/connections')).length;

@@ -155,6 +155,11 @@ export async function checkSignupSettings({goto, wait, evaluate, screenshots, se
   await page('github', `${only}?.innerText.includes('Continue with GitHub')`);
   providers = [{...providers[0], accepts_new_people: false}];
   await page('nobody-new', `${only}?.innerText.includes('Registration is closed')`);
+  providers = ['Google', 'Linden Tools', 'W'.repeat(40), 'Vesper', 'Kestrel', 'Harbor', 'Quarry', 'Orchard', 'Juniper'].map((name, index) => ({provider: index ? `oidc_n${index}` : 'google', name, icon: '', accepts_new_people: true}));
+  await page('many', `${only}?.innerText.includes('Show all 9 providers')`);
+  assert(!await evaluate(`${only}.innerText.includes('Quarry')`), 'The first six come first');
+  await evaluate(`[...${only}.querySelectorAll('button')].find(b=>b.textContent.trim()==='Show all 9 providers').click()`);
+  await wait(`${only}.innerText.includes('Continue with Juniper')`);
   providers = [];
   await page('closed', `${only}?.innerText.includes('Registration is closed')`);
   assert(!await evaluate("document.querySelector('main form, #signup-provider-only button')"));

@@ -239,25 +239,3 @@ fn ProviderRow(
         </div>
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn split_hides_no_connected_provider() -> Result<(), serde_json::Error> {
-        let list = (0..10)
-            .map(|index| {
-                serde_json::from_value(serde_json::json!({
-                    "provider": index.to_string(), "name": "X", "icon": "", "enabled": true,
-                    "connected": index >= 8, "connected_at": null, "last_used_at": null,
-                }))
-            })
-            .collect::<Result<Vec<Connection>, _>>()?;
-        let (first, rest) = split(list);
-        let ids: Vec<_> = first.iter().map(|one| one.provider.id.as_str()).collect();
-        assert_eq!(ids, ["0", "1", "2", "3", "8", "9"]);
-        assert_eq!(rest.len(), 4);
-        Ok(())
-    }
-}

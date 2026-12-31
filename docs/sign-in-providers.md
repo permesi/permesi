@@ -138,18 +138,20 @@ Any server that speaks OpenID Connect can be added, such as Keycloak or a Micros
 It needs a discovery document, the authorization code flow with a client secret, PKCE with `S256`, and ID tokens signed
 with `RS256`, `PS256` or `ES256`.
 
-1. Choose **Add a server** and enter its issuer: the address before `/.well-known/openid-configuration`, with its path.
-   Permesi reads the document and shows every address it would use. Look at the hosts that differ from the one you
-   entered: people type their password at one, and the token address receives the client secret. Nothing is stored yet.
-2. Choose an ID such as `oidc_acme`. It is part of the return address,
-   `<issuer of this server>/v1/auth/provider/oidc_acme/callback`, and never changes. Register that address at the server
-   and enter the client ID and secret here.
-3. Give it the name that people see on the button. It can't be the one of another provider, hold a link or mix Latin
-   letters with Cyrillic or Greek ones.
+1. Under **Sign-in Providers** choose **Add a server**. Enter the name that people see on the button, an identifier such as
+   `oidc_acme`, and the issuer: the address before `/.well-known/openid-configuration`, with its path. The identifier is part
+   of the return address, `<issuer of this server>/v1/auth/provider/oidc_acme/callback`. It and the issuer never change after
+   saving. The name can't be the one of another provider, hold a link or mix Latin letters with Cyrillic or Greek ones.
+2. Choose **Check server**. Permesi reads the document and shows every address it would use. Look at the hosts that differ
+   from the one you entered, and confirm them: people type their password at one, and the token address receives the client
+   secret. If you restrict outgoing connections, allow all of these hosts. Nothing is stored yet.
+3. Register the return address from the page at the server, and enter the client ID and secret here.
 4. Enter the domains whose addresses this server may confirm. **Without a domain nobody new comes in**, and people can only
    connect it to an account they have. With domains, an address counts only if it is in exactly one of them and the
    server confirms it: `email_verified` has to be `true` in the ID token. Domains where everybody can get an address, such
    as `gmail.com`, are refused.
+5. Choose who may come in, and save. **Only addresses and companies I list** suits staff, because a listed company gets
+   company accounts. **Anyone** creates personal accounts that stay when somebody leaves the company.
 
 **The operators of that server can claim any address in these domains.** Enter only those that belong to them. With
 domains you can choose **Only addresses and companies I list** as with Google. A company such as `@acme.example` is here
@@ -160,8 +162,11 @@ addresses and never takes over new ones by itself. If the server moves one, use 
 issuer never changes: for another one, add another server. To remove a server, turn it off first; that is
 refused while anybody is connected to it or rules name it.
 
-If somebody else changed the server while your page was open, saving answers `409 provider_changed`. Load the page
-again, so that you don't undo their change without seeing it.
+If somebody else changed the server while your page was open, nothing is saved (`409 provider_changed`). The page keeps what
+you typed until you load the server again, so that you don't undo their change without seeing it.
+
+The sign-in, sign-up and security pages show six providers at first and the others behind **Show all**. The security page always
+shows the connected ones.
 
 #### Keycloak
 

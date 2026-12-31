@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import {createBrowserWorkspace,devToolsListUrl,devToolsReady} from './browser_files.mjs';
 import {checkSecuritySettings} from './security_settings.mjs';
 import {checkProviderConnection, checkProviderChoice, checkProviderSettings, checkProviderSignIn, checkApplicationRules, checkWithoutPassword, checkSignOutPerson, knownProviders, providerReply} from './providers.mjs';
+import {checkManyProviders, checkServerRules, checkServers, serverReply} from './servers.mjs';
 import {checkRegistrationCard, checkSignupSettings, emailRegistrationSetting, registrationReply} from './email_registration.mjs';
 import {checkMonitor, flowReply, monitorInfra, monitorReply} from './monitor.mjs';
 import {requestLimitsReply} from './traffic.mjs';
@@ -137,6 +138,7 @@ const server=http.createServer(async(req,res)=>{
   const flow=flowReply(p,req.method,admission,rawBody);if(flow)return send(...flow);
   const passkey=passkeyReply(p,input,()=>{sessionKind='full';});if(passkey)return send(...passkey);
   const registration=await registrationReply(req.method,p,input);if(registration)return send(...registration);
+  const added=serverReply(req.method,p,input);if(added){Object.entries(added[2]??{}).forEach(([name,value])=>res.setHeader(name,value));return send(added[0],added[1]);}
   const provider=providerReply(req.method,p,input);if(provider)return send(...provider);
   if(p==='/v1/auth/mfa/totp/verify'&&req.method==='POST'){if(lockTotpCodes){res.setHeader('Retry-After','86400');return send(429,'Rate limited');}if(exhaustMfaChallenge)return send(429,{error:{code:'mfa_challenge_exhausted',message:'MFA challenge exhausted. Sign in again.'}});assert.equal(input.code,'123456');sessionKind='full';return send(200,null);}
   if(p==='/v1/auth/mfa/recovery'&&req.method==='POST'){assert.equal(input.code,'TEST-RECOVERY');sessionKind='mfa_bootstrap';return send(200,null);}
@@ -501,7 +503,7 @@ try {
   await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  };
  const screenshots=async(name)=>{
-  const detailed=/^((monitor|registration|signup)-|users)/.test(name);
+  const detailed=/^((monitor|registration|signup|server)-|users)/.test(name);
   const sizes=detailed ? [1280,390,320].flatMap(width=>[[width,'light'],[width,'dark']]) : [[1280,'light'],[390,'light'],[390,'dark']];
   for(const [width,scheme] of sizes) {
    await call('Emulation.setDeviceMetricsOverride',{width,height:950,deviceScaleFactor:1,mobile:false});
@@ -776,7 +778,9 @@ try {
  await checkProviderSignIn({goto,wait,click,evaluate,requests,session:kind=>{sessionKind=kind;}});
  await checkProviderChoice({goto,wait,click,evaluate,requests,screenshots,session:kind=>{sessionKind=kind;}});
  await checkProviderConnection({goto,wait,click,evaluate,requests});
- sessionIsOperator=true;await checkProviderSettings({goto,wait,click,fill,evaluate,call,requests,screenshots});sessionIsOperator=false;
+ await checkManyProviders({goto,wait,click,evaluate,screenshots,session:kind=>{sessionKind=kind;}});
+ sessionIsOperator=true;await checkProviderSettings({goto,wait,click,fill,evaluate,call,requests,screenshots});
+ await checkServers({goto,wait,click,fill,evaluate,call,requests,screenshots});sessionIsOperator=false;
  await checkWithoutPassword({goto,wait,click,evaluate,requests,screenshots,account:kind=>{sessionAccount=kind;}});
  // Applications: an empty list, a creation that needs every answer, and the values shown once.
  sessionIsOperator=true;
@@ -850,6 +854,7 @@ try {
  await wait("document.body.innerText.includes('Nobody is connected')");
  await click('Remove alice@example.test');await click('Confirm');await wait("document.body.innerText.includes('Nobody added yet')");
  await checkApplicationRules({goto,wait,click,fill,evaluate,requests,screenshots,route,api:`/v1/applications/${app}/rules`});
+ await checkServerRules({goto,wait,click,fill,evaluate,requests,screenshots,route});
  await goto(`${route}/people`);await wait("document.body.innerText.includes('Nobody added yet')");
  await pick('access','everyone');await click('Save');await wait("document.querySelector('#access-change').innerText.includes('Every person with an account can sign in')");
  await click('Confirm');await wait("document.body.innerText.includes('No exceptions') && document.body.innerText.includes('Block person')");
