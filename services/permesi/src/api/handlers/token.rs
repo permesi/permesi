@@ -18,15 +18,15 @@ use crate::oauth::{
     tokens::{
         self, TokenError, TokenResponse,
         introspection::{Introspection, introspect as introspect_token},
-        request::{self, ClientAuthentication, TokenRequest},
+        request::{self, ClientAuthentication, ParsedToken},
     },
 };
 use axum::{
     Json,
     extract::{Request, State},
     http::{
-        HeaderMap, StatusCode,
-        header::{CACHE_CONTROL, CONTENT_TYPE, PRAGMA, WWW_AUTHENTICATE},
+        HeaderMap, HeaderValue, StatusCode,
+        header::{CACHE_CONTROL, CONTENT_TYPE, PRAGMA, RETRY_AFTER, WWW_AUTHENTICATE},
     },
     middleware::Next,
     response::{IntoResponse as _, Response},
@@ -41,16 +41,33 @@ use utoipa::ToSchema;
 /// take a repeated or encoded `grant_type` for different grants, and charge one and serve the
 /// other. Reading it authorizes nothing.
 #[derive(Clone)]
-pub(crate) struct TokenForm(Result<(TokenRequest, ClientAuthentication), TokenError>);
+pub(crate) struct TokenForm(ParsedToken);
 
 impl TokenForm {
     /// Reads a complete body of at most `limit` bytes.
     pub(crate) fn read(headers: &HeaderMap, body: &[u8], limit: usize) -> Self {
         Self(if body.len() > limit {
-            Err(TokenError::InvalidRequest)
+            ParsedToken {
+                machine: false,
+                secret_in_form: false,
+                result: Err(TokenError::InvalidRequest),
+            }
         } else {
             request::parse(headers, body)
         })
+    }
+
+    /// Whether a machine asks for a token for itself. It only chooses the budgets.
+    pub(crate) const fn is_machine(&self) -> bool {
+        self.0.machine
+    }
+
+    /// The refusal of a request with a secret in the form, which needs no lookup.
+    pub(crate) fn secret_in_form(&self) -> Option<Response> {
+        match self.0.result {
+            Err(error) if self.0.secret_in_form => Some(failure(error, false)),
+            _ => None,
+        }
     }
 }
 
@@ -212,7 +229,7 @@ async fn handle_introspection(
 fn allowed(decision: RateLimitDecision) -> Result<(), TokenError> {
     match decision {
         RateLimitDecision::Allowed => Ok(()),
-        RateLimitDecision::Limited(_) => Err(TokenError::Limited),
+        RateLimitDecision::Limited(seconds) => Err(TokenError::Limited(seconds)),
         RateLimitDecision::Unavailable => Err(TokenError::Unavailable),
     }
 }
@@ -241,44 +258,33 @@ async fn handle_revocation(
         policy.ip_attempts,
         policy.client_ip_attempts,
     ));
-    if let Some(status) = limiter
-        .check_ip(ip.as_deref(), RateLimitAction::TokenRevocation)
-        .await
-        .denial_status()
-    {
-        return Err(if status == StatusCode::SERVICE_UNAVAILABLE {
-            TokenError::Unavailable
-        } else {
-            TokenError::Limited
-        });
-    }
+    allowed(
+        limiter
+            .check_ip(ip.as_deref(), RateLimitAction::TokenRevocation)
+            .await,
+    )?;
     let body = axum::body::to_bytes(body, oauth.config.tokens.max_body_bytes)
         .await
         .map_err(|_| TokenError::InvalidRequest)?;
     let (request, authentication) = request::parse_revocation(&parts.headers, &body)?;
-    if let Some(status) = limiter
-        .check_email(
-            &format!(
-                "token-client/{}/ip/{}",
-                authentication.client_id(),
-                client_subject(ip.as_deref())
-            ),
-            RateLimitAction::TokenRevocation,
-        )
-        .await
-        .denial_status()
-    {
-        return Err(if status == StatusCode::SERVICE_UNAVAILABLE {
-            TokenError::Unavailable
-        } else {
-            TokenError::Limited
-        });
-    }
+    allowed(
+        limiter
+            .check_email(
+                &format!(
+                    "token-client/{}/ip/{}",
+                    authentication.client_id(),
+                    client_subject(ip.as_deref())
+                ),
+                RateLimitAction::TokenRevocation,
+            )
+            .await,
+    )?;
     tokens::revoke_token(pool, oauth, request, authentication).await
 }
 
 /// Throttles before Argon2 or signing; uses no browser authority. A request that could not be read
-/// is charged to its network like every other one.
+/// is charged to its network like every other one. Machines have a budget of their own, so that many
+/// agents behind one address don't lock out the people there.
 async fn handle<'a>(
     pool: &'a PgPool,
     oauth: &'a OAuthState,
@@ -293,17 +299,6 @@ async fn handle<'a>(
         policy.ip_attempts,
         policy.client_ip_attempts,
     ));
-    if let Some(status) = limiter
-        .check_ip(ip.as_deref(), RateLimitAction::TokenExchange)
-        .await
-        .denial_status()
-    {
-        return Err(if status == StatusCode::SERVICE_UNAVAILABLE {
-            TokenError::Unavailable
-        } else {
-            TokenError::Limited
-        });
-    }
     let form = if let Some(form) = parts.extensions.remove::<TokenForm>() {
         form
     } else {
@@ -313,31 +308,43 @@ async fn handle<'a>(
             .map_err(|_| TokenError::InvalidRequest)?;
         TokenForm::read(&parts.headers, &body, policy.max_body_bytes)
     };
-    let (request, authentication) = form.0?;
-    if let Some(status) = limiter
-        .check_email(
-            &format!(
-                "token-client/{}/ip/{}",
-                authentication.client_id(),
-                client_subject(ip.as_deref())
-            ),
-            RateLimitAction::TokenExchange,
-        )
-        .await
-        .denial_status()
-    {
-        return Err(if status == StatusCode::SERVICE_UNAVAILABLE {
-            TokenError::Unavailable
-        } else {
-            TokenError::Limited
-        });
+    if form.is_machine() {
+        let limiter = limiter.configured(RateLimitConfig::new(
+            policy.rate_window,
+            policy.machine_ip_attempts,
+            policy.machine_ip_attempts,
+        ));
+        allowed(
+            limiter
+                .check_ip(ip.as_deref(), RateLimitAction::MachineToken)
+                .await,
+        )?;
+    } else {
+        allowed(
+            limiter
+                .check_ip(ip.as_deref(), RateLimitAction::TokenExchange)
+                .await,
+        )?;
     }
+    let (request, authentication) = form.0.result?;
+    allowed(
+        limiter
+            .check_email(
+                &format!(
+                    "token-client/{}/ip/{}",
+                    authentication.client_id(),
+                    client_subject(ip.as_deref())
+                ),
+                RateLimitAction::TokenExchange,
+            )
+            .await,
+    )?;
     tokens::exchange(pool, oauth, request, authentication).await
 }
 
 /// Preserve token protocol and cache headers for rejection at the router boundary.
 pub(crate) fn limited_response() -> Response {
-    failure(TokenError::Limited, false)
+    failure(TokenError::Limited(1), false)
 }
 
 /// The client's network is banned. Says nothing about the application.
@@ -359,7 +366,7 @@ fn failure(error: TokenError, supplied_auth: bool) -> Response {
     let status = match error {
         TokenError::InvalidClient if supplied_auth => StatusCode::UNAUTHORIZED,
         TokenError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
-        TokenError::Limited => StatusCode::TOO_MANY_REQUESTS,
+        TokenError::Limited(_) => StatusCode::TOO_MANY_REQUESTS,
         TokenError::Denied => StatusCode::FORBIDDEN,
         _ => StatusCode::BAD_REQUEST,
     };
@@ -375,6 +382,11 @@ fn failure(error: TokenError, supplied_auth: bool) -> Response {
             WWW_AUTHENTICATE,
             axum::http::HeaderValue::from_static("Basic realm=\"permesi\""),
         );
+    }
+    if let TokenError::Limited(seconds) = error {
+        response
+            .headers_mut()
+            .insert(RETRY_AFTER, HeaderValue::from(seconds.max(1)));
     }
     no_cache(response)
 }

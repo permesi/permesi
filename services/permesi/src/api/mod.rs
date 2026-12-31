@@ -232,7 +232,6 @@ pub async fn new(
         service_utils::health::Observation::monitor(pool.clone(), shutdown_tx.clone(), || async {
             true
         });
-    let make_budget = |limits| Arc::new(service_utils::work_limit::Budget::new(limits));
     let requests = service_utils::http_metrics::HttpMetrics::new("permesi");
     let traffic = traffic::Traffic::new(
         Arc::clone(&requests),
@@ -246,10 +245,11 @@ pub async fn new(
             config.public_limits,
             config.protocol_limits,
         )?,
-        public_identity_budget: make_budget(config.protocol_limits),
+        public_identity_budget: shared_budget(config.protocol_limits),
         avatar_storage_budget: avatar_budget(config.protocol_limits),
         avatar_mutation_budget: avatar_budget(config.protocol_limits),
-        management_budget: make_budget(config.protocol_limits),
+        management_budget: shared_budget(config.protocol_limits),
+        machine_budgets: request_limits::MachineBudgets::new(config.protocol_limits)?,
         observation,
         traffic,
         application_changes: config.application_changes,
@@ -449,7 +449,7 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
             AND COALESCE(has_table_privilege(to_regclass('public.user_deletion_audit_log'),'INSERT'),false)
             AND COALESCE(has_table_privilege(to_regclass('public.user_profile_audit_log'),'INSERT'),false)
             AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.auth_rate_limits')
-                AND contype='c' AND pg_get_constraintdef(oid) LIKE '%introspection_proof%')
+                AND contype='c' AND pg_get_constraintdef(oid) LIKE '%machine_token%')
             AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.platform_operator_audit_log')
                 AND contype='c' AND pg_get_constraintdef(oid) LIKE '%untrust_passkey%')
             AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.email_outbox')
@@ -707,14 +707,44 @@ fn is_sign_in_route(path: &str) -> bool {
     ) || path.starts_with("/v1/auth/mfa/")
 }
 
+/// The budget of a `/token` request that a machine sends for itself. One with a secret in the form is
+/// answered here: it is refused whatever the secret is, and programs that send it do so right after
+/// a first try, so it must not cost them the places or the attempts of a good request.
+fn machine_budget<'a>(
+    state: &'a AppState,
+    path: &str,
+    request: &axum::extract::Request,
+) -> Result<Option<&'a service_utils::work_limit::Budget>, axum::response::Response> {
+    let form = request
+        .extensions()
+        .get::<handlers::token::TokenForm>()
+        .filter(|form| path == "/token" && form.is_machine());
+    let Some(form) = form else {
+        return Ok(None);
+    };
+    let budgets = state.machine_budgets.as_ref();
+    let Some(refusal) = form.secret_in_form() else {
+        return Ok(Some(&budgets.work));
+    };
+    let client = ingress::client_address(request.headers());
+    Err(match budgets.secret_in_form.enter_for(client) {
+        Some(_) => refusal,
+        None => handlers::token::limited_response(),
+    })
+}
+
+fn shared_budget(
+    limits: service_utils::work_limit::Limits,
+) -> Arc<service_utils::work_limit::Budget> {
+    Arc::new(service_utils::work_limit::Budget::new(limits))
+}
+
 /// Reading and writing images depends on the image storage and can take long, so a request that
 /// finds every place taken is refused at once.
 fn avatar_budget(
     limits: service_utils::work_limit::Limits,
 ) -> Arc<service_utils::work_limit::Budget> {
-    Arc::new(service_utils::work_limit::Budget::new(
-        limits.without_waiting(),
-    ))
+    shared_budget(limits.without_waiting())
 }
 
 /// Shed work before invoking handlers, acquiring a database connection or signing.
@@ -732,7 +762,12 @@ async fn limit_public_work(
         .extensions()
         .get::<axum::extract::MatchedPath>()
         .map_or("", |p| p.as_str());
+    let machine = match machine_budget(&state, path, &request) {
+        Ok(machine) => machine,
+        Err(refused) => return refused,
+    };
     let budget = match path {
+        _ if let Some(budget) = machine => budget,
         "/live" | "/ready" | "/health" | "/" => return next.run(request).await,
         _ if is_protocol_route(path) => &state.request_limits.protocol,
         // Separate authenticated owner avatar mutations (/v1/me/avatar) from anonymous

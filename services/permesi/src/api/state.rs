@@ -41,6 +41,9 @@ pub struct AppState {
     pub avatar_mutation_budget: Arc<service_utils::work_limit::Budget>,
     #[from_ref(skip)]
     pub management_budget: Arc<service_utils::work_limit::Budget>,
+    /// Token requests of machines, which never take the places of people who sign in.
+    #[from_ref(skip)]
+    pub(crate) machine_budgets: Arc<super::request_limits::MachineBudgets>,
 
     /// Last bounded background readiness observation.
     pub observation: service_utils::health::Observation,
@@ -119,6 +122,7 @@ impl AppState {
             avatar_storage_budget: budget(),
             avatar_mutation_budget: budget(),
             management_budget: budget(),
+            machine_budgets: super::request_limits::MachineBudgets::new(test_limits)?,
             observation,
             traffic,
             application_changes: super::mutation::MutationPolicy::for_tests(),

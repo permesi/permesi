@@ -45,6 +45,7 @@ pub struct TokenConfig {
     pub(crate) ip_attempts: i64,
     pub(crate) client_ip_attempts: i64,
     pub(crate) introspection_attempts: i64,
+    pub(crate) machine_ip_attempts: i64,
     pub(crate) access_ttl: i64,
     pub(crate) id_ttl: i64,
     pub(crate) refresh_absolute_ttl: i64,
@@ -69,6 +70,9 @@ impl TokenConfig {
             introspection_attempts: *matches
                 .get_one::<i64>("oauth-introspection-rate-attempts")
                 .context("missing introspection budget")?,
+            machine_ip_attempts: *matches
+                .get_one::<i64>("oauth-machine-token-rate-ip-attempts")
+                .context("missing machine token IP budget")?,
             access_ttl: *matches
                 .get_one::<i64>("oauth-access-token-ttl-seconds")
                 .context("missing access TTL")?,
@@ -95,6 +99,7 @@ impl TokenConfig {
                 && (1..=100_000).contains(&policy.ip_attempts)
                 && (1..=100_000).contains(&policy.client_ip_attempts)
                 && (1..=1_000_000).contains(&policy.introspection_attempts)
+                && (1..=1_000_000).contains(&policy.machine_ip_attempts)
                 && (1..=3600).contains(&policy.access_ttl)
                 && (1..=3600).contains(&policy.id_ttl)
                 && (1..=7_776_000).contains(&policy.refresh_absolute_ttl)
@@ -114,6 +119,7 @@ impl TokenConfig {
             ip_attempts: 120,
             client_ip_attempts: 30,
             introspection_attempts: 6000,
+            machine_ip_attempts: 1200,
             access_ttl: 300,
             id_ttl: 300,
             refresh_absolute_ttl: 2_592_000,
@@ -134,7 +140,8 @@ pub(crate) enum TokenError {
     UnsupportedGrant,
     UnsupportedTokenType,
     Unavailable,
-    Limited,
+    /// Over a budget, with the seconds until the next try.
+    Limited(i64),
     /// Not accepted from this network, whoever the application is.
     Denied,
 }
@@ -149,7 +156,7 @@ impl TokenError {
             Self::InvalidScope => "invalid_scope",
             Self::UnsupportedGrant => "unsupported_grant_type",
             Self::UnsupportedTokenType => "unsupported_token_type",
-            Self::Unavailable | Self::Limited => "temporarily_unavailable",
+            Self::Unavailable | Self::Limited(_) => "temporarily_unavailable",
             Self::Denied => "access_denied",
         }
     }

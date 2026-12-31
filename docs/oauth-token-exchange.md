@@ -143,10 +143,14 @@ Runtime settings are clap-defined and revalidated at dispatch:
 | `PERMESI_OAUTH_TOKEN_RATE_IP_ATTEMPTS` / `--oauth-token-rate-ip-attempts` | 120 | 1–100000 |
 | `PERMESI_OAUTH_TOKEN_RATE_CLIENT_IP_ATTEMPTS` / `--oauth-token-rate-client-ip-attempts` | 30 | 1–100000 |
 | `PERMESI_OAUTH_INTROSPECTION_RATE_ATTEMPTS` / `--oauth-introspection-rate-attempts` | 6000 | 1–1000000 |
+| `PERMESI_OAUTH_MACHINE_TOKEN_RATE_IP_ATTEMPTS` / `--oauth-machine-token-rate-ip-attempts` | 1200 | 1–1000000 |
 | `PERMESI_OAUTH_ACCESS_TOKEN_TTL_SECONDS` / `--oauth-access-token-ttl-seconds` | 300 s | 1–3600 s |
 | `PERMESI_OIDC_ID_TOKEN_TTL_SECONDS` / `--oidc-id-token-ttl-seconds` | 300 s | 1–3600 s |
 | `PERMESI_OAUTH_TOKEN_TIMEOUT_MS` / `--oauth-token-timeout-ms` | 5000 ms | 1–30000 ms |
 | `PERMESI_OAUTH_TOKEN_MAX_BODY_BYTES` / `--oauth-token-max-body-bytes` | 8192 bytes | 1024–65536 bytes |
+
+The attempts count for each `PERMESI_OAUTH_TOKEN_RATE_WINDOW_SECONDS`, also those of machines: with a longer window
+the numbers have to grow too.
 
 The existing explicit issuer/resource audience, code TTL, lock timeout, credential
 policy and JWKS TTL remain applicable. All replicas must use the same deployment

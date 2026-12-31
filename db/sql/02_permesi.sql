@@ -2050,7 +2050,7 @@ ALTER TABLE auth_rate_limits ADD CONSTRAINT auth_rate_limits_action_check CHECK 
     'signup','login','reauthenticate','passkey_login','provider_login','webauthn_enrollment','mfa_verification',
     'verify_email','resend_verification','mfa_recovery','authorize','token_exchange','token_revocation',
     'introspection','introspection_proof','userinfo','jwks_refresh','client_credentials_management',
-    'client_credentials_revocation','avatar_upload','provider_check'
+    'client_credentials_revocation','avatar_upload','provider_check','machine_token'
 ));
 
 CREATE INDEX IF NOT EXISTS auth_rate_limits_expires_at_idx ON auth_rate_limits (expires_at);

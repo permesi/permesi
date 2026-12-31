@@ -689,7 +689,7 @@ fn public_identity_args(command: Command) -> Command {
 
 /// Defines opt-in OAuth runtime policy; dispatch independently validates every value.
 fn oauth_args(command: Command) -> Command {
-    oauth_secret_args(oauth_request_args(command))
+    oauth_secret_args(oauth_machine_args(oauth_request_args(command)))
         .arg(
             Arg::new("oidc-issuer")
                 .long("oidc-issuer")
@@ -833,6 +833,18 @@ fn oauth_request_args(command: Command) -> Command {
                     "Handler budget of an application change after input extraction (milliseconds)",
                 ),
         )
+}
+
+/// Tokens that machines ask for themselves.
+fn oauth_machine_args(command: Command) -> Command {
+    command.arg(
+        Arg::new("oauth-machine-token-rate-ip-attempts")
+            .long("oauth-machine-token-rate-ip-attempts")
+            .env("PERMESI_OAUTH_MACHINE_TOKEN_RATE_IP_ATTEMPTS")
+            .default_value("1200")
+            .value_parser(clap::value_parser!(i64).range(1..=1_000_000))
+            .help("Token requests of machines per IP per shared window"),
+    )
 }
 
 /// Client secret hashing and the published signing keys.

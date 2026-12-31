@@ -6,6 +6,7 @@
 //! can append a revision in a transaction that verifies the session after taking
 //! the settings lock. Publication happens after commit, in increasing revision order.
 //!
+//! Token requests of machines have fixed budgets of their own, so they are not part of this.
 //! Only the public and protocol token buckets change. Their concurrency permits
 //! stay in place. A small fixed sign-in budget is available when a reduced public
 //! budget refuses an authentication request. The audit actor stays in PostgreSQL.
@@ -176,6 +177,30 @@ impl LimitsEvent {
         .await?;
         let event = Self::from_row(row).context("invalid stored request limit event")?;
         Ok(Some(event))
+    }
+}
+
+/// Token requests of machines per second and as a burst, and how many are answered at a time. They
+/// are fixed, so that agents never take what an operator gives to people who sign in.
+const MACHINE_RATE: u32 = 128;
+const MACHINE_PLACES: u32 = 4;
+
+/// The budgets of `/token` requests that machines send for themselves.
+#[derive(Debug)]
+pub(crate) struct MachineBudgets {
+    pub(super) work: Budget,
+    /// Refusals of a secret in the form, which need no database and hold no place.
+    pub(super) secret_in_form: Budget,
+}
+
+impl MachineBudgets {
+    /// Requests wait for a place as those of `protocol` do.
+    pub(super) fn new(protocol: Limits) -> Result<Arc<Self>> {
+        let work = Limits::new(MACHINE_RATE, MACHINE_RATE, MACHINE_PLACES)?;
+        Ok(Arc::new(Self {
+            work: Budget::new(work.with_waiting_of(protocol)),
+            secret_in_form: Budget::new(Limits::new(MACHINE_RATE, MACHINE_RATE, MACHINE_RATE)?),
+        }))
     }
 }
 

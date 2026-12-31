@@ -17,6 +17,7 @@ use super::{
         providers::{ADDED_LABEL, KEY_REFRESHES, Provider, login::PROVIDER_FAILURES},
     },
 };
+use crate::oauth::tokens::request::SECRETS_IN_FORM;
 use service_utils::{
     counters, database,
     http_metrics::HttpMetrics,
@@ -96,6 +97,7 @@ impl<'a> Listener<'a> {
     /// Serve until `stop`, and sample the mail queue only as long as somebody can read it.
     async fn run(&self, addr: MetricsAddr, stop: &CancellationToken) {
         BANNED_REQUESTS.expect([]);
+        SECRETS_IN_FORM.expect([]);
         for result in ["started", "success", "second_factor_required"] {
             SIGN_INS.expect(["password", result]);
         }
@@ -131,6 +133,7 @@ impl<'a> Listener<'a> {
             PROVIDER_FAILURES.render(out, "permesi")?;
             KEY_REFRESHES.render(out, "permesi")?;
             BANNED_REQUESTS.render(out, "permesi")?;
+            SECRETS_IN_FORM.render(out, "permesi")?;
             email.render(out)
         })
     }

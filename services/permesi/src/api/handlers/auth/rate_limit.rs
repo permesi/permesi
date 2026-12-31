@@ -51,6 +51,8 @@ pub enum RateLimitAction {
     MfaRecovery,
     Authorize,
     TokenExchange,
+    /// Token requests of machines from one network.
+    MachineToken,
     TokenRevocation,
     Introspection,
     IntrospectionProof,
@@ -98,6 +100,7 @@ impl RateLimitAction {
             Self::MfaRecovery => "mfa_recovery",
             Self::Authorize => "authorize",
             Self::TokenExchange => "token_exchange",
+            Self::MachineToken => "machine_token",
             Self::TokenRevocation => "token_revocation",
             Self::Introspection => "introspection",
             Self::IntrospectionProof => "introspection_proof",

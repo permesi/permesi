@@ -10,6 +10,7 @@ use http::{
     header::{AUTHORIZATION, CONTENT_TYPE},
 };
 use secrecy::SecretString;
+use service_utils::counters::Series;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
@@ -67,17 +68,58 @@ impl ClientAuthentication {
     }
 }
 
+/// The grant with which a program asks for a token for itself.
+const MACHINE_GRANT: &str = "client_credentials";
+
+/// Secrets that were sent in a form, where no client may put them.
+pub(crate) static SECRETS_IN_FORM: Series<0> = Series::counter("client_secrets_in_form_total", []);
+
+/// One reading of a `/token` form. The two marks choose only which budget pays for the request.
+#[derive(Clone)]
+pub(crate) struct ParsedToken {
+    /// Asks for a token of a machine. A form that can't be read never counts as one.
+    pub machine: bool,
+    /// Has a secret or an assertion in the form, so it is refused whatever the value is.
+    pub secret_in_form: bool,
+    pub result: Result<(TokenRequest, ClientAuthentication), TokenError>,
+}
+
 /// Parses one bounded form and authentication mechanism, ignoring unrecognized extensions.
 /// Duplicate fields, invalid encoding and recognized unsupported authority inputs fail closed.
-pub(crate) fn parse(
-    headers: &HeaderMap,
-    body: &[u8],
-) -> Result<(TokenRequest, ClientAuthentication), TokenError> {
-    let mut fields = parse_fields(headers, body)?;
-    let grant = take(&mut fields, "grant_type")?;
-    let auth = authentication(headers, &mut fields)?;
-    let request = grant_request(&mut fields, &grant)?;
-    Ok((request, auth))
+pub(crate) fn parse(headers: &HeaderMap, body: &[u8]) -> ParsedToken {
+    let mut fields = match parse_fields(headers, body) {
+        Ok(fields) => fields,
+        Err(error) => {
+            return ParsedToken {
+                machine: false,
+                secret_in_form: false,
+                result: Err(error),
+            };
+        }
+    };
+    ParsedToken {
+        machine: fields
+            .get("grant_type")
+            .is_some_and(|grant| grant == MACHINE_GRANT),
+        secret_in_form: in_form(&fields).contains(&true),
+        result: take(&mut fields, "grant_type").and_then(|grant| {
+            let auth = authentication(headers, &mut fields)?;
+            Ok((grant_request(&mut fields, &grant)?, auth))
+        }),
+    }
+}
+
+/// Whether the form has a secret, and whether it has a signed assertion.
+fn in_form(fields: &BTreeMap<String, String>) -> [bool; 2] {
+    let present = |names: &[&str]| {
+        names
+            .iter()
+            .any(|name| fields.get(*name).is_some_and(|value| !value.is_empty()))
+    };
+    [
+        present(&["client_secret"]),
+        present(&["client_assertion", "client_assertion_type"]),
+    ]
 }
 
 /// Parses RFC 7009 form credentials; an unknown token or hint still yields generic success
@@ -203,15 +245,10 @@ fn authentication(
     headers: &HeaderMap,
     fields: &mut BTreeMap<String, String>,
 ) -> Result<ClientAuthentication, TokenError> {
-    let present = |names: &[&str]| {
-        names
-            .iter()
-            .any(|name| fields.get(*name).is_some_and(|value| !value.is_empty()))
-    };
-    let in_form = [
-        present(&["client_secret"]),
-        present(&["client_assertion", "client_assertion_type"]),
-    ];
+    let in_form = in_form(fields);
+    if let [true, _] = in_form {
+        SECRETS_IN_FORM.count([]);
+    }
     match in_form.iter().filter(|used| **used).count() {
         0 => {}
         1 if !headers.contains_key(AUTHORIZATION) => return Err(TokenError::InvalidClient),
@@ -300,6 +337,13 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
     use super::*;
     use secrecy::ExposeSecret as _;
+
+    fn parse(
+        headers: &HeaderMap,
+        body: &[u8],
+    ) -> Result<(TokenRequest, ClientAuthentication), TokenError> {
+        super::parse(headers, body).result
+    }
 
     /// Supplies the exact form content type used by token clients.
     fn headers() -> HeaderMap {

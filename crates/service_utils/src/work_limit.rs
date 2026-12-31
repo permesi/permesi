@@ -90,6 +90,15 @@ impl Limits {
         }
     }
 
+    /// Let requests wait for a slot as long, and as many, as `other` does.
+    #[must_use]
+    pub const fn with_waiting_of(self, other: Self) -> Self {
+        Self {
+            waiting: other.waiting,
+            ..self
+        }
+    }
+
     /// Configured requests per second, before any runtime adjustment.
     #[must_use]
     pub const fn rate(self) -> u32 {
