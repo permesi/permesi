@@ -216,6 +216,9 @@ impl Services {
                     options.signing_key_delay_seconds.to_string(),
                     "--oauth-access-token-ttl-seconds".into(),
                     options.access_token_ttl_seconds.to_string(),
+                    // The shortest, because a case waits for the end of such a token.
+                    "--oauth-machine-token-ttl-seconds".into(),
+                    "60".into(),
                     "--auth-rate-limit-ip-attempts".into(),
                     options.auth_rate_limit_ip_attempts.to_string(),
                     "--auth-rate-limit-account-attempts".into(),

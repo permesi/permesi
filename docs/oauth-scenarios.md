@@ -78,7 +78,9 @@ on A, code exchange uses B and refresh rotation uses C. Both service databases u
 see [database hardening](database-hardening.md) for rollout requirements.
 This is multi-process state coverage on one host; see [High-availability topology and recovery](#high-availability-topology-and-recovery)
 for rolling replacements, abrupt backend loss, and journaled process recovery.
-Multi-host transport remains separate. `load.steady` measures one replica under load. It is part of no suite; see [Load](load.md).
+`machines.gateway` runs the programs of others and is part of no suite either:
+`just oauth-scenario-machines` starts Envoy, vmagent and VictoriaMetrics from their published images. It takes about seven
+minutes, and `--outage-seconds 600 --timeout-seconds 1800` keeps Permesi away for ten. Multi-host transport remains separate. `load.steady` measures one replica under load. It is part of no suite; see [Load](load.md).
 
 Service children receive explicit existing CLI inputs and fresh private credential
 environments, with inherited deployment/proxy/OpenBao settings cleared. The runner
@@ -197,6 +199,7 @@ repetitions and parallel isolation with
 | `interop.userinfo_cross_replica` | Browser consent on A and standard-client exchange on B; header-only GET/POST on C disclose only the issued subject and reject ID, malformed and missing Bearer tokens |
 | `interop.better_auth_login` | Real Better Auth sign-in through the app, Permesi login/consent and the exact registered callback; verified linked subject, exact scopes and a usable local session |
 | `interop.better_auth_state_reject` | A one-character state tamper on an actual callback is rejected with unchanged storage/issuance state; the same unmodified callback succeeds as a fresh valid control |
+| `machines.gateway` | [Metrics written by a machine](machine-identities.md) through Envoy: refused without a token, with that of another application, an ID token, a person's token and a missing scope; a forged identity never arrives; a new signing key without a refused write, a new secret without a restart, an outage without a lost sample, and the time until the gateway refuses a stopped machine |
 | `refresh.client_revocation` | Offline consent on A, exchange on B, rotation on C and hash-only revocation on A despite an incorrect type hint; unknown/repeated requests remain generic, successor fails on B |
 
 `smoke` selects provisioning, consent and login resume. `security` selects shared

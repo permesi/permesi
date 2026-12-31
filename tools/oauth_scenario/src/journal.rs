@@ -53,7 +53,8 @@ struct Ownership {
     run_id: String,
     engine: &'static str,
     network: String,
-    containers: [String; 4],
+    /// Every name that the run may use; the last three exist only in `machines.gateway`.
+    containers: [String; 7],
     private_directory: PathBuf,
     processes: Vec<ProcessIdentity>,
     resource_origin: Option<String>,
@@ -83,8 +84,10 @@ impl Journal {
                 run_id: run_id.into(),
                 engine: "local Podman",
                 network: network.into(),
-                containers: ["postgres", "openbao", "mailpit", "browser"]
-                    .map(|name| format!("ps-{run_id}-{name}")),
+                containers: [
+                    "postgres", "openbao", "mailpit", "browser", "store", "envoy", "vmagent",
+                ]
+                .map(|name| format!("ps-{run_id}-{name}")),
                 private_directory: private.into(),
                 processes: Vec::new(),
                 resource_origin: None,

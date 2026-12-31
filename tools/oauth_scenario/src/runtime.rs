@@ -143,6 +143,9 @@ impl Runtime {
                     better_auth: self.better_auth.as_ref(),
                     fixture_seed: options.seed,
                     load_seconds: options.load_seconds,
+                    outage_seconds: options.outage_seconds,
+                    engine: &mut self.engine,
+                    private: &self.private,
                 };
                 cases::execute(case.id, &mut context, &fixture).await
             }

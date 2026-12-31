@@ -86,6 +86,8 @@ checks only the signature accepts those until they expire.
   send the secret itself, because addresses end up in the logs of proxies; Permesi refuses one it
   recognizes.
 
+[Machines](machine-identities.md) shows a whole setup with an agent and a gateway.
+
 Give each program its own machine. A shared one can't be stopped for one of them alone.
 
 Adding a machine needs a recent sign-in, but the machine is not tied to it: it keeps working after the

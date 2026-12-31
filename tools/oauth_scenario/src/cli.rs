@@ -116,6 +116,9 @@ pub struct Options {
     /// How long `load.steady` runs each workload with each number of people.
     #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..=300))]
     pub load_seconds: u32,
+    /// How long `machines.gateway` keeps Permesi away; longer than a machine's token lives.
+    #[arg(long, default_value_t = 90, value_parser = clap::value_parser!(u32).range(70..=1200))]
+    pub outage_seconds: u32,
     /// Starts the services with this many database connections instead of the product default.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..=200))]
     pub db_max_connections: Option<u32>,

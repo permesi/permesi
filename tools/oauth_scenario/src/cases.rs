@@ -46,6 +46,7 @@ mod ha;
 mod interop;
 mod lifecycle;
 mod load;
+mod machines;
 mod refresh;
 mod registration;
 mod token;
@@ -72,6 +73,10 @@ pub struct Context<'a> {
     pub better_auth: Option<&'a crate::better_auth::BetterAuth>,
     pub fixture_seed: u64,
     pub load_seconds: u32,
+    pub outage_seconds: u32,
+    /// Starts containers of a single case; the run removes them with all others.
+    pub engine: &'a mut crate::podman::Podman,
+    pub private: &'a crate::files::PrivateDir,
 }
 
 /// Security-sensitive request material stays in memory and has no Debug/Serialize implementation.
@@ -205,6 +210,7 @@ pub async fn execute(id: &str, context: &mut Context<'_>, fixture: &Fixture) -> 
         "redemption.redirect_remove_restore" => {
             lifecycle::restore_code(context, fixture, lifecycle::Mutation::Redirects).await
         }
+        "machines.gateway" => machines::gateway(context, fixture).await,
         "load.steady" => load::steady(context, fixture).await,
         _ => Err(Failure::harness("Case has no implementation.")),
     }

@@ -1,0 +1,23 @@
+# A machine writes metrics through a gateway that checks its token.
+# Render with: d2 --pad 20 machine-identities.d2 machine-identities.svg
+
+direction: right
+
+agent: "Agent\nMachine ID and secret in a file" {
+  style: {fill: "#fef3c7"; stroke: "#d97706"; border-radius: 6}
+}
+permesi: "Permesi\nChecks the secret, signs a token\nfor up to five minutes" {
+  style: {fill: "#dbeafe"; stroke: "#1d4ed8"; border-radius: 6}
+}
+gateway: "Gateway\nSignature, issuer, audience,\nscope, principal_kind" {
+  style: {fill: "#d1fae5"; stroke: "#047857"; border-radius: 6}
+}
+api: "Your API\nLooks up the tenant of the identity" {
+  style: {fill: "#ffffff"; stroke: "#2563eb"; border-radius: 6}
+}
+
+agent -> permesi: "1. ID and secret, scope metrics:write"
+permesi -> agent: "token"
+agent -> gateway: "2. metrics with the token"
+gateway -> permesi: "3. published keys, now and then" {style.stroke-dash: 4}
+gateway -> api: "4. metrics, x-identity: machine_<ID>"

@@ -66,6 +66,9 @@ pub async fn account_containment(context: &mut Context<'_>) -> Result<()> {
             better_auth: context.better_auth,
             fixture_seed: context.fixture_seed,
             load_seconds: context.load_seconds,
+            outage_seconds: context.outage_seconds,
+            engine: &mut *context.engine,
+            private: context.private,
         };
         exercise(&mut isolated, &fixture, &operator_api, &anonymous).await
     };

@@ -19,6 +19,11 @@ oauth-scenario-better-auth-setup:
 oauth-scenario-better-auth *args: oauth-scenario-build oauth-scenario-better-auth-setup
   "{{root}}/target/debug/permesi-oauth-scenario" --case interop.better_auth_login --case interop.better_auth_state_reject {{args}}
 
+# Gives new signing keys more time than Envoy keeps the old list there.
+[doc("Write metrics as a machine through a real Envoy and vmagent on a disposable local Podman stack")]
+oauth-scenario-machines *args: oauth-scenario-build
+  "${CARGO_TARGET_DIR:-{{root}}/target}/debug/permesi-oauth-scenario" --case machines.gateway --permesi-bin "${CARGO_TARGET_DIR:-{{root}}/target}/debug/permesi" --genesis-bin "${CARGO_TARGET_DIR:-{{root}}/target}/debug/genesis" --signing-key-delay-seconds 15 {{args}}
+
 [doc("Verify recovery guards, interruptions, restart SIGKILL, startup/deadline failures and isolation")]
 oauth-scenario-harness-test *args:
   python3 -m unittest discover -s "{{root}}/tools/oauth_scenario/tests" -p '*_test.py'

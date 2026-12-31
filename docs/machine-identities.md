@@ -1,0 +1,146 @@
+# Machines
+
+How a program gets access to your API without a person, with an agent that writes metrics as the example.
+What a machine is and how it ends is in [applications](applications.md#machines), the request in
+[client credentials](oauth-token-exchange.md#machines). It needs a version of Permesi with client credentials: its
+discovery document lists `client_credentials` in `grant_types_supported`.
+
+![A machine writes metrics through a gateway](diagrams/machine-identities.svg)
+
+*Source: [diagrams/machine-identities.d2](diagrams/machine-identities.d2)*
+
+1. The program sends its ID and secret to Permesi and gets a token for up to five minutes.
+2. It sends the token with each request.
+3. The gateway checks the signature with the published keys, then the issuer, audience, scope and kind. It asks
+   Permesi for the keys now and then, never about a single request.
+4. It hands on `sub` in a header. Your API looks up what this identity may see.
+
+## Create the machine
+
+You need an application for the API and a scope that it defines, here `metrics:write`. There is no page for
+machines in the console yet, so an operator who signed in within the last ten minutes uses the
+[API](applications.md#api):
+
+```http
+POST /v1/applications/<application ID>/machines
+Content-Type: application/json
+
+{"name": "Agent of server 12", "scopes": ["metrics:write"]}
+```
+
+The answer has the ID of the machine and, only this once, its secret. Give each agent a machine of its own, so
+that you can stop one alone. An agent that collects from fifty servers is one machine.
+
+## The agent
+
+For vmagent 1.159:
+
+```sh
+-remoteWrite.url=https://write.example.com/api/v1/write
+-remoteWrite.oauth2.clientID=<machine ID>
+-remoteWrite.oauth2.clientSecretFile=/etc/vmagent/permesi-secret
+-remoteWrite.oauth2.tokenUrl=https://auth.example.com/token
+-remoteWrite.oauth2.scopes=metrics:write
+```
+
+- Several scopes are separated by `;`.
+- vmagent has no setting for the CA of the token address. A private one must be in the trust store of the system,
+  or in the file that `SSL_CERT_FILE` names.
+- While Permesi is away, vmagent keeps the metrics and sends them later. It pauses up to a minute between two tries.
+- **Its log can mislead.** When the first request for a token fails, for example because the scope is missing, vmagent
+  tries again with the secret in the form and logs only that second answer, `invalid_client`. The log of Permesi has
+  the reason of the first one with the ID of the machine.
+
+**A new secret:** create it, with the ID of the present one in `expected_current`, and write it into the file. vmagent
+reads the file again and needs no restart. The old secret works for another day. End it as soon as the machine page of
+the API (`GET …/machines/<machine ID>`) shows that the new one was used.
+
+## Many agents behind one address
+
+One address gets 1,200 token requests a minute for all its machines, and every replica answers at most 128 a second. An
+agent asks about every four minutes, so 4,000 behind one address still fit. Somebody at that address who has no secret can
+use up its share, and many addresses together those of the replica: agents then wait and keep their metrics. People sign in
+undisturbed, because their shares are separate. If strangers can reach `/token` from where your agents are, put a
+limit in front of Permesi.
+
+## The gateway
+
+For Envoy Gateway, on the route for writing:
+
+```yaml
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata: {name: metrics-write}
+spec:
+  targetRefs:
+  - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: metrics-write}
+  jwt:
+    providers:
+    - name: permesi
+      issuer: https://auth.example.com
+      audiences: ["https://auth.example.com/apps/<application ID>"]
+      remoteJWKS:
+        uri: https://auth.example.com/.well-known/jwks.json
+        cacheDuration: 60s
+      extractFrom:
+        headers: [{name: Authorization, valuePrefix: "Bearer "}]
+      claimToHeaders: [{claim: sub, header: x-identity}]
+  authorization:
+    defaultAction: Deny
+    rules:
+    - action: Allow
+      principal:
+        jwt:
+          provider: permesi
+          scopes: ["metrics:write"]
+          claims: [{name: principal_kind, values: ["machine"]}]
+```
+
+- **Never leave out `audiences`.** Envoy then checks none, and a token of any other application with a scope of the
+  same name gets in.
+- **`authorization` is needed too.** Without it every valid token of the application may write.
+- `principal_kind` keeps people out, who may have the same scope. Leave it out on a route for both.
+- `extractFrom` keeps tokens out of addresses, which end up in logs.
+- Remove `x-identity` from every request before anything else, with early header changes in the
+  `ClientTrafficPolicy`. Otherwise a route without this policy hands on what the caller wrote:
+
+  ```yaml
+  spec:
+    headers:
+      earlyRequestHeaders:
+        remove: ["x-identity"]
+  ```
+
+- An external check (`extAuth`) runs before the token is checked by default, so it must not trust the header.
+- Keep `cacheDuration` below the 15 minutes that a new signing key
+  [waits before it signs](oauth-token-exchange.md). Envoy doesn't ask again for a key that it doesn't know.
+- Answer a refused token with 401 or 403, as Envoy does. vmagent keeps the metrics then, and throws them away after
+  400, 409 or 415.
+
+With Envoy alone, without Envoy Gateway, allow TLS 1.3 for the address of the keys
+(`tls_maximum_protocol_version: TLSv1_3`), as Envoy Gateway does. Otherwise Envoy can't read them from a server with an
+ECDSA certificate and refuses every token with "Jwks remote fetch is failed".
+
+Your API gets the token as well. Don't log it.
+
+## Whose data is it?
+
+Use `sub`, here `x-identity`, to look up the tenant in your own data. It is `machine_` and an ID for a machine, and the
+account ID for a person, so the two never mix. Never use `client_id`: for a person that is the program they use, the
+same for everybody. Permesi puts no tenant into the token, because it doesn't know your tenants.
+
+## When access must end
+
+After you stop a machine or end its secret, Permesi gives out no more tokens. The gateway accepts the last one until it
+ends, and Envoy for another 60 seconds: **count on six minutes** with the defaults. When that is too long:
+
+- block the `sub` at the gateway with a `Deny` rule before the others, or
+- let the API ask [`/introspect`](ending-access.md), which knows at once.
+
+`PERMESI_OAUTH_MACHINE_TOKEN_TTL_SECONDS` shortens the life to one minute at least. The agents then ask more often.
+
+## Tested
+
+`just oauth-scenario-machines` runs this with Envoy 1.39.6, vmagent 1.159 and VictoriaMetrics on one computer. See
+[scenario coverage](oauth-scenarios.md). Envoy has the filters that Envoy Gateway makes of the policy above, written by
+hand. The policies themselves were not run on Kubernetes.

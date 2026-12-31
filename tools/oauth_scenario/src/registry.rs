@@ -227,6 +227,11 @@ pub const CASES: &[Case] = &[
         group: "interop",
     },
     Case {
+        id: "machines.gateway",
+        description: "Opt-in: vmagent writes through Envoy as a machine, across refusals, a key change, a new secret, an outage and a stop",
+        group: "machines",
+    },
+    Case {
         id: "load.steady",
         description: "Opt-in measurement: sign-ins and token exchanges per second, times and connections of one replica",
         group: "load",
@@ -247,8 +252,8 @@ pub fn select(suite: Suite, ids: &[String]) -> Result<Vec<Case>> {
                 return ids.iter().any(|id| id == c.id);
             }
             match suite {
-                // A measurement checks no behavior that the other cases leave out.
-                Suite::Full => c.group != "load",
+                // Both take minutes and are asked for by name: a measurement, and the programs of others.
+                Suite::Full => !matches!(c.group, "load" | "machines"),
                 Suite::Smoke => c.group == "smoke",
                 Suite::Security => c.group == "security",
                 Suite::Lifecycle => c.group == "lifecycle",
@@ -281,8 +286,11 @@ mod tests {
     use super::*;
     #[test]
     fn registry_selection_is_explicit_and_stable() -> Result<()> {
-        let measured = select(Suite::Full, &["load.steady".into()])?;
-        assert_eq!(measured.len(), 1);
+        let measured = select(
+            Suite::Full,
+            &["load.steady".into(), "machines.gateway".into()],
+        )?;
+        assert_eq!(measured.len(), 2);
         assert_eq!(
             select(Suite::Full, &[])?.len(),
             CASES.len() - measured.len()
