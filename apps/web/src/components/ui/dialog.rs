@@ -32,7 +32,9 @@ pub fn Dialog(
                 // Native close events are queued. Ignore an earlier opening's
                 // event if the dialog has already been opened again.
                 if dialog.get_untracked().is_some_and(|node| node.open()) { return; }
-                if busy.get_untracked() {
+                // A close by the page has set `open` to false before; only one that the browser forced
+                // is undone, even if the page became busy meanwhile.
+                if open.get_untracked() && busy.get_untracked() {
                     // Repeated Escape can force a non-cancelable browser close.
                     // Keep the action and its eventual error visible until it settles.
                     if let Some(node) = dialog.get_untracked() { let _ = node.show_modal(); }

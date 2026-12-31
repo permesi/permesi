@@ -129,6 +129,23 @@ export async function checkTraffic({wait, evaluate, click, screenshots, record})
   await wait(says('#request-limits', 'the others follow within seconds'));
   assert.deepEqual(changes[sent], {public: 300, protocol: 700});
 
+  // Lowered, but the answer got lost and the limits can't be read: the form stays locked, and the
+  // question that was answered must not come back over Refresh.
+  next = 'lost';
+  await evaluate(type('limit-public', '250'));
+  await click('Save limits');
+  await wait("document.querySelector('#lower-request-limits').open");
+  reading = 503;
+  await click('Lower');
+  await wait(says('#request-limits', 'could not be confirmed'));
+  await wait(says('#request-limits', 'could not be read'));
+  await evaluate('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))');
+  assert(!await evaluate("document.querySelector('#lower-request-limits').open"), 'The answered question came back');
+  next = 'saved';
+  reading = 200;
+  await click('Refresh system status');
+  await wait(`!${field('limit-public')}.disabled && !${says('#request-limits', 'could not be read')}`);
+
   reading = 503;
   await click('Refresh system status');
   await wait(says('#request-limits', 'could not be read'));

@@ -27,6 +27,8 @@ What changed
   and ran it on that key afterwards, `min_decryption_version` must not be lower than the number you set. If it is, follow
   [the steps after a leak](docs/ending-access.md#if-the-signing-key-leaks) again: set both minimums, then sign everybody out. For the key of Genesis
   the script now needs `OPENBAO_TRANSIT_VERSION_IN_USE`, so that it never deletes the version that signs.
+- A question in the console, such as "Lower a request limit?", no longer opens again after it was answered. It could block
+  the page until it was loaded again. [#122](https://github.com/permesi/permesi/issues/122)
 - The answers of `/authorize` also send `X-Frame-Options: DENY`, for older browsers.
 - A [comparison with RFC 9700](docs/rfc9700.md), the current security advice for OAuth 2.0, shows requirement by
   requirement what Permesi does and what is open. The [first application guide](docs/connect-your-first-app.md) says how to
