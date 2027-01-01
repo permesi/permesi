@@ -89,12 +89,12 @@ The example is vmagent on a plain server with systemd, which runs as the user an
 
    The first two lines are needed once, the others for each server.
 
-2. Store the secret of the machine. `read` waits until you paste it and press Enter. It shows nothing, and the secret
-   gets neither into the history of the shell nor into the list of processes:
+2. Store the secret of the machine. The command waits until you paste it and press Enter. It shows nothing, and the
+   secret gets neither into the history of the shell nor into the list of processes. Without a secret it stores nothing:
 
    ```sh
-   read -rs SECRET
-   printf %s "$SECRET" | bao kv put -mount=apps vmagent/server-12 client_secret=-; unset SECRET
+   bash -c 'read -rs SECRET && [[ $SECRET == pms.* ]] &&
+     printf %s "$SECRET" | bao kv put -mount=apps vmagent/server-12 client_secret=- || echo "Nothing stored." >&2'
    ```
 
 3. On the server, as root, install `bao` and make a user for the Agent. Copy the CA of OpenBao to
