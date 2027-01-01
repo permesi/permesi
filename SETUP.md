@@ -216,7 +216,7 @@ server comes first and the web application right after it. In between, a web app
 release behind usually keeps working, but nothing guarantees it, so keep that time short.
 
 When coming from before 0.7.4, replace Genesis, Permesi and the web application together and reload any open
-pages. Since then every [admission token has to name its purpose](docs/registration-security.md#registration-and-verification-security),
+pages. Since then every [admission token has to name its purpose](docs/registration-security.md#admission-tokens),
 which older ones do not do.
 
 The web application compares both versions when a page is loaded. If the server is older, or is 0.7.1 or
@@ -244,37 +244,36 @@ installation and refuses an older database.
 | --- | --- |
 | no revision, with the tables of 0.7.0 and 0.7.1 | upgraded to revision 1; nothing is lost |
 | revision 1, which 0.7.2 and later versions create | applied again; nothing is lost |
-| other tables, a newer revision, or not Genesis | refused, unchanged |
+| a column missing or different, a newer revision, or not Genesis | refused, unchanged |
 
-Some releases need more than SQL. Find your version and do what every matching line says:
-
-| You come from | Also do this |
-| --- | --- |
-| 0.7.0 | If you used its Debian packages, run `systemctl enable --now permesi.service genesis.service` after the update. They disable both services once. |
-| 0.7.0 | Name your proxies in `PERMESI_AUTH_TRUSTED_PROXIES`; a range of every address is refused. The TLS certificate has to belong to its key. Each replica uses up to three connections to the mail relay. |
-| 0.7.0 to 0.7.2 | Rename `PERMESI_EMAIL_METRICS_ADDR` to `PERMESI_METRICS_ADDR`. Permesi does not start with the old name. |
-| 0.7.0 to 0.7.2 | Apply the [OpenTofu module](openbao/contrib/opentofu/README.md) of the new version before step 6. With an OpenBao Agent, set the `token_ttl` of its login to at least one hour. Allow one more database connection per replica. |
-| 0.7.0 to 0.7.3 | Replace Genesis, Permesi and the web application together, and ask people to reload open pages. |
-| 0.7.3 to 0.7.5 | If you ever ran `separate_owner.sql`, run the new one once more. |
-| 0.7.0 to 0.7.5 | Use the new `check.sql`. If the jobs of `pg_cron` end with `connection failed`, set `cron.host` as in [pg_cron setup](#pg_cron-setup-one-time). |
-| 0.7.0 to 0.7.6 | Replace every copy of `openbao/prune_transit_versions.sh`. The new one needs `OPENBAO_TRANSIT_SIGNING_ONLY=true` for `oidc-signing`, and `OPENBAO_TRANSIT_VERSION_IN_USE` for the key of Genesis. The old one could make withdrawn key versions valid again: if you ever withdrew some, check `min_decryption_version` and follow [the steps after a leak](docs/ending-access.md#if-the-signing-key-leaks) if it is too low. |
-| 0.7.0 to 0.7.7 | A script that changes the permissions of a client has to send `expected_scopes`. A client may prove itself in one way only. In copies of `contrib/openbao-agent/*.hcl` write `reload = true` without quotes and remove `cache {}`. |
+**Some versions need more than these steps.** Look up yours in
+[What an upgrade needs from your version](docs/upgrade-by-version.md) before you start.
 
 To upgrade:
 
 1. If user images are on, turn them off in the console.
 2. Pause everything that could use the databases or start the services again: the daily cleanup, a
-   supervisor, an autoscaler, and tools such as Flux or Argo CD. For `pg_cron`, as the administrator in
-   the database `postgres`:
+   supervisor, an autoscaler, and tools such as Flux or Argo CD. Write down what was active; only that is
+   started again later. For `pg_cron`, as the administrator in the database `postgres`, with the names of
+   your databases:
 
    ```sql
+   SELECT jobid, jobname, database FROM cron.job WHERE active AND database IN ('permesi', 'genesis');
    SELECT cron.alter_job(jobid, active := false) FROM cron.job
-   WHERE jobname IN ('permesi_cleanup_expired_tokens', 'genesis_tokens_rollover');
+   WHERE active AND database IN ('permesi', 'genesis');
    ```
 
-   The jobs of a further instance have its name in front, such as `second_permesi_cleanup_expired_tokens`.
-   Set `suspend: true` on a Kubernetes CronJob.
-3. Stop every Permesi and Genesis replica. Nobody can sign in until step 6.
+   Set `suspend: true` on a Kubernetes CronJob. Turn off the entries of any other scheduler.
+3. Keep visitors out, for example with a maintenance page at your proxy, until step 7. Stop every Permesi
+   and Genesis replica. A paused job that already runs goes on, so wait until this shows nothing but idle
+   connections of OpenBao:
+
+   ```sql
+   SELECT datname, usename, application_name, state, query_start FROM pg_stat_activity
+   WHERE datname IN ('permesi', 'genesis') AND pid <> pg_backend_pid();
+   ```
+
+   Also check that no Job of a CronJob is still running.
 4. Back up both databases, the roles and OpenBao, and try the backup: restore it on another server as in
    [backup and recovery](docs/backup-recovery.md#restoring-on-new-servers). A backup that was never
    restored may be none.
@@ -287,14 +286,18 @@ To upgrade:
      -f db/sql/upgrade_genesis.sql
    ```
 
-   A [second instance](docs/second-instance.md) uses its own databases and owners here.
-   They end with `The Permesi database is up to date.` and `The Genesis database is up to date.`, and
-   exit code 0. OpenBao manages these passwords if you rotated them; the owners need a login for this
-   step.
+   A [second instance](docs/second-instance.md) uses its own databases and owners, here and in the
+   queries above. They end with `The Permesi database is up to date.` and `The Genesis database is up to
+   date.`, and exit code 0. OpenBao manages these passwords if you rotated them; the owners need a login
+   for this step.
 6. Start the new version of Genesis and Permesi, then publish its web application. See
    [web application and server versions](#web-application-and-server-versions).
-7. Sign in. Then start again what you paused in step 2, with `active := true` for `pg_cron`, and turn
-   user images on.
+7. Sign in yourself while visitors are still kept out. If that works, let them in, start again what you
+   wrote down in step 2, for `pg_cron` with the numbers from there, and turn user images on:
+
+   ```sql
+   SELECT cron.alter_job(jobid, active := true) FROM cron.job WHERE jobid IN (<numbers>);
+   ```
 
 Each database is upgraded on its own. Its schema and revision are committed together, after the result
 was checked, so a failed upgrade leaves that database as it was. One exception: if the connection was
@@ -308,7 +311,9 @@ to do:
 | `This database belongs to Permesi 0.6 or older` | start with an empty database |
 | `Schema revision … is newer than this script` | use the SQL files of the release that runs on this database, or a later one |
 | `The schema of this database is unknown` | no release made these tables, or the table `schema_revisions` was lost; restore the backup |
-| `This database has schema revision …, older than …`, from `00_init.sql` | run the upgrade instead |
+| `Tables that belong to revision … are missing`, or `The schema of this database is not the one of Genesis, these columns are missing or different` | something was lost or changed by hand; restore the backup, or put back what is named. Tables and columns that you added are no problem |
+| `The rows … of identity_providers use the reserved beginning oidc_` | [rename them](docs/upgrade-by-version.md#a-sign-in-provider-written-by-hand) |
+| `The database … has schema revision …, older than …`, or `… has no schema revision`, from `00_init.sql` | run the upgrade that the message names |
 | `Run the upgrade as the role that owns the Permesi tables` | connect as `openbao_permesi`, or with the login that OpenBao issues for the upgrade |
 | `Run the upgrade as the role that owns the Genesis tables` | connect as `openbao_genesis` |
 | `canceling statement due to lock timeout` | something else uses the tables, such as a backup; repeat afterwards |
@@ -326,10 +331,22 @@ harm. If you cannot fix it now:
 
 #### Going back
 
-If the new version doesn't work, stop both services, restore both databases as in
-[backup and recovery](docs/backup-recovery.md#restoring-on-new-servers) and start the old version with its
-old settings. Whatever was written after the upgrade is lost then. Installing an older version without
-restoring is not supported.
+Installing an older version without restoring is not supported. These belong together, so all of them go
+back to the state of the backup: both databases, the programs of Permesi and Genesis, the web application,
+their settings, and what OpenBao holds for this pair.
+
+Everything since the backup is lost: new accounts, changed passwords, and also what you blocked or withdrew.
+[Backup and recovery](docs/backup-recovery.md#restoring-on-new-servers) says what to check afterwards.
+
+1. Keep visitors out, and the jobs of step 2 paused. Stop both services.
+2. Restore both databases. If the servers hold nothing else, follow
+   [backup and recovery](docs/backup-recovery.md#restoring-on-new-servers). **If another instance or another
+   program uses the same PostgreSQL or OpenBao, never restore the whole server, its roles or the OpenBao
+   snapshot**: that would take the others back too. Restore only the
+   [two databases of this pair](docs/backup-recovery.md#restoring-one-pair-on-a-shared-server).
+3. End the restored sign-ins with `after_restore.sql`, as described there.
+4. Start the old version with its old settings, and publish its web application.
+5. Sign in, let visitors in, and start again only what you wrote down.
 
 #### Upgrade with a login that OpenBao issues
 

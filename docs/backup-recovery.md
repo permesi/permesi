@@ -93,6 +93,38 @@ ORDER BY a.name, m.name;
  If OpenBao rotated the owner's database password between the two
 backups, its login fails; set the password in PostgreSQL and in `database/config/permesi` again.
 
+## Restoring one pair on a shared server
+
+Use this when other instances or programs use the same PostgreSQL or OpenBao, for example to go back after an
+upgrade. Only the two databases of this pair are replaced. The other ones, the roles and OpenBao stay as they
+are, so `roles.sql` and the OpenBao snapshot are not used here, and the passwords in OpenBao still fit.
+
+1. Keep visitors out, pause the jobs of this pair and stop its Permesi and Genesis.
+2. As the administrator, in the database `postgres`, end what is still connected and move both databases
+   aside. Repeat the two lines of a database if OpenBao connected again in between:
+
+   ```sql
+   SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'permesi';
+   ALTER DATABASE permesi RENAME TO permesi_aside;
+   SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'genesis';
+   ALTER DATABASE genesis RENAME TO genesis_aside;
+   ```
+
+3. Restore the backup. This also brings back the owner, the grants and the connection limit of each database:
+
+   ```sh
+   pg_restore --exit-on-error --create -d postgres permesi.dump
+   pg_restore --exit-on-error --create -d postgres genesis.dump
+   ```
+
+4. End all sign-ins with `after_restore.sql`, as in step 4 above.
+5. If you applied the OpenTofu module for the upgrade, apply the one of the version you go back to, in the
+   workspace of this pair. Read its plan first: it must not delete or replace a key.
+6. Start the old version with its old settings and its web application, and sign in. Then let visitors in, start
+   the jobs again that were active, and drop the two databases that you moved aside.
+
+Everything written since the backup is lost, as after every restore. The list above says what to check.
+
 ## What to watch
 
 | Signal | Meaning |
