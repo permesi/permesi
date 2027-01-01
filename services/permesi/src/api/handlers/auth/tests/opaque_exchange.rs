@@ -894,6 +894,7 @@ async fn opaque_login_dates_the_password_before_its_check() -> Result<()> {
             .execute(&f.db.pool)
             .await?;
         }
+        only_with_deadline(&f.db.pool, table).await?;
         let app = replica_on(&f, required, single.clone());
         let proof = f.proof(None).await?;
         let path = "/v1/auth/opaque/login/finish";

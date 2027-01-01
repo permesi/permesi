@@ -145,6 +145,24 @@ impl TestDb {
     }
 }
 
+/// From now on `table` takes no session from a transaction without a deadline for all of it.
+pub(super) async fn only_with_deadline(pool: &PgPool, table: &str) -> Result<()> {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE OR REPLACE FUNCTION only_with_deadline() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF current_setting('transaction_timeout')='0' THEN
+                 RAISE EXCEPTION 'issued without a deadline';
+             END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER only_with_deadline BEFORE INSERT ON {table}
+             FOR EACH ROW EXECUTE FUNCTION only_with_deadline()"
+    )))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Runs `request` on the only connection of `pool`, in turns with a look at the clock. Returns the last
 /// time of the database at which `table` had no proved session yet. Its transaction began after that,
 /// while whatever it checked before its last turn is older.

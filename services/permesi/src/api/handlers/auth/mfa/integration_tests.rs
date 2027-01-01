@@ -1345,6 +1345,8 @@ async fn recovery_code_is_dated_before_its_check() -> Result<()> {
     )
     .execute(&ctx.pool)
     .await?;
+    crate::api::handlers::auth::tests::only_with_deadline(&ctx.pool, "user_mfa_bootstrap_sessions")
+        .await?;
     let app = app_router(auth, ctx.pool.clone(), ctx.totp_service.clone());
     let code = batch.codes.first().context("recovery code")?;
     let request = Request::builder()

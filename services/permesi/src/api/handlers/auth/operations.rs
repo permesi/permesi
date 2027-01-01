@@ -172,6 +172,33 @@ pub(crate) async fn begin(
     Ok(transaction)
 }
 
+/// As [`begin`], for a transaction that only issues a session. The deadline covers all of it, the wait
+/// for a connection included, so no sequence of short waits keeps a connection and an account for
+/// longer.
+pub(crate) async fn begin_issuance(
+    pool: &sqlx::PgPool,
+    timeout_ms: i64,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let started = std::time::Instant::now();
+    let mut transaction = begin(pool, timeout_ms).await?;
+    let spent = i64::try_from(started.elapsed().as_millis())?;
+    end_within(&mut transaction, timeout_ms.saturating_sub(spent)).await?;
+    Ok(transaction)
+}
+
+/// PostgreSQL ends the transaction and its connection if it isn't over after `remaining_ms`. Only the
+/// first call in a transaction counts.
+pub(crate) async fn end_within(
+    connection: &mut sqlx::PgConnection,
+    remaining_ms: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT set_config('transaction_timeout',$1,true)")
+        .bind(format!("{}ms", remaining_ms.max(1)))
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
 /// Fails closed before factor work with separate shared IP/account action budgets.
 pub(crate) async fn factor_admission(
     auth: &super::AuthState,

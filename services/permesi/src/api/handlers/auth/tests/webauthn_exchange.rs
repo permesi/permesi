@@ -894,6 +894,7 @@ async fn webauthn_http_login_commits_authority_and_rejects_replay_or_disabled_us
     let proof = authenticator.authenticate(&challenge, user)?;
     let body = serde_json::to_vec(&json!({"auth_id":id,"response":proof}))?;
     let old = super::insert_session(&db.pool, user).await?;
+    only_with_deadline(&db.pool, "user_sessions").await?;
     let request = || {
         Request::builder()
             .method("POST")
@@ -1432,6 +1433,7 @@ async fn webauthn_http_mfa_elevation_is_single_session_and_rotation_safe() -> Re
         None,
     )
     .await?;
+    only_with_deadline(&db.pool, "user_sessions").await?;
     let bootstrap = storage::insert_mfa_bootstrap_session(&db.pool, user, 300).await?;
     let stale = storage::insert_mfa_bootstrap_session(&db.pool, user, 300).await?;
     let (stale_challenge, stale_id) = a

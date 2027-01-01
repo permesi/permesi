@@ -271,9 +271,9 @@ async fn a_new_sign_in_waits_for_the_session_it_replaces() -> Result<()> {
     Ok(())
 }
 
-/// Nobody holds a sign-in up for longer than its deadline, and a refused one changes nothing.
+/// Nobody holds a sign-in up for longer than a moment, and a refused one changes nothing.
 #[tokio::test]
-async fn a_new_sign_in_gives_up_at_its_deadline_and_changes_nothing() -> Result<()> {
+async fn a_new_sign_in_gives_up_after_a_moment_and_changes_nothing() -> Result<()> {
     let db = TestDb::new().await?.context("PostgreSQL")?;
     let pool = &db.pool;
     let user = insert_active_user(pool, "owner@example.test").await?;
@@ -283,7 +283,9 @@ async fn a_new_sign_in_gives_up_at_its_deadline_and_changes_nothing() -> Result<
     sqlx::query("SELECT FROM user_sessions FOR SHARE")
         .execute(&mut *busy)
         .await?;
+    let started = std::time::Instant::now();
     assert!(sign_in(pool, other, Some(&old)).await.is_err());
+    assert!(started.elapsed() < Duration::from_millis(2500));
     busy.rollback().await?;
     assert!(alive(pool, &old).await?);
     let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM user_sessions")
@@ -550,5 +552,36 @@ async fn a_new_sign_in_leaves_an_expired_session_to_the_cleanup() -> Result<()> 
     let new = sign_in(pool, user, Some(&old)).await?;
     cleanup.commit().await?;
     assert!(alive(pool, &new).await?);
+    Ok(())
+}
+
+/// Each step stays below the limit for one statement, but not all of them together.
+#[tokio::test]
+async fn issuance_has_one_deadline_for_everything() -> Result<()> {
+    let db = TestDb::with_connections(1).await?;
+    let pool = &db.pool;
+    let step = "SELECT pg_sleep(0.6)";
+    let mut tx = operations::begin_issuance(pool, 1000).await?;
+    sqlx::query(step).execute(&mut *tx).await?;
+    assert!(sqlx::query(step).execute(&mut *tx).await.is_err());
+    drop(tx);
+    let busy = pool.acquire().await?;
+    let waiting = operations::begin_issuance(pool, 1000);
+    let release = async {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        drop(busy);
+    };
+    let (tx, ()) = tokio::join!(waiting, release);
+    let mut tx = tx?;
+    assert!(
+        sqlx::query(step).execute(&mut *tx).await.is_err(),
+        "the wait for a connection counts too"
+    );
+    drop(tx);
+    assert!(
+        !sqlx::query_scalar::<_, bool>("SELECT current_setting('transaction_timeout')<>'0'")
+            .fetch_one(pool)
+            .await?
+    );
     Ok(())
 }

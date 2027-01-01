@@ -409,7 +409,7 @@ fn with_auth_opaque_args(command: Command) -> Command {
         .arg(
             Arg::new(ARG_OPAQUE_EXCHANGE_TIMEOUT)
                 .long(ARG_OPAQUE_EXCHANGE_TIMEOUT)
-                .help("Per-lock and per-statement OPAQUE exchange deadline (1-10000 milliseconds)")
+                .help("Deadline for each lock and statement of an authentication exchange, and for issuing a session as a whole (1-10000 milliseconds)")
                 .env("PERMESI_OPAQUE_EXCHANGE_TIMEOUT_MS")
                 .default_value("1000")
                 .value_parser(clap::value_parser!(i64).range(1..=10000)),

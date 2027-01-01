@@ -454,7 +454,8 @@ sudo -u postgres psql -X -U openbao_permesi -d permesi -f "$SQL/<script>"
 only if the backup was made after `separate_owner.sql`.
 
 An older version is a risk of its own for applications that [ask for a new sign-in](docs/step-up.md#older-versions). It starts on
-the new schema, but gives them a time that is no proof. Never let one run beside the new version, not even for a moment.
+the new schema, but gives them a time that is no proof. Never let one run beside the new version, not even for a moment. Before you go back, tell
+the operators of these applications to turn off whatever needs a new sign-in there.
 
 #### Upgrade with a login that OpenBao issues
 

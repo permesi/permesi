@@ -301,7 +301,7 @@ The browser hides further proof controls and offers a fresh sign-in. This does n
 count registration/enrollment failures as password-login challenge failures.
 
 `--opaque-exchange-timeout-ms` bounds pool acquisition, transaction locks and each
-statement for exchanges and MFA authority operations. It is not a total HTTP
+statement for exchanges and MFA authority operations, and issuing a session as a whole. It is not a total HTTP
 deadline; token exchange has its separate complete-request deadline. Cancellation
 rolls back uncommitted changes. Consumption commits before proof interpretation,
 so a downstream failure requires a new ceremony rather than reference replay.

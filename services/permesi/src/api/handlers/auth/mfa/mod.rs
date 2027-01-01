@@ -826,6 +826,9 @@ pub async fn mfa_recovery(
         .await;
     }
 
+    if let Err(status) = guard.limit_issuance(&auth_state).await {
+        return status.into_response();
+    }
     // Read before the challenge is deleted: a recovery code proves no password or passkey, but it
     // proves the person, unless a password did before.
     let Ok(sign_in) = guard.sign_in(ProvedAt::Earlier(before)).await else {

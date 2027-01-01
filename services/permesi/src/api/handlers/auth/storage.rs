@@ -211,6 +211,7 @@ impl SignIn {
             ),
         };
         let mut savepoint = connection.begin().await?;
+        wait_briefly(&mut savepoint).await?;
         sqlx::query(lock)
             .bind(&hash)
             .execute(&mut *savepoint)
@@ -223,6 +224,23 @@ impl SignIn {
         savepoint.rollback().await?;
         Ok(self)
     }
+}
+
+/// How long a sign-in waits for the session it replaces, in milliseconds.
+const REPLACED_SESSION_WAIT_MS: i64 = 500;
+
+/// From here on the transaction waits [`REPLACED_SESSION_WAIT_MS`] for a lock at most, or as long as it
+/// did before if that is shorter. For the session that a browser had before: somebody else may use it or, with an
+/// old cookie, keep it busy, and a sign-in must not hold its connection and locks for that.
+async fn wait_briefly(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "SELECT set_config('lock_timeout',LEAST($1,NULLIF(setting::bigint,0))::text||'ms',true)
+         FROM pg_settings WHERE name='lock_timeout'",
+    )
+    .bind(REPLACED_SESSION_WAIT_MS)
+    .execute(connection)
+    .await?;
+    Ok(())
 }
 
 /// The clock of the database, which dates every proof. Read it before a check that happens outside the
@@ -525,8 +543,8 @@ pub(super) async fn insert_login_session_on(
 /// Its owner may be somebody else. The order is the one of [`super::authority_guard`], account before
 /// session. The lock on that account only keeps it from being deleted, which no other sign-in or change
 /// holds up, so two sign-ins that replace each other's accounts can't block each other. For the same
-/// account the caller's lock already keeps new requests away. The wait ends with the deadline of the
-/// transaction; then the sign-in fails and both sessions are as before.
+/// account the caller's lock already keeps new requests away. The wait is short; when it ends, the
+/// sign-in fails and both sessions are as before.
 ///
 /// A session that expired is left to the cleanup, which may be deleting it, and then the limited ones.
 async fn end_replaced_session(
@@ -544,6 +562,7 @@ async fn end_replaced_session(
     let Some(owner) = owner else {
         return Ok(());
     };
+    wait_briefly(connection).await?;
     sqlx::query("SELECT FROM users WHERE id=$1 FOR KEY SHARE")
         .bind(owner)
         .execute(&mut *connection)

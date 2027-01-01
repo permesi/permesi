@@ -902,6 +902,7 @@ async fn provider_sign_in_keeps_the_second_factor() -> Result<()> {
     let lab = Lab::new().await?;
     lab.connect().await?;
     upsert_mfa_state(lab.pool(), lab.f.user, MfaState::Enabled, None).await?;
+    super::only_with_deadline(lab.pool(), "user_mfa_challenge_sessions").await?;
     let mut trip = lab.leave(LOGIN).await?;
     trip.session.clone_from(&lab.f.token);
     let landing = lab.return_as(&trip, SUBJECT).await?;

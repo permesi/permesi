@@ -454,6 +454,18 @@ async fn lock_session(
 }
 
 impl AuthorityGuard {
+    /// Starts the deadline for issuing a session. Checking the factor before it can need OpenBao and has
+    /// its own limits.
+    pub(super) async fn limit_issuance(
+        &mut self,
+        auth: &super::AuthState,
+    ) -> Result<(), StatusCode> {
+        let budget = auth.config().opaque_exchange_timeout_ms();
+        super::operations::end_within(self.connection(), budget)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+    }
+
     /// [`Self::issue_full`] for a factor that was set up just now, which proves nothing about the person.
     pub(super) async fn issue_enrolled(
         self,
@@ -474,6 +486,7 @@ impl AuthorityGuard {
         accepted: ProvedAt,
     ) -> Result<HeaderMap, StatusCode> {
         let user = self.user;
+        self.limit_issuance(auth).await?;
         let (token, ttl) = if matches!(self.kind, SessionKind::Full) {
             renew_session_on(&mut self.transaction, user, &self.hash).await
         } else {

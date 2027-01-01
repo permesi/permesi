@@ -48,7 +48,9 @@ verified transport identity, explicit proxy trust and outcome/timing telemetry.
 
 `PERMESI_OPAQUE_EXCHANGE_TIMEOUT_MS` bounds pool acquisition plus each database lock
 and statement in start, consumption and current-authority transactions. Its default is
-1000 ms and range 1–10,000, checked in clap/dispatch/storage. Transaction-local settings
+1000 ms and range 1–10,000, checked in clap/dispatch/storage. The transaction that issues a session has to end within the
+same time altogether, the wait for its connection included; otherwise PostgreSQL ends it (`transaction_timeout`) and the answer
+is 503. After a second factor the time starts when the factor was accepted. Transaction-local settings
 reset on pool return. Dependency timeouts return generic 503; aborted consumption stays
 unused, while a later issuance failure leaves the committed attempt consumed. This is
 not a total HTTP/network deadline. Revoked or expired sessions reject authority; a foreign

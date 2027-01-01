@@ -314,7 +314,7 @@ async fn verify_passkey_assertion<'a>(
             }
         };
 
-    let mut guard = super::operations::begin(pool, timeout_ms)
+    let mut guard = super::operations::begin_issuance(pool, timeout_ms)
         .await
         .map_err(|_| Box::new(login_storage_error()))?;
     // Serialize identity writers before credential locks; login history must not upgrade shared locks.

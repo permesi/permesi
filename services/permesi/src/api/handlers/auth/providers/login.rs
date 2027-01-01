@@ -631,7 +631,7 @@ impl Visit<'_> {
         attributed: &mut Option<Uuid>,
     ) -> Result<(Uuid, FirstFactor, Transaction<'static, Postgres>), Failure> {
         let timeout = self.auth.config().opaque_exchange_timeout_ms();
-        let mut tx = operations::begin(self.pool, timeout)
+        let mut tx = operations::begin_issuance(self.pool, timeout)
             .await
             .map_err(|error| unavailable("sign in", &error))?;
         let mut owner = entry::owner(&mut *tx, self.provider, &person.subject).await?;
