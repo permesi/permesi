@@ -40,8 +40,9 @@ What changed
   and connect again until they reach a server that takes changes. Meanwhile `/ready` answers `503`, and the log says
   `PostgreSQL takes no changes`. Neither service starts on a standby anymore.
   [PostgreSQL with Patroni](docs/patroni.md#what-ready-shows) has the details.
-- **Try an upgrade of the database before you do it.** With `-v trial=on` both scripts do everything, say what changes
-  and how long it takes, and undo it. See [SETUP](SETUP.md#try-the-upgrade-first).
+- **Try an upgrade of the database before you do it.** `try_upgrade_permesi.sql` and `try_upgrade_genesis.sql`
+  make the first checks. On a restored copy, `-v offline=yes` makes them do everything, say what changes and how long it
+  takes, and undo it. See [SETUP](SETUP.md#try-the-upgrade-first).
 - If something else uses the tables, the upgrade now says which process, before it starts to work.
 - The upgrade keeps the tables locked for a shorter time. Its final check went through everything that had expired, which
   took 25 seconds with 1 million old sessions and 3 million old tokens; the whole upgrade now takes 2.

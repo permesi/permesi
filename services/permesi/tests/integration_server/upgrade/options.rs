@@ -1,4 +1,4 @@
-//! The options of the two upgrades, and what they say when something else uses the tables.
+//! The trials and options of the two upgrades, and what they say when something else uses the tables.
 
 use super::{
     CONTENT, GENESIS_OWNER, OWNER, definitions, dsn_of, genesis_target, history, releases, target,
@@ -54,26 +54,43 @@ impl<'a> Database<'a> {
         status: i64,
         expected: &str,
     ) -> Result<String> {
-        let before = self.contents().await?;
         let file = format!("upgrade_{}.sql", self.name);
+        self.runs(&file, options, status, expected).await
+    }
+
+    /// The same for the trial of the upgrade.
+    async fn tries(&mut self, options: &[&str], status: i64, expected: &str) -> Result<String> {
+        let file = format!("try_upgrade_{}.sql", self.name);
+        self.runs(&file, options, status, expected).await
+    }
+
+    async fn runs(
+        &mut self,
+        file: &str,
+        options: &[&str],
+        status: i64,
+        expected: &str,
+    ) -> Result<String> {
+        let before = self.contents().await?;
         let (ended, output, messages) = self
             .postgres
-            .run_script_with(options, &file, self.name, self.owner, self.password)
+            .run_script_with(options, file, self.name, self.owner, self.password)
             .await?;
         let said = format!("{output}{messages}");
         ensure!(
             ended == status && said.contains(expected),
-            "{} {options:?} ended with {ended}, without {expected:?}: {said}",
-            self.name
+            "{file} {options:?} ended with {ended}, without {expected:?}: {said}"
         );
         ensure!(
             self.contents().await? == before,
-            "{} {options:?} changed something",
-            self.name
+            "{file} {options:?} changed something"
         );
         Ok(said)
     }
 }
+
+const FULL: &str = "THIS WAS A FULL TRIAL";
+const FIRST_CHECKS: &str = "ONLY THE FIRST CHECKS RAN";
 
 #[tokio::test]
 async fn upgrade_trial_reports_and_changes_nothing() -> Result<()> {
@@ -85,22 +102,23 @@ async fn upgrade_trial_reports_and_changes_nothing() -> Result<()> {
     let mut genesis = Database::open(&postgres, "genesis", GENESIS_OWNER, genesis).await?;
 
     let steps = format!("from revision {} to {}", release.revision, target()?);
-    let said = permesi.changes_nothing(&["trial=on"], 0, &steps).await?;
+    let said = permesi.tries(&["offline=yes"], 0, &steps).await?;
     for part in [
         "New tables: application_machine",
         "user_sessions.from_origin",
         "user_sessions.proved_at",
-        "This was a trial",
+        FULL,
     ] {
         ensure!(said.contains(part), "{part} is missing: {said}");
     }
     let steps = format!("from revision none to {}", genesis_target()?);
-    genesis.changes_nothing(&["trial=on"], 0, &steps).await?;
+    let said = genesis.tries(&["offline=yes"], 0, &steps).await?;
+    ensure!(said.contains(FULL), "{said}");
 
     for database in [&mut permesi, &mut genesis] {
-        // A word that nobody understands must not start a real upgrade.
+        // Whoever asks the real upgrade for a trial must not get an upgrade.
         database
-            .changes_nothing(&["trial=perhaps"], 3, "invalid input syntax")
+            .changes_nothing(&["trial=on"], 3, "There is no option trial")
             .await?;
         database
             .changes_nothing(&["time_limit=soon"], 3, "transaction_timeout")
@@ -108,30 +126,190 @@ async fn upgrade_trial_reports_and_changes_nothing() -> Result<()> {
         database
             .changes_nothing(&["time_limit=1ms"], 2, "due to transaction timeout")
             .await?;
+        // A trial that fails may not look like one that worked.
+        database
+            .tries(
+                &["offline=yes", "time_limit=1ms"],
+                2,
+                "due to transaction timeout",
+            )
+            .await?;
     }
+    Ok(())
+}
 
-    // While the service runs, a trial takes no lock that it would notice.
-    for (database, service) in [(&mut permesi, "Permesi"), (&mut genesis, "Genesis")] {
-        let (name, login) = (database.name, format!("replica_{}", database.name));
+/// Without the exact option a trial stays away from the tables, whether the service is connected or not.
+#[tokio::test]
+async fn upgrade_trial_makes_only_the_first_checks_by_default() -> Result<()> {
+    let network = TestNetwork::new("permesi-upgrade-first-checks");
+    let release = releases::oldest()?;
+    let postgres = used(network.name(), release, "https://issuer.example").await?;
+    let (permesi, genesis) = postgres.bootstrap_owner_passwords();
+    for (name, owner, password, table) in [
+        ("permesi", OWNER, permesi, "users"),
+        ("genesis", GENESIS_OWNER, genesis, "tokens"),
+    ] {
+        let mut database = Database::open(&postgres, name, owner, password).await?;
+        // The service writes, seen here as somebody who isn't the service.
+        let mut other = PgConnection::connect(&postgres.admin_dsn_for_db(name)).await?;
+        let mut writing = other.begin().await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "LOCK TABLE {table} IN ROW EXCLUSIVE MODE"
+        )))
+        .execute(&mut *writing)
+        .await?;
+        for options in [
+            &[][..],
+            &["ofline=yes"],
+            &["offline=ja"],
+            &["offline=YES"],
+            &["offline="],
+            &["trail=on"],
+        ] {
+            let said = database.tries(options, 0, FIRST_CHECKS).await?;
+            ensure!(!said.contains(FULL), "{said}");
+        }
+        database
+            .tries(&["offline=yes"], 3, &format!("The table {table} is in use"))
+            .await?;
+        writing.rollback().await?;
+
+        let login = format!("replica_{name}");
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE ROLE {login} LOGIN PASSWORD 'synthetic' IN ROLE {name}_runtime"
         )))
         .execute(&mut database.admin)
         .await?;
-        let mut replica =
-            PgConnection::connect(&dsn_of(&postgres, name, &login, "synthetic")).await?;
-        let mut reading = replica.begin().await?;
-        sqlx::query("SELECT FROM schema_revisions")
-            .execute(&mut *reading)
-            .await
-            .ok();
-        database
-            .changes_nothing(&["trial=on"], 0, &format!("{service} is connected, so"))
-            .await?;
-        database
-            .changes_nothing(&[], 3, "stop every replica first")
-            .await?;
+        let _replica = PgConnection::connect(&dsn_of(&postgres, name, &login, "synthetic")).await?;
+        database.tries(&[], 0, FIRST_CHECKS).await?;
+        // A program finds this line, and no name can imitate it.
+        let signal = format!("{name}-upgrade: service-connected");
+        for said in [
+            database
+                .tries(&["offline=yes"], 3, "stop every replica first")
+                .await?,
+            database
+                .changes_nothing(&[], 3, "stop every replica first")
+                .await?,
+        ] {
+            ensure!(said.lines().any(|line| line == signal), "{said}");
+        }
     }
+    Ok(())
+}
+
+/// Tables with names that mean something to a pattern, to SQL or to `psql`.
+const ODD_TABLES: &str = r#"
+SET ROLE openbao_permesi;
+CREATE TABLE "["();
+CREATE TABLE "users("();
+CREATE TABLE "public.users"();
+CREATE TABLE "a ""b"" 'c'"();
+CREATE TABLE "back\slash\"();
+CREATE TABLE "%I $$ :mode"();
+CREATE TABLE "line
+permesi-upgrade: service-connected"();
+CREATE SEQUENCE "odd ""[.\";
+RESET ROLE"#;
+
+#[tokio::test]
+async fn upgrade_keeps_tables_with_odd_names() -> Result<()> {
+    let network = TestNetwork::new("permesi-upgrade-odd-names");
+    let release = releases::oldest()?;
+    let postgres = used(network.name(), release, "https://issuer.example").await?;
+    let (password, _) = postgres.bootstrap_owner_passwords();
+    let mut database = Database::open(&postgres, "permesi", OWNER, password).await?;
+    sqlx::raw_sql(ODD_TABLES)
+        .execute(&mut database.admin)
+        .await?;
+    database.tries(&["offline=yes"], 0, FULL).await?;
+
+    // What others chose stays on its line, and can't look like the signal for a program.
+    let mut other = PgConnection::connect(&format!(
+        "{}&application_name=x%0Apermesi-upgrade%3A%20service-connected",
+        postgres.admin_dsn_for_db("permesi")
+    ))
+    .await?;
+    let mut held = other.begin().await?;
+    sqlx::raw_sql("LOCK TABLE \"line\npermesi-upgrade: service-connected\" IN ACCESS SHARE MODE")
+        .execute(&mut *held)
+        .await?;
+    let said = database
+        .changes_nothing(
+            &[],
+            3,
+            "The table line\\x0apermesi-upgrade: service-connected is in use by process",
+        )
+        .await?;
+    ensure!(
+        !said
+            .lines()
+            .any(|line| line.starts_with("permesi-upgrade: service-connected")),
+        "{said}"
+    );
+    held.rollback().await?;
+
+    let (status, messages) = postgres.upgrade_permesi(OWNER, password).await?;
+    ensure!(status == 0, "{messages}");
+    let kept: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename ~ '[^a-z0-9_]'",
+    )
+    .fetch_one(&mut database.admin)
+    .await?;
+    ensure!(kept == 7, "{kept} of the added tables are left");
+    Ok(())
+}
+
+/// Sequences that the checks of an upgrade move, because every new account takes a number.
+const ADDED_SEQUENCES: &str = "
+CREATE SCHEMA audit;
+CREATE SEQUENCE audit.theirs;
+CREATE SEQUENCE audit.ours;
+ALTER SEQUENCE audit.ours OWNER TO openbao_permesi;
+GRANT USAGE ON SCHEMA audit TO PUBLIC;
+GRANT ALL ON SEQUENCE audit.theirs TO PUBLIC;
+ALTER TABLE users ADD theirs BIGINT DEFAULT nextval('audit.theirs'),
+    ADD ours BIGINT DEFAULT nextval('audit.ours')";
+
+async fn added_sequences(admin: &mut PgConnection) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT concat_ws(' ', sequencename, last_value) FROM pg_sequences
+         WHERE schemaname = 'audit' ORDER BY 1",
+    )
+    .fetch_all(admin)
+    .await?)
+}
+
+#[tokio::test]
+async fn upgrade_trial_refuses_sequences_that_it_cannot_set_back() -> Result<()> {
+    let network = TestNetwork::new("permesi-upgrade-sequences");
+    let release = releases::oldest()?;
+    let postgres = used(network.name(), release, "https://issuer.example").await?;
+    let (password, _) = postgres.bootstrap_owner_passwords();
+    let mut database = Database::open(&postgres, "permesi", OWNER, password).await?;
+    sqlx::raw_sql(ADDED_SEQUENCES)
+        .execute(&mut database.admin)
+        .await?;
+    let before = added_sequences(&mut database.admin).await?;
+
+    let refusal = "could move sequences that it cannot set back: audit.theirs. On";
+    database.tries(&["offline=yes"], 3, refusal).await?;
+    database.tries(&[], 0, FIRST_CHECKS).await?;
+    sqlx::raw_sql("ALTER SEQUENCE audit.theirs OWNER TO openbao_permesi")
+        .execute(&mut database.admin)
+        .await?;
+    database.tries(&["offline=yes"], 0, FULL).await?;
+    ensure!(
+        added_sequences(&mut database.admin).await? == before,
+        "a trial moved a sequence"
+    );
+
+    // They are no reason to refuse the real upgrade.
+    sqlx::raw_sql("ALTER SEQUENCE audit.theirs OWNER TO postgres")
+        .execute(&mut database.admin)
+        .await?;
+    let (status, messages) = postgres.upgrade_permesi(OWNER, password).await?;
+    ensure!(status == 0, "{messages}");
     Ok(())
 }
 
@@ -152,7 +330,7 @@ async fn upgrade_names_who_uses_a_table() -> Result<()> {
     ] {
         Database::open(&postgres, name, owner, password)
             .await?
-            .changes_nothing(&["trial=on"], 0, "This was a trial")
+            .tries(&["offline=yes"], 0, FULL)
             .await?;
     }
     for (name, owner, password, table) in [

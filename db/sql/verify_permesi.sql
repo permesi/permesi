@@ -8,7 +8,7 @@ SAVEPOINT verification;
 -- In an upgrade, the numbers that the checks below use come back with the savepoint.
 DO $$ BEGIN
     IF current_setting('permesi_verify.inside', true) = 'on' THEN
-        PERFORM pg_temp.keep_sequences();
+        PERFORM pg_temp.keep_sequences(false);
     END IF;
 END $$;
 -- Some checks compare the text of definitions.

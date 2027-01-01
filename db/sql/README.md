@@ -20,8 +20,12 @@
   it can store to a file beside that list. The upgrade tests and CI take the releases from there.
 - `upgrade_genesis.sql` — the same for Genesis, whose revision is in `01_genesis.sql` (twice), in
   `preflight.sql`, this file, `verify_genesis.sql` and `SCHEMA_REVISION` of that service. A test compares them too.
-- `upgrade_steps.sql` — part of both upgrades: the options `trial` and `time_limit`, the locks, and the message that
-  names who holds one.
+- `try_upgrade_permesi.sql`, `try_upgrade_genesis.sql` — try the upgrade and never do it; see
+  [SETUP.md](../../SETUP.md#try-the-upgrade-first).
+- `upgrade_steps.sql` — part of both upgrades and their trials: the options, the locks, and the message that names who
+  holds one. If the service is still connected, an upgrade prints the line `permesi-upgrade: service-connected` or
+  `genesis-upgrade: service-connected` to the standard output and fails. A program that waits for the service should
+  look for this whole line there, not for a part of the error message.
 - `separate_owner.sql` — optional and once: gives the Permesi tables to a role without a login, so that
   OpenBao can issue a short-lived login for an upgrade. `act_as_owner.sql` makes the bootstrap and the
   upgrade act as that role where it exists.

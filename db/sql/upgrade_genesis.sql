@@ -8,10 +8,8 @@
 -- For a further instance use its database and owner, <instance>_genesis and
 -- openbao_<instance>_genesis. Only that instance's runtime role gets access.
 --
--- Two options, each with -v before -f:
---   trial=on          does everything, says what changed and how long it took, and undoes it. While
---                     Genesis is connected it only makes the checks that come first.
---   time_limit=30min  ends the upgrade and undoes it after this time, 10min by default, 0 for none.
+-- With -v time_limit=30min before -f it ends and undoes the upgrade after this time. 10min is the
+-- default, 0 means no limit. To try the upgrade first, run try_upgrade_genesis.sql instead.
 --
 -- It accepts the schema of every release since 0.7.0, also when releases are skipped. 0.7.0 and
 -- 0.7.1 record no revision. It refuses anything else, and tables that lack something, before it
@@ -49,19 +47,18 @@ BEGIN
     -- owner that 00_init.sql created for this instance has to confirm it.
     IF current_user <> 'openbao_'||prefix||'genesis' AND (current_database() <> 'genesis'
         OR current_user ~ '^openbao_[a-z][a-z0-9]{0,15}_genesis$') THEN
-        RAISE EXCEPTION 'The database % does not belong to the instance of %', current_database(), current_user;
+        RAISE EXCEPTION 'The database % does not belong to the instance of %', pg_temp.plain(current_database()), current_user;
     END IF;
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = runtime) THEN
         RAISE EXCEPTION 'The role % is missing: finish 00_init.sql first', runtime;
     END IF;
-    IF EXISTS (SELECT FROM pg_catalog.pg_stat_activity AS session
+    IF current_setting('permesi_upgrade.mode') <> 'first checks'
+        AND EXISTS (SELECT FROM pg_catalog.pg_stat_activity AS session
         JOIN pg_catalog.pg_roles AS login ON login.oid = session.usesysid
         WHERE session.datname = current_database() AND login.rolname <> current_user AND NOT login.rolsuper
             AND pg_catalog.pg_has_role(login.oid, runtime, 'MEMBER')) THEN
-        IF NOT current_setting('permesi_upgrade.trial')::boolean THEN
-            RAISE EXCEPTION 'Genesis is still connected to this database: stop every replica first';
-        END IF;
         PERFORM set_config('permesi_upgrade.connected', 'on', true);
+        RETURN;
     END IF;
 
     IF to_regclass('public.schema_revisions') IS NOT NULL THEN
@@ -110,25 +107,36 @@ BEGIN
 END $$;
 SELECT COALESCE(NULLIF(current_setting('permesi_upgrade.connected', true), ''), 'off') AS connected \gset
 \if :connected
+    -- A line of its own for a program that repeats the upgrade. Nothing that somebody else named can
+    -- end up in the standard output before it.
+    \echo genesis-upgrade: service-connected
+    DO $$ BEGIN
+        RAISE EXCEPTION 'Genesis is still connected to this database: stop every replica first';
+    END $$;
+\endif
+\if :first_checks
     ROLLBACK;
-    \echo The first checks found no problem, and nothing was changed. Genesis is connected, so the upgrade
-    \echo itself was not tried: whether your data fits the new rules, and how long it takes, is not known.
-    \echo Try it on a restored copy, or here once Genesis is stopped.
+    \echo ONLY THE FIRST CHECKS RAN, and they found no problem. No definitions or rows changed.
+    \echo The upgrade itself was not tried: whether your data fits the new rules, and how long it takes, is not known.
+    \echo To try it, restore a backup as a copy and add -v offline=yes there. It locks every table until it ends.
     \quit
 \endif
+\if :{?trial_run}
+    SELECT pg_temp.refuse_other_sequences() \g /dev/null
+\endif
 SELECT pg_temp.take_tables() \g /dev/null
-\if :trial
-    SELECT pg_temp.keep_sequences() \g /dev/null
+\if :{?trial_run}
+    SELECT pg_temp.keep_sequences(true) \g /dev/null
 \endif
 \ir 01_genesis.sql
 \ir verify_genesis.sql
-\if :trial
+\if :{?trial_run}
     -- What a COMMIT would still check.
     SET CONSTRAINTS ALL IMMEDIATE;
     SELECT pg_temp.report() AS report \gset
     ROLLBACK;
     \echo :report
-    \echo This was a trial: nothing was changed.
+    \echo THIS WAS A FULL TRIAL. The upgrade ran and was undone: no definitions or rows changed.
     \quit
 \endif
 COMMIT;

@@ -8,10 +8,8 @@
 -- For a further instance use its database and owner, <instance>_permesi and
 -- openbao_<instance>_permesi. Only that instance's runtime role gets access.
 --
--- Two options, each with -v before -f:
---   trial=on          does everything, says what changed and how long it took, and undoes it. While
---                     Permesi is connected it only makes the checks that come first.
---   time_limit=30min  ends the upgrade and undoes it after this time, 10min by default, 0 for none.
+-- With -v time_limit=30min before -f it ends and undoes the upgrade after this time. 10min is the
+-- default, 0 means no limit. To try the upgrade first, run try_upgrade_permesi.sql instead.
 --
 -- It accepts the schema of every release since 0.7.0, also when releases are skipped, and refuses
 -- anything else before it changes something. A database of 0.6 cannot be upgraded: 0.7.0 starts with
@@ -58,21 +56,20 @@ BEGIN
     IF current_user NOT IN ('openbao_'||prefix||'permesi', prefix||'permesi_schema_owner')
         AND (current_database() <> 'permesi'
             OR current_user ~ '^(openbao_[a-z][a-z0-9]{0,15}_permesi|[a-z][a-z0-9]{0,15}_permesi_schema_owner)$') THEN
-        RAISE EXCEPTION 'The database % does not belong to the instance of %', current_database(), current_user;
+        RAISE EXCEPTION 'The database % does not belong to the instance of %', pg_temp.plain(current_database()), current_user;
     END IF;
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = runtime) THEN
         RAISE EXCEPTION 'The role % is missing: finish 00_init.sql first', runtime;
     END IF;
-    IF EXISTS (SELECT FROM pg_catalog.pg_stat_activity AS session
+    IF current_setting('permesi_upgrade.mode') <> 'first checks'
+        AND EXISTS (SELECT FROM pg_catalog.pg_stat_activity AS session
         JOIN pg_catalog.pg_roles AS login ON login.oid = session.usesysid
         WHERE session.datname = current_database() AND NOT login.rolsuper
             -- OpenBao keeps a connection of its own, in some installations with a separate manager.
             AND login.rolname NOT IN (current_user, 'openbao_'||prefix||'permesi', 'openbao_'||prefix||'permesi_manager')
             AND pg_catalog.pg_has_role(login.oid, runtime, 'MEMBER')) THEN
-        IF NOT current_setting('permesi_upgrade.trial')::boolean THEN
-            RAISE EXCEPTION 'Permesi is still connected to this database: stop every replica first';
-        END IF;
         PERFORM set_config('permesi_upgrade.connected', 'on', true);
+        RETURN;
     END IF;
 
     IF to_regclass('public.schema_revisions') IS NOT NULL THEN
@@ -98,7 +95,7 @@ BEGIN
     -- From revision 9 on this beginning means a server that an operator added, with more columns than
     -- a row that somebody wrote by hand before can have. Permesi never used such a row.
     IF found < 9 THEN
-        SELECT string_agg(provider, ', ' ORDER BY provider) INTO reserved FROM identity_providers
+        SELECT string_agg(pg_temp.plain(provider), ', ' ORDER BY provider) INTO reserved FROM identity_providers
             WHERE starts_with(provider, 'oidc_');
         IF reserved IS NOT NULL THEN
             RAISE EXCEPTION 'The rows % of identity_providers use the reserved beginning oidc_: give them another ID as docs/upgrade-by-version.md describes, nothing was changed', reserved;
@@ -108,15 +105,26 @@ BEGIN
 END $$;
 SELECT COALESCE(NULLIF(current_setting('permesi_upgrade.connected', true), ''), 'off') AS connected \gset
 \if :connected
+    -- A line of its own for a program that repeats the upgrade. Nothing that somebody else named can
+    -- end up in the standard output before it.
+    \echo permesi-upgrade: service-connected
+    DO $$ BEGIN
+        RAISE EXCEPTION 'Permesi is still connected to this database: stop every replica first';
+    END $$;
+\endif
+\if :first_checks
     ROLLBACK;
-    \echo The first checks found no problem, and nothing was changed. Permesi is connected, so the upgrade
-    \echo itself was not tried: whether your data fits the new rules, and how long it takes, is not known.
-    \echo Try it on a restored copy, or here once Permesi is stopped.
+    \echo ONLY THE FIRST CHECKS RAN, and they found no problem. No definitions or rows changed.
+    \echo The upgrade itself was not tried: whether your data fits the new rules, and how long it takes, is not known.
+    \echo To try it, restore a backup as a copy and add -v offline=yes there. It locks every table until it ends.
     \quit
 \endif
+\if :{?trial_run}
+    SELECT pg_temp.refuse_other_sequences() \g /dev/null
+\endif
 SELECT pg_temp.take_tables() \g /dev/null
-\if :trial
-    SELECT pg_temp.keep_sequences() \g /dev/null
+\if :{?trial_run}
+    SELECT pg_temp.keep_sequences(true) \g /dev/null
 \endif
 \ir 02_permesi.sql
 
@@ -125,13 +133,14 @@ SET LOCAL client_min_messages = error;
 \set verify_inside 1
 SET LOCAL permesi_verify.inside = on;
 \ir verify_permesi.sql
-\if :trial
+\if :{?trial_run}
     -- What a COMMIT would still check.
     SET CONSTRAINTS ALL IMMEDIATE;
     SELECT pg_temp.report() AS report \gset
     ROLLBACK;
     \echo :report
-    \echo This was a trial: nothing was changed.
+    \echo THIS WAS A FULL TRIAL. The upgrade ran and was undone: no definitions or rows changed.
+    \echo The daily cleanup was tried on empty copies of its tables, not on your rows.
     \quit
 \endif
 COMMIT;

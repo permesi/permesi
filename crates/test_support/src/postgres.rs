@@ -328,7 +328,7 @@ impl PostgresContainer {
         Ok((status, messages))
     }
 
-    /// Like [`Self::run_script`], with `psql` variables such as `trial=on`. Returns the exit
+    /// Like [`Self::run_script`], with `psql` variables such as `time_limit=1min`. Returns the exit
     /// code, the output and the messages.
     ///
     /// # Errors
@@ -630,6 +630,14 @@ pub(crate) fn fixture_request(
         (
             "upgrade_permesi.sql",
             include_str!("../../../db/sql/upgrade_permesi.sql"),
+        ),
+        (
+            "try_upgrade_genesis.sql",
+            include_str!("../../../db/sql/try_upgrade_genesis.sql"),
+        ),
+        (
+            "try_upgrade_permesi.sql",
+            include_str!("../../../db/sql/try_upgrade_permesi.sql"),
         ),
         (
             "upgrade_steps.sql",
