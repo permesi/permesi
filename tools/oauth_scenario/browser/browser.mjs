@@ -102,6 +102,7 @@ async function stage(page) {
     if (document.querySelector('form[action="/authorize/consent"]')) return {stage:'consent', items:[...document.querySelectorAll('li')].map(li=>li.textContent)};
     if (location.pathname === '/login' && document.querySelector('#email')) return {stage:'login'};
     if (document.contentType === 'application/json') return {stage:'protocol_error',url:location.href};
+    if (${page.status >= 400} && location.pathname.startsWith('/authorize') && document.querySelector('h1')) return {stage:'protocol_error',url:location.href};
     return null;
   })()`);
   return result ? {...result, status:page.status} : null;
