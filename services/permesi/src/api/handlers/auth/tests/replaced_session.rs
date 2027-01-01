@@ -3,7 +3,7 @@
 use super::{TestDb, insert_active_user, insert_session};
 use crate::api::handlers::auth::{
     AuthConfig, Client,
-    activity::{Attempt, Method, fixtures::recorded},
+    activity::{Attempt, Method, fixtures::recorded, record_later},
     authority_guard::{AuthorityGuard, Policy},
     hash_session_token, operations,
     storage::{self, FirstFactor, ProvedAt, SignIn, insert_login_session_on},
@@ -12,6 +12,7 @@ use anyhow::{Context, Result, anyhow};
 use axum::http::{HeaderMap, StatusCode, header::COOKIE};
 use sqlx::{PgConnection, PgPool};
 use std::time::Duration;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 /// How long a sign-in waits for a lock, in milliseconds.
@@ -871,5 +872,28 @@ async fn the_cleanup_skips_expired_sessions_and_exchanges_that_somebody_holds() 
     for table in tables.iter().skip(1) {
         assert_eq!(count(table).await?, 0, "{table}");
     }
+    Ok(())
+}
+
+/// A record that waits keeps a connection, so only a few may. One more is refused, not queued.
+#[tokio::test]
+async fn only_a_few_records_of_replaced_sessions_wait_at_once() -> Result<()> {
+    static PLACES: Semaphore = Semaphore::const_new(1);
+    let db = TestDb::new().await?.context("PostgreSQL")?;
+    let pool = &db.pool;
+    let user = insert_active_user(pool, "owner@example.test").await?;
+    let later = || record_later(&PLACES, pool.clone(), user, Client::at("203.0.113.9"));
+    let mut busy = pool.begin().await?;
+    sqlx::query("SELECT FROM users WHERE id=$1 FOR UPDATE")
+        .bind(user)
+        .execute(&mut *busy)
+        .await?;
+    assert!(later());
+    assert!(!later());
+    busy.rollback().await?;
+    // The place is free again once the first one is written.
+    drop(tokio::time::timeout(Duration::from_secs(10), PLACES.acquire()).await??);
+    assert_eq!(recorded(pool, user, "session_ended").await?.len(), 1);
+    assert!(later());
     Ok(())
 }

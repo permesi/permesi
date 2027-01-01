@@ -21,6 +21,7 @@ use anyhow::{Context, Result};
 use service_utils::counters::{Series, TASKS};
 use sqlx::{Connection as _, PgConnection, PgPool, Postgres, Transaction};
 use std::{borrow::Cow, time::Duration};
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
 use uuid::Uuid;
@@ -368,6 +369,9 @@ pub(crate) async fn sessions_ended(
 /// How long the record of an ended session may wait for its account after the sign-in, in milliseconds.
 const OWED_RECORD_WAIT_MS: i64 = 10_000;
 
+/// How many of these records wait at once. Each holds a connection that requests need too.
+static OWED_RECORDS: Semaphore = Semaphore::const_new(4);
+
 /// What a sign-in still owes the history of somebody else whose session it ended: that account was busy.
 /// Whoever shows the session could keep it busy on purpose, so the record isn't given up.
 #[derive(Default)]
@@ -388,16 +392,33 @@ impl Owed {
         let pool = pool.clone();
         tokio::spawn(async move {
             transaction.commit().await?;
-            tokio::spawn(async move {
-                if let Err(error) = record_owed(&pool, owner, &client).await {
-                    error!("Could not record that a session was replaced: {error:#}");
-                }
-            });
+            record_later(&OWED_RECORDS, pool, owner, client);
             Ok(())
         })
         .await
         .unwrap_or(Err(sqlx::Error::WorkerCrashed))
     }
+}
+
+/// Starts the record if fewer than the allowed number wait, and says whether it did. Otherwise the
+/// event is only logged.
+pub(super) fn record_later(
+    places: &'static Semaphore,
+    pool: PgPool,
+    owner: Uuid,
+    client: Client,
+) -> bool {
+    let Ok(place) = places.try_acquire() else {
+        error!(user_id = %owner, "Could not record that a session was replaced: too many wait");
+        return false;
+    };
+    tokio::spawn(async move {
+        if let Err(error) = record_owed(&pool, owner, &client).await {
+            error!(user_id = %owner, "Could not record that a session was replaced: {error:#}");
+        }
+        drop(place);
+    });
+    true
 }
 
 /// Waits for the account first, because [`record_event`] itself gives up after a moment.
