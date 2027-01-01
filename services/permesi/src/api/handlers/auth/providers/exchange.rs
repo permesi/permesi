@@ -207,6 +207,11 @@ pub(super) async fn start(
     )
     .execute(&mut *connection)
     .await?;
+    // The insert below needs the provider. Whoever removes it holds it and then deletes its rows.
+    sqlx::query("SELECT FROM identity_providers WHERE provider=$1 FOR KEY SHARE")
+        .bind(provider.id())
+        .execute(&mut *connection)
+        .await?;
     sqlx::query("DELETE FROM provider_exchanges WHERE expires_at<=clock_timestamp() OR user_id=$1")
         .bind(user)
         .execute(&mut *connection)

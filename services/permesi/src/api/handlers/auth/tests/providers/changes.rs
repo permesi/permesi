@@ -435,3 +435,31 @@ async fn provider_sign_in_does_not_wait_for_a_signup_that_appears_late() -> Resu
     assert!(lab.exists(&old).await?);
     Ok(())
 }
+
+/// Removing a provider holds it and then deletes its round trips, so a start that waits for the
+/// provider must not hold any of those yet.
+#[tokio::test]
+async fn provider_start_waits_for_the_provider_before_it_deletes_round_trips() -> Result<()> {
+    let lab = Lab::new().await?;
+    lab.leave(LOGIN).await?;
+    lab.run("UPDATE provider_exchanges SET created_at=NOW()-INTERVAL '10 minutes',expires_at=NOW()-INTERVAL '5 minutes'")
+        .await?;
+    let mut removal = lab.pool().begin().await?;
+    sqlx::query("SELECT FROM identity_providers FOR UPDATE")
+        .execute(&mut *removal)
+        .await?;
+    let (left, free) = tokio::join!(lab.leave(LOGIN), async {
+        lab.waiting(1).await?;
+        sqlx::query("SELECT FROM provider_exchanges FOR UPDATE NOWAIT")
+            .execute(&mut *removal)
+            .await?;
+        anyhow::Ok(removal.rollback().await?)
+    });
+    free?;
+    left?;
+    assert_eq!(
+        lab.count("SELECT count(*) FROM provider_exchanges").await?,
+        1
+    );
+    Ok(())
+}
