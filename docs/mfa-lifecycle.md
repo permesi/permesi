@@ -25,6 +25,17 @@ cookies authorize enrollment only in `required_unenrolled` state. Completion rem
 all bootstrap rows; a second
 old bootstrap cannot replace or add a factor after that transition.
 
+Everything that signs in, ends sessions or deletes an account takes its locks in one order:
+
+1. Accounts, in the order of their IDs. Who deletes their own account takes the lock for the deletion right here. A sign-in
+   adds the owner of the session it replaces, with a lock that only a deletion waits for.
+2. Full sessions.
+3. Limited sessions, those for an enrollment first.
+
+Two cases differ, and neither holds anybody up for good. Completing a limited session holds it while it ends the full one it
+replaces. A sign-in looks at the limited session that its browser had, but doesn't keep it locked. The module comment of
+`authority_guard.rs` says why this is enough.
+
 TOTP enrollment/verification, hardware-key enrollment/verification and recovery use
 this guard. A TOTP code is accepted once (RFC 6238 section 5.2): each credential stores
 the highest time step it has accepted, enrollment included, and a correct code for that
@@ -70,6 +81,11 @@ deadline of a sign-in. After that it fails, with 503 or back on the sign-in page
 If a browser finishes two sign-ins at the same moment, both new sessions exist and the browser keeps only the cookie that arrives
 last. The other session stays until it expires or its owner ends it under **Security**. Permesi can't tell which cookie won, and
 ending the session that was stored first could end the one the browser uses.
+
+A limited session whose cookie was overwritten isn't ended either, and **Security** doesn't list it. It opens nothing without the
+second factor or its setup, and it ends by itself: when its time is over (5 minutes for a code and 10 for an
+enrollment), when its attempts are used up, when an enrollment is completed (only those for an enrollment), or with everything else when the person signs
+out everywhere, changes the password or uses a recovery code, and when an operator suspends them or signs them out.
 
 No guarded path acquires another connection from its own pool. TOTP state/audit changes
 use the guard's connection. WebAuthn proof state is consumed before opening the guard;

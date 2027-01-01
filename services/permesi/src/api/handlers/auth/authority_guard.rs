@@ -8,6 +8,20 @@
 //! the session kind, identity or authorization decision. Cross-account mutations
 //! lock both identities in UUID order before the exact actor session. Callers
 //! separately recheck their operation-specific privileged authority.
+//!
+//! Lock order, for everything that signs in, ends sessions or deletes an account:
+//! 1. Accounts, in the order of their IDs, and as strongly as the transaction will ever need. A new
+//!    sign-in adds the owner of the session it replaces afterwards, but `FOR KEY SHARE`, for which only
+//!    a deletion has to wait.
+//! 2. Full sessions.
+//! 3. Limited sessions, those for an enrollment first.
+//!
+//! Completing a limited session is the exception: it holds that one and then ends the full session
+//! that it replaces. Whoever needs both needs its account first, another sign-in of the browser doesn't
+//! keep a limited session locked, and a sign-in leaves full sessions alone that expired. Only the cleanup
+//! can meet it, if it has just ended that full session and the limited one expires at this moment;
+//! the sign-in then gives up at its deadline. Ending a single session locks no account; its activity
+//! record gives up after a moment.
 
 use super::{
     providers::entry,
@@ -67,7 +81,8 @@ impl AuthorityGuard {
     }
 
     /// Locks actor and target identities in UUID order before exact recent session validation.
-    /// The target lock alone grants no authority; callers must recheck operator privileges.
+    /// The target lock alone grants no authority; callers must recheck operator privileges. Whoever
+    /// deletes their own account passes it as the target as well, see [`Self::acquire_with_target`].
     pub(crate) async fn acquire_for_target(
         pool: &PgPool,
         headers: &HeaderMap,
@@ -125,7 +140,9 @@ impl AuthorityGuard {
         })
     }
 
-    /// Uses one identity-first ordering for ordinary and cross-account lifecycle mutations.
+    /// Uses one identity-first ordering for ordinary and cross-account lifecycle mutations. A target
+    /// that is the actor may be about to be deleted, so that account gets the lock for it right away:
+    /// taking it after the session could wait for a sign-in that waits for this session.
     async fn acquire_with_target(
         pool: &PgPool,
         headers: &HeaderMap,
@@ -140,25 +157,30 @@ impl AuthorityGuard {
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         // NO KEY UPDATE serializes lifecycle writers/elevations while permitting FK
         // key-share locks taken by separate factor/storage services.
-        let active = if let Some(target) = target {
+        let others: Vec<Uuid> = target.into_iter().filter(|id| *id != user).collect();
+        let active = if others.is_empty() {
+            let lock = if target.is_some() {
+                "SELECT status::text FROM users WHERE id=$1 FOR UPDATE"
+            } else {
+                "SELECT status::text FROM users WHERE id=$1 FOR NO KEY UPDATE"
+            };
+            let status: Option<String> = sqlx::query_scalar(lock)
+                .bind(user)
+                .fetch_optional(&mut *transaction)
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            status.as_deref() == Some("active")
+        } else {
             let identities: Vec<(Uuid, String)> = sqlx::query_as(
                 "SELECT id,status::text FROM users WHERE id=ANY($1) ORDER BY id FOR NO KEY UPDATE",
             )
-            .bind(vec![user, target])
+            .bind([others, vec![user]].concat())
             .fetch_all(&mut *transaction)
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
             identities
                 .iter()
                 .any(|(id, status)| *id == user && status == "active")
-        } else {
-            let status: Option<String> =
-                sqlx::query_scalar("SELECT status::text FROM users WHERE id=$1 FOR NO KEY UPDATE")
-                    .bind(user)
-                    .fetch_optional(&mut *transaction)
-                    .await
-                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-            status.as_deref() == Some("active")
         };
         if !active {
             return Err(StatusCode::UNAUTHORIZED);

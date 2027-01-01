@@ -15,7 +15,7 @@ use crate::{api::handlers::auth::Client, oauth::tokens::UserRevocation};
 use anyhow::{Context, Result, anyhow};
 use jiff_sqlx::Timestamp;
 use service_utils::database::safe_error_summary;
-use sqlx::{PgConnection, PgPool, Row};
+use sqlx::{Connection, PgConnection, PgPool, Row};
 use subtle::ConstantTimeEq;
 use tracing::{Instrument, warn};
 use uuid::Uuid;
@@ -177,8 +177,11 @@ impl SignIn {
     /// Remembers the full session whose cookie this browser sent, whoever it belongs to. Nobody can
     /// use it any more once the cookie is overwritten, so it ends when this sign-in is complete. A
     /// browser that shows an unfinished sign-in instead passes on what that one remembered, if it could
-    /// still be completed. An expired or used-up one gives no right to end anything. Its lock keeps a
-    /// wrong code that is counted right now from being overlooked.
+    /// still be completed. An expired or used-up one gives no right to end anything.
+    ///
+    /// Its lock makes a wrong code that is counted right now visible. It is given back at once: whoever
+    /// ends all sessions of an account takes the limited ones last, so nobody may hold one of them while
+    /// waiting for a full one.
     pub(super) async fn replacing(
         mut self,
         connection: &mut PgConnection,
@@ -207,15 +210,17 @@ impl SignIn {
                      AND session_allowed(user_id)",
             ),
         };
+        let mut savepoint = connection.begin().await?;
         sqlx::query(lock)
             .bind(&hash)
-            .execute(&mut *connection)
+            .execute(&mut *savepoint)
             .await?;
         self.replaces = sqlx::query_scalar(usable)
             .bind(&hash)
-            .fetch_optional(&mut *connection)
+            .fetch_optional(&mut *savepoint)
             .await?
             .flatten();
+        savepoint.rollback().await?;
         Ok(self)
     }
 }
@@ -517,22 +522,25 @@ pub(super) async fn insert_login_session_on(
 /// Ends the session that the browser of a new one had before, and waits for a request that is using it.
 /// Leaving it instead would keep a session that nobody can see, with the admin pages open.
 ///
-/// Its owner may be somebody else. The order is the one of every other path, account before session.
-/// The lock on that account only keeps it from being deleted, which no other sign-in or change holds
-/// up, so two sign-ins that replace each other's accounts can't block each other. For the same account
-/// the caller's lock already keeps new requests away. The wait ends with the deadline of the
+/// Its owner may be somebody else. The order is the one of [`super::authority_guard`], account before
+/// session. The lock on that account only keeps it from being deleted, which no other sign-in or change
+/// holds up, so two sign-ins that replace each other's accounts can't block each other. For the same
+/// account the caller's lock already keeps new requests away. The wait ends with the deadline of the
 /// transaction; then the sign-in fails and both sessions are as before.
+///
+/// A session that expired is left to the cleanup, which may be deleting it, and then the limited ones.
 async fn end_replaced_session(
     connection: &mut PgConnection,
     replaced: &[u8],
     attempt: super::activity::Attempt<'_>,
 ) -> Result<()> {
-    let owner: Option<Uuid> =
-        sqlx::query_scalar("SELECT user_id FROM user_sessions WHERE session_hash=$1")
-            .bind(replaced)
-            .fetch_optional(&mut *connection)
-            .await
-            .context("failed to read the replaced session")?;
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM user_sessions WHERE session_hash=$1 AND expires_at>clock_timestamp()",
+    )
+    .bind(replaced)
+    .fetch_optional(&mut *connection)
+    .await
+    .context("failed to read the replaced session")?;
     let Some(owner) = owner else {
         return Ok(());
     };
@@ -541,12 +549,14 @@ async fn end_replaced_session(
         .execute(&mut *connection)
         .await
         .context("failed to lock the account of the replaced session")?;
-    let ended = sqlx::query("DELETE FROM user_sessions WHERE session_hash=$1")
-        .bind(replaced)
-        .execute(&mut *connection)
-        .await
-        .context("failed to end the replaced session")?
-        .rows_affected();
+    let ended = sqlx::query(
+        "DELETE FROM user_sessions WHERE session_hash=$1 AND expires_at>clock_timestamp()",
+    )
+    .bind(replaced)
+    .execute(&mut *connection)
+    .await
+    .context("failed to end the replaced session")?
+    .rows_affected();
     let cause = super::activity::Cause::System;
     super::activity::sessions_ended(connection, owner, cause, ended, attempt.client()).await;
     Ok(())

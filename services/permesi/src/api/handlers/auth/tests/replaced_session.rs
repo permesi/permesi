@@ -435,3 +435,120 @@ async fn a_session_that_expires_during_the_wait_is_refused() -> Result<()> {
     }
     Ok(())
 }
+
+/// From now on this transaction fails instead of waiting for a lock. A circle needs two that wait.
+async fn never_waits(connection: &mut PgConnection) -> Result<()> {
+    sqlx::query("SET LOCAL lock_timeout='20ms'")
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
+/// The session that a released sign-in got. On a machine that stalls it may have given up before, which
+/// says nothing about the order of the locks.
+async fn released(new: tokio::task::JoinHandle<Result<String>>) -> Result<Option<String>> {
+    match new.await? {
+        Ok(token) => Ok(Some(token)),
+        Err(error) => {
+            let code = error
+                .downcast_ref::<sqlx::Error>()
+                .and_then(sqlx::Error::as_database_error)
+                .and_then(sqlx::error::DatabaseError::code);
+            if code.as_deref() == Some("55P03") {
+                return Ok(None);
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Somebody deletes their account while another person signs in from the same browser. The deletion
+/// holds the session that the sign-in wants to end.
+#[tokio::test]
+async fn a_deletion_and_a_sign_in_from_its_browser_do_not_block_each_other() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL")?;
+    let pool = &db.pool;
+    let user = insert_active_user(pool, "owner@example.test").await?;
+    let other = insert_active_user(pool, "other@example.test").await?;
+    let old = insert_session(pool, user).await?;
+    sqlx::query("UPDATE user_sessions SET local_auth_at=NOW()")
+        .execute(pool)
+        .await?;
+    let mut guard = AuthorityGuard::acquire_for_target(pool, &browser(&old)?, user, user, DEADLINE)
+        .await
+        .map_err(|status| anyhow!("{status}"))?;
+    let new = blocked_sign_in(pool, other, &old).await?;
+    never_waits(guard.connection()).await?;
+    let erased =
+        crate::api::handlers::users::deletion::erase(guard.connection(), user, user).await?;
+    assert_eq!(
+        erased,
+        crate::api::handlers::users::deletion::Erasure::Deleted
+    );
+    guard.commit().await?;
+    if let Some(new) = released(new).await? {
+        assert!(alive(pool, &new).await?);
+    }
+    assert!(!alive(pool, &old).await?);
+    Ok(())
+}
+
+/// Somebody is signed out everywhere while another person signs in from a browser with an unfinished
+/// sign-in of theirs. Full sessions end first and the limited ones after them.
+#[tokio::test]
+async fn a_sign_out_and_a_sign_in_over_a_limited_session_do_not_block_each_other() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL")?;
+    let pool = &db.pool;
+    let user = insert_active_user(pool, "owner@example.test").await?;
+    let other = insert_active_user(pool, "other@example.test").await?;
+    for policy in [Policy::Challenge, Policy::Enrollment] {
+        let old = insert_session(pool, user).await?;
+        let (table, limited) = limited_session(pool, user, &old, policy).await?;
+        // The steps of `sign_out_everywhere`, with the sign-in between them.
+        let mut ending = operations::begin(pool, DEADLINE).await?;
+        for step in [
+            "SELECT FROM users WHERE id=$1 FOR NO KEY UPDATE",
+            "DELETE FROM user_sessions WHERE user_id=$1",
+        ] {
+            sqlx::query(step).bind(user).execute(&mut *ending).await?;
+        }
+        let new = blocked_sign_in(pool, other, &limited).await?;
+        never_waits(&mut ending).await?;
+        for step in [
+            "DELETE FROM user_mfa_bootstrap_sessions WHERE user_id=$1",
+            "DELETE FROM user_mfa_challenge_sessions WHERE user_id=$1",
+        ] {
+            sqlx::query(step).bind(user).execute(&mut *ending).await?;
+        }
+        ending.commit().await?;
+        if let Some(new) = released(new).await? {
+            assert!(alive(pool, &new).await?, "{table}");
+        }
+        assert!(!alive(pool, &old).await?, "{table}");
+    }
+    Ok(())
+}
+
+/// The cleanup deletes sessions that expired long ago and then the limited ones. A sign-in that is
+/// being completed holds a limited one, so it must not wait for that.
+#[tokio::test]
+async fn a_new_sign_in_leaves_an_expired_session_to_the_cleanup() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL")?;
+    let pool = &db.pool;
+    let user = insert_active_user(pool, "owner@example.test").await?;
+    let old = insert_session(pool, user).await?;
+    sqlx::query(
+        "UPDATE user_sessions SET created_at=NOW()-INTERVAL '9 days',proved_at=NULL,local_auth_at=NULL,
+             auth_time=NOW()-INTERVAL '9 days',last_seen_at=NULL,expires_at=NOW()-INTERVAL '8 days'",
+    )
+    .execute(pool)
+    .await?;
+    let mut cleanup = pool.begin().await?;
+    sqlx::query("DELETE FROM user_sessions")
+        .execute(&mut *cleanup)
+        .await?;
+    let new = sign_in(pool, user, Some(&old)).await?;
+    cleanup.commit().await?;
+    assert!(alive(pool, &new).await?);
+    Ok(())
+}

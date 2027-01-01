@@ -66,13 +66,7 @@ pub(crate) async fn delete_me(
     }
     let user = principal.user_id;
     let timeout = auth.config().opaque_exchange_timeout_ms();
-    let guard = AuthorityGuard::acquire_recent_full(
-        &pool,
-        &headers,
-        user,
-        timeout,
-        FACTOR_RECENT_AUTH_SECONDS,
-    );
+    let guard = AuthorityGuard::acquire_for_target(&pool, &headers, user, user, timeout);
     let mut guard = match guard.await {
         Ok(guard) => guard,
         Err(StatusCode::UNAUTHORIZED) => return reauthenticate(),
