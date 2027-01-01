@@ -349,34 +349,23 @@ Use restart backoff and wait for fresh delivery before restarting the Agent.
 
 ## Optional Proxy on a systemd server
 
-Keep the single Agent by default. This trial splits one service's helper into
-`bao proxy` for the socket and `bao agent` for TLS. The [comparison](proxy-transition.md)
-explains what was tested in Podman, not on a booted systemd host.
+Keep the single Agent by default. This [optional trial](proxy-transition.md)
+uses **cert auth only**. Proxy owns the socket; Agent renders the TLS bundle.
 
 1. Start with the [cert setup](contrib/opentofu/README.md#4-pki-bootstrap-and-openbao-agent-cert-auth)
    for **one** service. Below, replace `NAME` with `permesi` or `genesis`.
    Save the old files. Stop the application and its Agent before moving the
-   listener. Two listeners must never own the same path.
+   listener. A new listener unlinks the old socket even if it is live.
 2. Split your local `/etc/openbao/NAME.hcl` as follows. In both files keep
    `vault` with verified HTTPS and `auto_auth` with the service's bootstrap
-   cert, key, CA and `NAME-agent` role. Keep `reload = true` in the cert
-   method. Remove any file sink; neither process needs one.
-   Keep bootstrap keys private to the helpers.
+   cert, key, CA and `NAME-agent` role. Keep `reload = true`. Remove any file
+   sink. Let `openbao` read both configs and traverse `/etc/openbao`. Keep
+   `/etc/NAME/bootstrap` private to `openbao` (`0700`, key `0600`).
 
    | File | Other blocks to keep |
    | --- | --- |
    | `NAME.hcl` | Only `template`: issue `pki-int/issue/NAME-runtime` into `/run/NAME/tls.bundle.pem`, mode `0640` |
-   | `NAME-proxy.hcl` | Only `api_proxy { use_auto_auth_token = true }` and the full `listener "unix"` below; **no** `cache` |
-
-   ```hcl
-   listener "unix" {
-     address      = "/run/NAME/agent.sock"
-     socket_user  = "openbao"
-     socket_group = "NAME"
-     socket_mode  = "0660"
-     tls_disable  = true
-   }
-   ```
+   | `NAME-proxy.hcl` | `api_proxy { use_auto_auth_token = true }` and the unchanged `listener "unix"` for `/run/NAME/agent.sock` (`openbao:NAME`, `0660`); no `cache` |
 
    Only the local socket uses cleartext. Anyone who can connect can act with
    the helper's policy. Restrict the group to that service. The shared
@@ -384,9 +373,10 @@ explains what was tested in Podman, not on a booted systemd host.
 3. Copy `openbao-agent-NAME.service` to `openbao-proxy-NAME.service` in
    `/etc/systemd/system/`. In the copy change the description and set
    `ExecStart=/usr/bin/bao proxy -config=/etc/openbao/NAME-proxy.hcl`.
-   Keep `User=openbao`, `Group=NAME`, `RuntimeDirectory=NAME`,
-   `RuntimeDirectoryMode=0750` and restart settings in both units. Add
-   `UMask=0007` to both `[Service]` sections. In the application's drop-in add:
+   Keep `User=openbao`, `Group=NAME`, `RuntimeDirectory=NAME` and
+   `RuntimeDirectoryMode=0750`. Add `RuntimeDirectoryPreserve=yes` and
+   `UMask=0007` to **both** `[Service]` sections so stopping one helper
+   does not remove the other's files. Add `/etc/systemd/system/NAME.service.d/proxy.conf`:
 
    ```ini
    [Unit]
@@ -397,22 +387,24 @@ explains what was tested in Podman, not on a booted systemd host.
    ExecStartPre=/usr/bin/curl --fail --silent --max-time 5 --output /dev/null --unix-socket /run/NAME/agent.sock http://localhost/v1/auth/token/lookup-self
    ```
 
-4. Run `systemctl daemon-reload`, then `systemctl enable --now openbao-agent-NAME.service openbao-proxy-NAME.service`.
-   Either helper can start first. Wait for a fresh bundle and a successful
-   lookup as the service user before starting `NAME.service`. Keep its existing
-   socket and bundle settings and preflight checks. Check `/health` over
-   verified TLS. A socket file alone does not prove login.
-5. Keep both helpers running. Each renews its own token. The Agent reissues
-   the server certificate; check the leaf on a new TLS connection. Rotate the
-   separate bootstrap pair before expiry. The service [renews and replaces
-   database credentials](#agent-tokens-and-database-leases) through Proxy.
-   For AppRole instead, use [two independent delivery streams](#agent-approle-with-single-use-secretids),
-   one per process. Never share a single-use wrapper.
+4. Install `curl`. Run `systemctl daemon-reload`, then
+   `systemctl enable --now openbao-agent-NAME.service openbao-proxy-NAME.service`.
+   Wait for a fresh bundle and a successful lookup as the service user.
+   Start `NAME.service` and check `/health` over verified TLS.
+5. Both helpers renew their own tokens. Agent reissues the server certificate;
+   rotate the separate bootstrap pair before expiry. The service [renews its
+   database lease](#agent-tokens-and-database-leases) through Proxy.
 
-To roll back, stop the application and both helpers, disable the Proxy unit,
-remove its application drop-in and restore the single-Agent files.
-Reload systemd, start the Agent, repeat the
-readiness checks and start the service.
+We booted Debian 13 with systemd in Podman and tested both helper pairs on
+2.7.4. Restarting Agent alone kept the socket working and issued a new leaf.
+Restarting Proxy alone preserved the bundle. We verified token renewal and
+rollback for both services. The application binaries were tested separately.
+
+To roll back, stop the application and **both** helpers. Disable Proxy and
+remove its unit and `proxy.conf`. The directory survives stops: remove only
+the old `agent.sock`, `tls.bundle.pem` and its backup from `/run/NAME`.
+Restore the original Agent config and unit, run `systemctl daemon-reload`,
+start Agent and repeat the readiness checks before starting the application.
 
 ## Agent tokens and database leases
 
