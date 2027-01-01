@@ -48,6 +48,7 @@ What changed
   passwords, also without Kubernetes.
 - [One order of steps](docs/backup-recovery.md#restoring) now covers every restore, also going back after an upgrade. It
   keeps visitors out until the sign-ins of the backup are ended and what was deleted or blocked since is done again.
+  `after_restore.sql` now also ends links for a new password or to confirm an address; people ask for a new mail.
 - If somebody wrote a sign-in provider into the database by hand, with an ID that starts with `oidc_`, the upgrade from
   0.7.5 or older stops and names it. [How to keep the row](docs/upgrade-by-version.md#a-sign-in-provider-written-by-hand).
 - **The example files for the OpenBao Agent start with OpenBao 2.7.4.** If you copied `contrib/openbao-agent/*.hcl`, write

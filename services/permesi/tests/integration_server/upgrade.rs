@@ -350,6 +350,83 @@ async fn upgraded(admin: &mut PgConnection, before: &rows::Stored) -> Result<()>
     Ok(())
 }
 
+/// What lets somebody in once or for a while, which `after_restore.sql` has to end.
+const ENDED_BY_A_RESTORE: [&str; 15] = [
+    "user_sessions",
+    "platform_operator_elevations",
+    "oauth_refresh_families WHERE revoked_at IS NULL",
+    "opaque_exchanges",
+    "webauthn_exchanges",
+    "user_mfa_bootstrap_sessions",
+    "user_mfa_challenge_sessions",
+    "provider_exchanges",
+    "oauth_authorization_requests",
+    "oauth_authorization_codes",
+    "password_reset_tokens WHERE consumed_at IS NULL",
+    "email_verification_tokens WHERE consumed_at IS NULL",
+    "email_outbox WHERE status = 'pending' AND purpose <> 'security_notice'",
+    "operator_link",
+    "platform_operator_enable_requests",
+];
+const KEPT_BY_A_RESTORE: &str = "
+SELECT concat_ws(' ', (SELECT count(*) FROM users), (SELECT count(*) FROM passkeys),
+    (SELECT count(*) FROM user_mfa_recovery_codes), (SELECT max(revision) FROM schema_revisions),
+    (SELECT count(*) FROM email_outbox WHERE status = 'pending' AND purpose = 'security_notice'))";
+const OPEN_RESET: &str = "
+INSERT INTO password_reset_tokens (user_id, token_hash, user_revision, expires_at)
+SELECT id, sha256('used after the backup'), authorization_revision, now() + INTERVAL '1 hour'
+FROM users ORDER BY id LIMIT 1";
+const USE_RESET: &str = "
+UPDATE password_reset_tokens SET consumed_at = clock_timestamp()
+WHERE token_hash = sha256('used after the backup')";
+
+/// A reset is used after the backup, here a copy of the database. In the copy it is open again, as is
+/// everything of its kind, until the script for a restore ran.
+async fn restore_ends_what_works_once(postgres: &PostgresContainer) -> Result<()> {
+    let original = postgres.admin_dsn_for_db("permesi");
+    let mut admin = PgConnection::connect(&original).await?;
+    sqlx::raw_sql(OPEN_RESET).execute(&mut admin).await?;
+    admin.close().await?;
+    let mut cluster = PgConnection::connect(&postgres.admin_dsn_for_db("postgres")).await?;
+    sqlx::raw_sql("CREATE DATABASE restored TEMPLATE permesi OWNER openbao_permesi")
+        .execute(&mut cluster)
+        .await?;
+    let mut admin = PgConnection::connect(&original).await?;
+    sqlx::raw_sql(USE_RESET).execute(&mut admin).await?;
+    admin.close().await?;
+
+    let mut restored = PgConnection::connect(&postgres.admin_dsn_for_db("restored")).await?;
+    let kept: String = sqlx::query_scalar(KEPT_BY_A_RESTORE)
+        .fetch_one(&mut restored)
+        .await?;
+    for ended in [false, true] {
+        if ended {
+            let password = postgres.bootstrap_owner_passwords().0;
+            let (status, messages) = postgres
+                .run_script("after_restore.sql", "restored", OWNER, password)
+                .await?;
+            ensure!(status == 0, "{messages}");
+        }
+        for rows in ENDED_BY_A_RESTORE {
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {rows}")))
+                    .fetch_one(&mut restored)
+                    .await?;
+            // No panic: with several containers in one thread it would hang instead of failing.
+            ensure!((count == 0) == ended, "{count} {rows}");
+        }
+    }
+    let after: String = sqlx::query_scalar(KEPT_BY_A_RESTORE)
+        .fetch_one(&mut restored)
+        .await?;
+    ensure!(after == kept, "{after} instead of {kept}");
+    restored.close().await?;
+    sqlx::raw_sql("DROP DATABASE restored WITH (FORCE)")
+        .execute(&mut cluster)
+        .await?;
+    Ok(())
+}
+
 /// Nobody has to install the releases in between. The oldest and the newest have tests of their own.
 #[tokio::test]
 async fn upgrade_keeps_the_rows_of_every_release_between() -> Result<()> {
@@ -379,6 +456,7 @@ async fn upgrade_keeps_the_rows_of_every_release_between() -> Result<()> {
 async fn upgrade_both(release: Release) -> Result<()> {
     let network = TestNetwork::new("permesi-upgrade-rows");
     let postgres = used(network.name(), release, "https://issuer.example").await?;
+    restore_ends_what_works_once(&postgres).await?;
     let (owner_password, genesis_password) = postgres.bootstrap_owner_passwords();
     let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
     // The tables that came after 0.7.0 are as much part of its revision as the first ones.
@@ -440,6 +518,7 @@ async fn upgrade_and_serve(release: Release) -> Result<()> {
         postgres.upgrade_permesi(OWNER, &owner_password)
     )?;
     let again = postgres.upgrade_permesi(OWNER, &owner_password).await?;
+    restore_ends_what_works_once(&postgres).await?;
     for (status, messages) in [first, second, again] {
         ensure!(status == 0, "the upgrade failed: {messages}");
     }

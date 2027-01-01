@@ -583,6 +583,10 @@ pub(crate) fn fixture_request(
             include_str!("../../../db/sql/act_as_owner.sql"),
         ),
         (
+            "after_restore.sql",
+            include_str!("../../../db/sql/after_restore.sql"),
+        ),
+        (
             "separate_owner.sql",
             include_str!("../../../db/sql/separate_owner.sql"),
         ),
