@@ -16,9 +16,8 @@ use test_support::{
 
 /// The release that this version upgrades. CI fetches the tags of all releases named here.
 const PREVIOUS_RELEASE: &str = "0.7.6";
-/// The release after it, which this version upgrades as well. Its tag goes here once it exists; until
-/// then it is the commit with its schema, which CI fetches in the same way.
-const BETWEEN_RELEASE: &str = "ff0a55e8bc9d08cf658269c9173890669febf443";
+/// The release after it, which this version upgrades as well.
+const BETWEEN_RELEASE: &str = "0.7.7";
 /// The last release whose Genesis database this version still changes. Later ones have its schema.
 const GENESIS_RELEASE: &str = "0.7.1";
 /// The last release with organizations, whose databases are refused.
