@@ -55,7 +55,8 @@ this fact, so neither a second factor nor a recovery code changes it, and a sess
 after enrollment keeps the times and the end of the old one, and its cookie lives no longer.
 
 Separately, `proved_at` says when the person first proved something to Permesi in this sign-in: a password, passkey, code,
-security key or recovery code that the account had before. It is the time of the password and not of the code after it. A
+security key or recovery code that the account had before. It is the time of the password and not of the code after it. It is read
+from the database before the proof is checked, so it can be a moment too early but never too late. A
 provider alone leaves it empty, and so does a factor that is set up right after it; a code or security key after a provider
 fills it. Limited sessions carry it. It is empty for sessions from before the upgrade that brought it, because their time isn't known. Applications get it as `auth_time`, and [a demanded sign-in](step-up.md) is compared with it.
 

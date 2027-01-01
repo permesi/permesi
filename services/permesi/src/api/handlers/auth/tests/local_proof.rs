@@ -10,7 +10,7 @@ use crate::api::handlers::auth::{
     activity::{Attempt, Method},
     authority_guard::{AuthorityGuard, Policy},
     mfa::{MfaState, storage::upsert_mfa_state},
-    storage::{self, FirstFactor, SignIn},
+    storage::{self, FirstFactor, ProvedAt, SignIn},
 };
 use axum::http::HeaderMap;
 use serde_json::Value;
@@ -188,7 +188,7 @@ async fn second_factor_and_renewal_never_create_a_local_proof() -> Result<()> {
                     .map_err(|status| anyhow!("guard: {status}"))?;
                 let attempt = Attempt::new(Method::Totp, &client);
                 let cookies = guard
-                    .issue_full(&auth, attempt)
+                    .issue_full(&auth, attempt, ProvedAt::Now)
                     .await
                     .map_err(|status| anyhow!("issue: {status}"))?;
                 issued(&cookies)
@@ -258,6 +258,7 @@ async fn complete(pool: &PgPool, user: Uuid, token: &str, policy: Policy) -> Res
         .issue_full(
             &auth_state(),
             Attempt::new(Method::Totp, &Client::default()),
+            ProvedAt::Now,
         )
         .await
         .map_err(|status| anyhow!("issue: {status}"))

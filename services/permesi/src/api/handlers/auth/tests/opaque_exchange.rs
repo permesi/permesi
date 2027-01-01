@@ -805,6 +805,10 @@ impl Fixture {
 
 /// Build an independent finishing replica with server-selected MFA policy.
 fn replica_with_mfa(f: &Fixture, required: bool) -> Router {
+    replica_on(f, required, f.db.pool.clone())
+}
+
+fn replica_on(f: &Fixture, required: bool, pool: PgPool) -> Router {
     opaque_router(
         Arc::new(AuthState::new(
             auth_config(),
@@ -818,7 +822,7 @@ fn replica_with_mfa(f: &Fixture, required: bool) -> Router {
             MfaConfig::new().with_required(required),
         )),
         f.admission.clone(),
-        f.db.pool.clone(),
+        pool,
     )
 }
 
@@ -855,11 +859,54 @@ async fn opaque_login_replaces_the_session_of_its_browser() -> Result<()> {
         .await?;
     assert_eq!(left.len(), 2);
     assert!(!left.contains(&old) && left.contains(&hash_session_token(&f.second)));
-    let proved: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM user_sessions WHERE proved_at=auth_time")
-            .fetch_one(&f.db.pool)
-            .await?;
+    let proved: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM user_sessions WHERE proved_at>auth_time-INTERVAL '10 seconds'",
+    )
+    .fetch_one(&f.db.pool)
+    .await?;
     assert_eq!(proved, 1, "the new one, proved just now");
+    Ok(())
+}
+
+/// The password is checked before the transaction that issues the session. A demand that arrives
+/// between the two isn't met by it, also when a second factor follows.
+#[tokio::test]
+async fn opaque_login_dates_the_password_before_its_check() -> Result<()> {
+    let f = Fixture::new(Duration::from_secs(300), 100)
+        .await?
+        .context("requires PostgreSQL")?;
+    let single = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(f.db.pool.connect_options().as_ref().clone())
+        .await?;
+    for (state, required, table) in [
+        (None, false, "user_sessions"),
+        (Some("enabled"), false, "user_mfa_challenge_sessions"),
+        (Some("disabled"), true, "user_mfa_bootstrap_sessions"),
+    ] {
+        if let Some(state) = state {
+            sqlx::query(
+                "INSERT INTO user_mfa_state (user_id,state) VALUES ($1,$2)
+                 ON CONFLICT (user_id) DO UPDATE SET state=EXCLUDED.state",
+            )
+            .bind(f.user)
+            .bind(state)
+            .execute(&f.db.pool)
+            .await?;
+        }
+        let app = replica_on(&f, required, single.clone());
+        let proof = f.proof(None).await?;
+        let path = "/v1/auth/opaque/login/finish";
+        let login = post(&app, path, proof.payload(), &f.zero, None);
+        let (response, before) = last_moment_before(&single, table, login).await?;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT, "{table}");
+        let proved: jiff_sqlx::Timestamp = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT proved_at FROM {table} WHERE proved_at IS NOT NULL"
+        )))
+        .fetch_one(&f.db.pool)
+        .await?;
+        assert!(proved.to_jiff() < before.to_jiff(), "{table}");
+    }
     Ok(())
 }
 

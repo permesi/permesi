@@ -278,8 +278,9 @@ impl AuthorityGuard {
     /// The sign-in of the locked limited session, once the caller accepted the factor it waited for. In a
     /// challenge the account had that factor before, so it is the first proof if a provider came before
     /// it. A factor that was set up just now proves nothing. A challenge that began with a password of
-    /// unknown time was issued by an older version, and stays unknown.
-    pub(super) async fn sign_in(&mut self) -> Result<SignIn, sqlx::Error> {
+    /// unknown time was issued by an older version, and stays unknown. `accepted` says when that factor
+    /// was checked.
+    pub(super) async fn sign_in(&mut self, accepted: ProvedAt) -> Result<SignIn, sqlx::Error> {
         let first = self.first_factor().await?;
         let query = match self.kind {
             SessionKind::Full => return Err(sqlx::Error::RowNotFound),
@@ -298,7 +299,7 @@ impl AuthorityGuard {
         let proved_at = match earlier {
             Some(at) => ProvedAt::Earlier(at),
             None if self.kind == SessionKind::MfaChallenge && first != FirstFactor::Local => {
-                ProvedAt::Now
+                accepted
             }
             None => ProvedAt::Never,
         };
@@ -421,21 +422,31 @@ async fn lock_session(
 }
 
 impl AuthorityGuard {
+    /// [`Self::issue_full`] for a factor that was set up just now, which proves nothing about the person.
+    pub(super) async fn issue_enrolled(
+        self,
+        auth: &super::AuthState,
+        attempt: super::activity::Attempt<'_>,
+    ) -> Result<HeaderMap, StatusCode> {
+        self.issue_full(auth, attempt, ProvedAt::Never).await
+    }
+
     /// Issues full authority only after the caller verified the factor; consumes the original session.
     /// Completing a login records `attempt` in the same transaction; renewing a full session is
     /// not a login: it records nothing and keeps the times and the end of the old one. Returns the session cookie and the one that lets the
-    /// server recognize this browser later.
-    pub(crate) async fn issue_full(
+    /// server recognize this browser later. `accepted` is when the factor was checked.
+    pub(super) async fn issue_full(
         mut self,
         auth: &super::AuthState,
         attempt: super::activity::Attempt<'_>,
+        accepted: ProvedAt,
     ) -> Result<HeaderMap, StatusCode> {
         let user = self.user;
         let (token, ttl) = if matches!(self.kind, SessionKind::Full) {
             renew_session_on(&mut self.transaction, user, &self.hash).await
         } else {
             let sign_in = self
-                .sign_in()
+                .sign_in(accepted)
                 .await
                 .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
             insert_login_session_on(self.connection(), user, auth.config(), attempt, sign_in)

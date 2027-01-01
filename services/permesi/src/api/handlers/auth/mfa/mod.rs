@@ -44,7 +44,7 @@ use crate::{
         },
         rate_limit::RateLimitAction,
         session::session_cookie_with_ttl,
-        storage::insert_mfa_bootstrap_session_on,
+        storage::{ProvedAt, clock, insert_mfa_bootstrap_session_on},
         types::{
             MfaRecoveryRequest, MfaTotpEnrollFinishRequest, MfaTotpEnrollStartResponse,
             MfaTotpVerifyRequest,
@@ -412,7 +412,7 @@ pub async fn totp_enroll_finish(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
 
-    match guard.issue_full(&auth_state, attempt).await {
+    match guard.issue_enrolled(&auth_state, attempt).await {
         Ok(cookies) => (
             StatusCode::OK,
             cookies,
@@ -541,7 +541,11 @@ pub async fn totp_verify(
     }
 
     match guard
-        .issue_full(&auth_state, Attempt::new(Method::Totp, &client))
+        .issue_full(
+            &auth_state,
+            Attempt::new(Method::Totp, &client),
+            ProvedAt::Now,
+        )
         .await
     {
         Ok(cookies) => (StatusCode::NO_CONTENT, cookies).into_response(),
@@ -747,6 +751,9 @@ pub async fn mfa_recovery(
         }
     };
 
+    let Ok(before) = clock(&pool).await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     let Ok(place) = recovery::hashing_place().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
@@ -821,7 +828,7 @@ pub async fn mfa_recovery(
 
     // Read before the challenge is deleted: a recovery code proves no password or passkey, but it
     // proves the person, unless a password did before.
-    let Ok(sign_in) = guard.sign_in().await else {
+    let Ok(sign_in) = guard.sign_in(ProvedAt::Earlier(before)).await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     if let Err(err) = storage::upsert_mfa_state(

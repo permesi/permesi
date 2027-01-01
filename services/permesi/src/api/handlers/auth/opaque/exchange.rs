@@ -89,6 +89,8 @@ pub(in crate::api::handlers::auth) struct OpaqueLoginState {
     pub(in crate::api::handlers::auth) state: ServerLogin<OpaqueSuite>,
     /// AEAD-authenticated database creation time, checked against the account containment cutoff.
     pub(in crate::api::handlers::auth) created_at: Timestamp,
+    /// Database time from before the proof of the password is checked.
+    pub(in crate::api::handlers::auth) taken_at: Timestamp,
     pub(in crate::api::handlers::auth) identity: Option<ExchangeIdentity>,
     /// Attempt to clear once the password is proven. Outside the AEAD: it selects a counter,
     /// never an identity or authority.
@@ -487,12 +489,13 @@ impl OpaqueState {
     ) -> Result<Option<OpaqueLoginState>> {
         let mut observation = super::super::operations::Observation::new(purpose.name(), "finish");
         let mut tx = begin(pool, timeout_ms).await?;
-        let row = sqlx::query("DELETE FROM opaque_exchanges WHERE id_hash=$1 RETURNING *,expires_at>clock_timestamp() AS valid").bind(hash_id(id).as_slice()).fetch_optional(&mut *tx).await?;
+        let row = sqlx::query("DELETE FROM opaque_exchanges WHERE id_hash=$1 RETURNING *,NOW() AS taken_at,expires_at>clock_timestamp() AS valid").bind(hash_id(id).as_slice()).fetch_optional(&mut *tx).await?;
         tx.commit().await?;
         observation.outcome = "invalid";
         let Some(row) = row else {
             return Ok(None);
         };
+        let taken_at = row.try_get("taken_at")?;
         let row = ExchangeRow::from_row(&row)?;
         if !row.valid || row.purpose != purpose.name() {
             return Ok(None);
@@ -546,6 +549,7 @@ impl OpaqueState {
             state,
             identity,
             created_at: row.created_at,
+            taken_at,
             activity: row.activity_id,
         }))
     }

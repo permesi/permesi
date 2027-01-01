@@ -6,7 +6,7 @@ use crate::api::handlers::auth::{
     activity::{Attempt, Method, fixtures::recorded},
     authority_guard::{AuthorityGuard, Policy},
     hash_session_token,
-    storage::{self, FirstFactor, SignIn, insert_login_session_on},
+    storage::{self, FirstFactor, ProvedAt, SignIn, insert_login_session_on},
 };
 use anyhow::{Context, Result, anyhow};
 use axum::http::{HeaderMap, header::COOKIE};
@@ -129,6 +129,7 @@ async fn an_unfinished_sign_in_ends_the_old_session_when_it_is_complete() -> Res
             .issue_full(
                 &super::auth_state(),
                 Attempt::new(Method::Totp, &Client::default()),
+                ProvedAt::Now,
             )
             .await
             .map_err(|status| anyhow!("issue: {status}"))?;

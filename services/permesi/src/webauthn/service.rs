@@ -50,6 +50,8 @@ pub(crate) struct VerifiedKey {
     pub(crate) user: Uuid,
     pub(crate) id: Vec<u8>,
     pub(crate) fingerprint: [u8; 32],
+    /// Database time from before the key was checked.
+    pub(crate) before: jiff_sqlx::Timestamp,
 }
 
 impl SecurityKeyService {
@@ -283,6 +285,7 @@ impl SecurityKeyService {
         user_id: Uuid,
         session_hash: &[u8],
     ) -> Result<VerifiedKey> {
+        let before = crate::api::handlers::auth::storage::clock(&self.pool).await?;
         let authentication = self
             .exchanges
             .take::<AuthenticationState>(
@@ -325,6 +328,7 @@ impl SecurityKeyService {
             user: key.user_id,
             id: binding.id.clone(),
             fingerprint: binding.fingerprint,
+            before,
         })
     }
 }

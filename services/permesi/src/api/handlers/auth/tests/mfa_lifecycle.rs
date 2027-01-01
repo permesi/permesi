@@ -478,6 +478,7 @@ async fn mfa_completion_records_login_only_when_promoting_limited_authority() ->
                     crate::api::handlers::auth::activity::Method::Totp,
                     &crate::api::handlers::auth::Client::default(),
                 ),
+                crate::api::handlers::auth::storage::ProvedAt::Now,
             )
             .await
             .map_err(|_| anyhow!("factor completion"))?;
@@ -497,6 +498,7 @@ async fn mfa_completion_records_login_only_when_promoting_limited_authority() ->
                     crate::api::handlers::auth::activity::Method::Totp,
                     &crate::api::handlers::auth::Client::default(),
                 ),
+                crate::api::handlers::auth::storage::ProvedAt::Now,
             )
             .await
             .map_err(|_| anyhow!("full renewal"))?;

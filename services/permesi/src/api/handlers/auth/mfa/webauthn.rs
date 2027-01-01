@@ -14,6 +14,7 @@ use crate::{
             require_mfa_challenge,
         },
         session::extract_session_token,
+        storage::ProvedAt,
         types::{
             WebauthnAuthenticateFinishRequest, WebauthnAuthenticateStartResponse,
             WebauthnRegisterFinishRequest, WebauthnRegisterStartResponse,
@@ -226,7 +227,7 @@ pub async fn register_finish(
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
             match guard
-                .issue_full(&auth_state, Attempt::new(Method::SecurityKey, &client))
+                .issue_enrolled(&auth_state, Attempt::new(Method::SecurityKey, &client))
                 .await
             {
                 Ok(cookies) => (StatusCode::NO_CONTENT, cookies).into_response(),
@@ -497,7 +498,10 @@ async fn issue_verified_security_key(
         }
         Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
-    match guard.issue_full(auth_state, attempt).await {
+    match guard
+        .issue_full(auth_state, attempt, ProvedAt::Earlier(proof.before))
+        .await
+    {
         Ok(cookies) => (StatusCode::NO_CONTENT, cookies).into_response(),
         Err(status) => status.into_response(),
     }

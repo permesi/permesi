@@ -1033,6 +1033,7 @@ async fn replaced_session_does_not_inherit_the_elevation() -> Result<()> {
                 crate::api::handlers::auth::activity::Method::Totp,
                 &crate::api::handlers::auth::Client::default(),
             ),
+            crate::api::handlers::auth::storage::ProvedAt::Now,
         )
         .await
         .map_err(|status| anyhow!("issue: {status}"))?;

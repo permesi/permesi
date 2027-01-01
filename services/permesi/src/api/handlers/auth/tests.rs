@@ -145,6 +145,36 @@ impl TestDb {
     }
 }
 
+/// Runs `request` on the only connection of `pool`, in turns with a look at the clock. Returns the last
+/// time of the database at which `table` had no proved session yet. Its transaction began after that,
+/// while whatever it checked before its last turn is older.
+async fn last_moment_before<T>(
+    pool: &PgPool,
+    table: &str,
+    request: impl Future<Output = Result<T>>,
+) -> Result<(T, jiff_sqlx::Timestamp)> {
+    let look = async {
+        let mut last = None;
+        loop {
+            let (now, issued): (jiff_sqlx::Timestamp, bool) =
+                sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                    "SELECT clock_timestamp(),EXISTS(SELECT FROM {table} WHERE proved_at IS NOT NULL)"
+                )))
+                .fetch_one(pool)
+                .await?;
+            if issued {
+                return last.context("issued before the first look");
+            }
+            last = Some(now);
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::try_join!(request, look)
+    })
+    .await
+    .context("nothing was issued")?
+}
+
 async fn apply_schema(postgres: &PostgresContainer) -> Result<()> {
     let mut connection = PgConnection::connect(&postgres.admin_dsn())
         .await

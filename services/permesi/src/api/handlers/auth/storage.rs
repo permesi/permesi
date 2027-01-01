@@ -109,9 +109,10 @@ impl FirstFactor {
 /// the sign-in, so it may be too old but never too new.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ProvedAt {
-    /// The surrounding transaction accepted it.
+    /// The surrounding transaction checked it, so its beginning is no later than the proof.
     Now,
-    /// An earlier step of the same sign-in did.
+    /// Something before this transaction did: an earlier step of the sign-in, or a check that ended
+    /// before it began. The time is from the clock of the database, from before that check.
     Earlier(Timestamp),
     /// Nothing was proved here, or nobody knows when.
     Never,
@@ -151,6 +152,13 @@ impl SignIn {
             proved_at,
             replaces: None,
         }
+    }
+
+    /// A sign-in with a password that was checked before the surrounding transaction began.
+    /// `before` is a time of the database from before that check, so a demand that arrives between the
+    /// two isn't met by this password.
+    pub(super) const fn with_password(before: Timestamp) -> Self {
+        Self::continued(FirstFactor::Local, ProvedAt::Earlier(before), None)
     }
 
     /// The sign-in of a limited session, with what that session knew.
@@ -197,6 +205,14 @@ impl SignIn {
             .flatten();
         Ok(self)
     }
+}
+
+/// The clock of the database, which dates every proof. Read it before a check that happens outside the
+/// transaction that issues the session.
+pub(crate) async fn clock(pool: &PgPool) -> Result<Timestamp, sqlx::Error> {
+    sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(pool)
+        .await
 }
 
 /// Minimal data returned for a valid session cookie.

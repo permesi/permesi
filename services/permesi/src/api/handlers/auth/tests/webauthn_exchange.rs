@@ -1423,7 +1423,7 @@ async fn webauthn_http_mfa_elevation_is_single_session_and_rotation_safe() -> Re
         )
         .with_state(AppState {
             security_keys: b,
-            ..AppState::for_tests(single)?
+            ..AppState::for_tests(single.clone())?
         });
     super::super::mfa::storage::upsert_mfa_state(
         &db.pool,
@@ -1526,9 +1526,22 @@ async fn webauthn_http_mfa_elevation_is_single_session_and_rotation_safe() -> Re
             .header(CONTENT_TYPE, "application/json")
             .body(Body::from(body.clone()))
     };
-    let response = app.clone().oneshot(request()?).await?;
+    // After a provider the key is the first proof, and it is checked before the session's transaction.
+    sqlx::raw_sql(
+        "UPDATE user_sessions SET proved_at=NULL;
+         UPDATE user_mfa_challenge_sessions SET local_auth=FALSE,proved_at=NULL",
+    )
+    .execute(&db.pool)
+    .await?;
+    let key = async { Ok(app.clone().oneshot(request()?).await?) };
+    let (response, before) = last_moment_before(&single, "user_sessions", key).await?;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     assert!(response.headers().get(SET_COOKIE).is_some());
+    let proved: jiff_sqlx::Timestamp =
+        sqlx::query_scalar("SELECT max(proved_at) FROM user_sessions")
+            .fetch_one(&db.pool)
+            .await?;
+    assert!(proved.to_jiff() < before.to_jiff());
     assert_eq!(
         app.clone().oneshot(request()?).await?.status(),
         StatusCode::UNAUTHORIZED

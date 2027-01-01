@@ -1312,6 +1312,66 @@ async fn refuse_code_after_a_provider(
     Ok(())
 }
 
+/// For somebody who came in with a provider and has nothing of their own, the recovery code is the
+/// first proof. It waits for a place to be checked, and a demand may arrive meanwhile.
+#[tokio::test]
+async fn recovery_code_is_dated_before_its_check() -> Result<()> {
+    let ctx = TestContext::new().await?.context("PostgreSQL")?;
+    let user = insert_active_user(&ctx.pool, "recovery@example.com").await?;
+    let auth = auth_state();
+    let batch = super::recovery::RecoveryCodeBatch::generate(
+        auth.mfa().recovery_pepper().context("pepper")?,
+    )?;
+    let mut tx = ctx.pool.begin().await?;
+    super::storage::insert_recovery_codes_on(&mut tx, user, batch.batch_id, &batch.code_hashes)
+        .await?;
+    super::storage::upsert_mfa_state(&mut *tx, user, MfaState::Enabled, Some(batch.batch_id))
+        .await?;
+    sqlx::raw_sql(
+        "INSERT INTO identity_providers (provider,client_id,client_secret,enabled,new_people)
+             VALUES ('google','client','vault:v1:x',TRUE,'anyone');
+         UPDATE users SET opaque_registration_record=NULL;
+         INSERT INTO user_origins (user_id,provider,subject,address,company)
+             SELECT id,'google',id::text,email,FALSE FROM users",
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let challenge =
+        crate::api::handlers::auth::storage::insert_mfa_challenge_session(&ctx.pool, user, 300)
+            .await?;
+    sqlx::query(
+        "UPDATE user_mfa_challenge_sessions SET local_auth=FALSE,from_origin=TRUE,proved_at=NULL",
+    )
+    .execute(&ctx.pool)
+    .await?;
+    let app = app_router(auth, ctx.pool.clone(), ctx.totp_service.clone());
+    let code = batch.codes.first().context("recovery code")?;
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v1/auth/mfa/recovery")
+        .header(COOKIE, format!("__Host-permesi_session={challenge}"))
+        .header("Content-Type", "application/json")
+        .header("x-permesi-client-ip", "203.0.113.5")
+        .body(Body::from(json!({"code":code}).to_string()))?;
+    let places = (
+        super::recovery::hashing_place().await?,
+        super::recovery::hashing_place().await?,
+    );
+    let mut answer = std::pin::pin!(app.oneshot(request));
+    let early = tokio::time::timeout(Duration::from_secs(2), &mut answer).await;
+    assert!(early.is_err(), "hashed without a place");
+    let demanded = crate::api::handlers::auth::storage::clock(&ctx.pool).await?;
+    drop(places);
+    assert_eq!(answer.await?.status(), StatusCode::NO_CONTENT);
+    let proved: jiff_sqlx::Timestamp =
+        sqlx::query_scalar("SELECT proved_at FROM user_mfa_bootstrap_sessions")
+            .fetch_one(&ctx.pool)
+            .await?;
+    assert!(proved.to_jiff() < demanded.to_jiff());
+    Ok(())
+}
+
 /// Real recovery proof revokes full, challenge and previous bootstrap authority in one commit.
 #[tokio::test]
 async fn mfa_recovery_revokes_all_previous_sessions_and_consumes_its_code() -> Result<()> {

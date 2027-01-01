@@ -16,7 +16,7 @@ use crate::api::handlers::{
         session::session_cookie_with_ttl,
         state::{AuthState, OpaqueSuite},
         storage::{
-            FirstFactor, SignIn, insert_login_session_on, insert_mfa_bootstrap_session_on,
+            SignIn, insert_login_session_on, insert_mfa_bootstrap_session_on,
             insert_mfa_challenge_session_on, lookup_login_record,
         },
         types::{OpaqueLoginFinishRequest, OpaqueLoginStartRequest, OpaqueLoginStartResponse},
@@ -341,7 +341,7 @@ pub async fn opaque_login_finish(
                         .into_response();
                 }
             };
-            let Ok(sign_in) = SignIn::begun(FirstFactor::Local)
+            let Ok(sign_in) = SignIn::with_password(login_state.taken_at)
                 .replacing(&mut tx, &headers)
                 .await
             else {
