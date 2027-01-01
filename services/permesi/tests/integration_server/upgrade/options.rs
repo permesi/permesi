@@ -194,3 +194,49 @@ async fn upgrade_names_who_uses_a_table() -> Result<()> {
     }
     Ok(())
 }
+
+/// The cleanup would delete these sessions. `slow` holds up the final check, which adds such accounts.
+const TRAPS: &str = "
+INSERT INTO user_sessions (user_id, session_hash, created_at, expires_at)
+    SELECT id, sha256('expired'), now() - INTERVAL '60 days', now() - INTERVAL '30 days' FROM users LIMIT 1;
+CREATE FUNCTION touched() RETURNS trigger LANGUAGE plpgsql AS
+    'BEGIN RAISE EXCEPTION ''a real row was deleted''; END';
+CREATE TRIGGER touched BEFORE DELETE ON user_sessions FOR EACH ROW
+    WHEN (OLD.session_hash = sha256('expired')) EXECUTE FUNCTION touched();
+CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN PERFORM pg_sleep(60); RETURN NEW; END';
+CREATE TRIGGER slow BEFORE INSERT ON users FOR EACH ROW
+    WHEN (NEW.email LIKE 'containment-schema-%') EXECUTE FUNCTION slow()";
+
+/// Everything was changed already when the time is up. Without the delay the same upgrade works, and
+/// its final check leaves the operator's expired rows to the daily cleanup.
+#[tokio::test]
+async fn upgrade_at_its_time_limit_leaves_nothing_behind() -> Result<()> {
+    let network = TestNetwork::new("permesi-upgrade-limit");
+    let release = releases::oldest()?;
+    let postgres = used(network.name(), release, "https://issuer.example").await?;
+    let (password, _) = postgres.bootstrap_owner_passwords();
+    let mut database = Database::open(&postgres, "permesi", OWNER, password).await?;
+    sqlx::raw_sql(TRAPS).execute(&mut database.admin).await?;
+    let said = database
+        .changes_nothing(&["time_limit=15s"], 2, "due to transaction timeout")
+        .await?;
+    ensure!(
+        said.contains("verify_permesi.sql"),
+        "the time ended before the final check: {said}"
+    );
+
+    sqlx::raw_sql("DROP TRIGGER slow ON users")
+        .execute(&mut database.admin)
+        .await?;
+    let (status, messages) = postgres.upgrade_permesi(OWNER, password).await?;
+    ensure!(status == 0, "{messages}");
+    sqlx::raw_sql("DROP TRIGGER touched ON user_sessions")
+        .execute(&mut database.admin)
+        .await?;
+    // Outside of an upgrade the check runs the real cleanup, here on the upgraded tables.
+    let (status, messages) = postgres
+        .run_script("verify_permesi.sql", "permesi", OWNER, password)
+        .await?;
+    ensure!(status == 0, "{messages}");
+    Ok(())
+}

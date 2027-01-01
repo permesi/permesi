@@ -123,6 +123,7 @@ SELECT pg_temp.take_tables() \g /dev/null
 -- Checks the result and undoes what the checks wrote. It says BEGIN again, which only warns.
 SET LOCAL client_min_messages = error;
 \set verify_inside 1
+SET LOCAL permesi_verify.inside = on;
 \ir verify_permesi.sql
 \if :trial
     -- What a COMMIT would still check.

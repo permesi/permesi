@@ -12,6 +12,8 @@ Releases before 0.7.0 are described on the [releases page](https://github.com/pe
 - **Try an upgrade of the database before you do it.** With `-v trial=on` both scripts do everything, say what changes
   and how long it takes, and undo it. See [SETUP](SETUP.md#try-the-upgrade-first).
 - If something else uses the tables, the upgrade now says which process, before it starts to work.
+- The upgrade keeps the tables locked for a shorter time. Its final check went through everything that had expired, which
+  took 25 seconds with 1 million old sessions and 3 million old tokens; the whole upgrade now takes 2.
 - The upgrade ends after 10 minutes and undoes everything. `-v time_limit=30min` sets another limit.
 
 ## [0.7.8] - 2027-01-01

@@ -1,9 +1,16 @@
 -- Permesi schema verification (transactional smoke test).
 -- Rolls back all changes so it is safe to run against dev DBs. With the psql variable
--- `verify_inside` it runs inside the caller's transaction and leaves that open.
+-- `verify_inside` it runs inside the transaction of upgrade_permesi.sql and leaves that open. Then
+-- it tries the cleanup on empty copies of the tables, because the real one would go through all data.
 
 BEGIN;
 SAVEPOINT verification;
+-- In an upgrade, the numbers that the checks below use come back with the savepoint.
+DO $$ BEGIN
+    IF current_setting('permesi_verify.inside', true) = 'on' THEN
+        PERFORM pg_temp.keep_sequences();
+    END IF;
+END $$;
 -- Some checks compare the text of definitions.
 SET LOCAL quote_all_identifiers = off;
 
@@ -670,7 +677,9 @@ BEGIN
     IF application_access_allowed(open_app,worker) OR NOT application_permits(open_app,worker) THEN
         RAISE EXCEPTION 'applications must wait for the company to confirm somebody again';
     END IF;
-    PERFORM end_lost_entry();
+    -- Only this account, because an upgrade runs this check beside the real ones.
+    PERFORM end_lost_entry(COALESCE((SELECT user_id FROM user_origins WHERE user_id < worker
+        ORDER BY user_id DESC LIMIT 1), '00000000-0000-0000-0000-000000000000'), 1);
     IF EXISTS (SELECT 1 FROM user_sessions WHERE user_id=worker) THEN
         RAISE EXCEPTION 'the session of an unconfirmed company account must end';
     END IF;
@@ -1095,7 +1104,36 @@ BEGIN
         END;
     END;
 
-    -- Cleanup function should delete expired rows and retain active rows.
+    -- Cleanup function should delete expired rows and retain active rows. During an upgrade the same
+    -- function works on empty copies of the tables it names. They have the columns, defaults and
+    -- checks of the real ones, but neither their triggers nor their references.
+    IF current_setting('permesi_verify.inside', true) = 'on' THEN
+        DECLARE
+            source TEXT := pg_get_functiondef('public.cleanup_expired_tokens()'::regprocedure);
+            replaced TEXT;
+            change TEXT[];
+            own RECORD;
+        BEGIN
+            FOR own IN SELECT relname FROM pg_catalog.pg_class WHERE relnamespace = 'public'::regnamespace
+                AND relkind IN ('r', 'p') AND source ~ ('\m' || relname || '\M') LOOP
+                EXECUTE format('CREATE TEMPORARY TABLE %1$I (LIKE public.%1$I INCLUDING DEFAULTS INCLUDING CONSTRAINTS
+                    INCLUDING GENERATED INCLUDING IDENTITY)', own.relname);
+            END LOOP;
+            FOREACH change SLICE 1 IN ARRAY ARRAY[
+                ['FUNCTION public.cleanup_expired_tokens(', 'FUNCTION pg_temp.cleanup_expired_tokens('],
+                ['SET search_path TO ''public'', ''pg_temp''', 'SET search_path TO ''pg_temp'', ''public'''],
+                -- Who lost the right to come in was checked above, for one account.
+                ['PERFORM end_lost_entry();', '']] LOOP
+                replaced := replace(source, change[1], change[2]);
+                IF replaced = source THEN
+                    RAISE EXCEPTION 'cleanup_expired_tokens cannot be tried on copies: no %', change[1];
+                END IF;
+                source := replaced;
+            END LOOP;
+            EXECUTE source;
+            PERFORM set_config('search_path', 'pg_temp, public', true);
+        END;
+    END IF;
     INSERT INTO user_sessions (id, user_id, session_hash, created_at, expires_at)
     VALUES (
         uuidv4(),
@@ -1148,7 +1186,11 @@ BEGIN
     VALUES ('ip', decode(repeat('08', 32), 'hex'), 'login', 2, NOW() - INTERVAL '2 hours', 3, NOW() - INTERVAL '2 hours'),
         ('ip', decode(repeat('09', 32), 'hex'), 'login', 2, NOW() - INTERVAL '25 hours', 3, NOW() - INTERVAL '25 hours');
 
-    PERFORM cleanup_expired_tokens();
+    IF current_setting('permesi_verify.inside', true) = 'on' THEN
+        PERFORM pg_temp.cleanup_expired_tokens();
+    ELSE
+        PERFORM cleanup_expired_tokens();
+    END IF;
 
     PERFORM 1
     FROM user_sessions
@@ -1211,6 +1253,8 @@ BEGIN
         <> ARRAY[decode(repeat('08', 32), 'hex')] THEN
         RAISE EXCEPTION 'expected a block to be remembered for one day by cleanup_expired_tokens';
     END IF;
+
+    PERFORM set_config('search_path', 'public, pg_temp', true);
 
     -- Cascade deletions: ensure deleting a user removes their operator record.
     DELETE FROM users WHERE id = v_op_id;
