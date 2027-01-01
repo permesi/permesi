@@ -521,7 +521,8 @@ cron.host = '/var/run/postgresql'
 3. Restart Postgres (example):
 
 ```sh
-sudo systemctl restart postgresql
+sudo systemctl restart postgresql      # Debian, Ubuntu
+sudo systemctl restart postgresql-19   # Red Hat, Rocky, Alma
 ```
 
 4. The bootstrap already loaded the maintenance functions (`partitioning.sql` through the
@@ -869,8 +870,8 @@ You need a root token again for every later `tofu apply`, and since 2.5.3 OpenBa
 ask for one. So first show that you can get a new one, and only then revoke the old one.
 
 1. **Choose the login that may ask.** If an administrator of OpenBao already has a login of their own that does not
-   depend on this root token, give that login the policy below and skip the rest of this step. Otherwise make one that
-   can do nothing else. In Bash:
+   depend on this root token, write only the policy below and add it to that login. Otherwise run all of it and make a
+   login that can do nothing else. In Bash:
 
    ```bash
    bao policy write root-request - <<'EOF'
@@ -888,12 +889,24 @@ ask for one. So first show that you can get a new one, and only then revoke the 
    has the password must not be able to read the keys, and the password must not be lost with them.
 
 2. **Get a new root token with the people who hold the keys.** As many of them as OpenBao asks for take part, each
-   with the key from where it is really kept. In a new shell without the old token:
+   with the key from where it is really kept. In a new shell without the old token, log in. With `root-request`:
 
    ```bash
    read -rsp 'Password: ' password
    BAO_TOKEN=$(printf %s "$password" | bao write -field=token auth/userpass/login/root-request password=-)
    export BAO_TOKEN; unset password
+   ```
+
+   Or with the administrator's own login. Here it is a password for `alice`; use the method and the mount you have:
+
+   ```bash
+   BAO_TOKEN=$(bao login -method=userpass -token-only username=alice)
+   export BAO_TOKEN
+   ```
+
+   Then, in the same shell:
+
+   ```bash
    bao operator generate-root -init      # prints a one-time password (OTP) and how many keys it needs
    bao operator generate-root            # asks for one key; each holder runs it, until it prints the encoded token
    bao operator generate-root -decode="<encoded token>" -otp="<OTP>"
@@ -1015,8 +1028,9 @@ and a short list of system calls.
 
   An empty `ExecStartPre=` instead turns the wait off. The service then ends and starts again until the files are there.
 - **Failures.** A service starts again after every end, also for hours while the database is away. After a wrong setting
-  it ends with the status 2, and the unit stays failed until you correct it and start it. That includes a file with the
-  CA of the mail server or of a sign-in server that is missing, so keep those in `/etc/permesi`. An Agent waits for
+  it ends with the status 2, and the unit stays failed until you correct it and start it. A file that a setting names
+  and that is missing or not complete is no such case: the service tries again until it is there, and its journal names
+  the setting. An Agent waits for
   OpenBao by itself, and has failed after five ends within two minutes. Let your
   [monitoring watch the units](openbao/contrib/opentofu/README.md#renew-the-bootstrap-certificate).
 
