@@ -61,31 +61,45 @@ WITH own AS (
     SELECT p.* FROM pg_proc p WHERE pronamespace = 'public'::regnamespace
         AND NOT EXISTS (SELECT FROM pg_depend WHERE objid = p.oid AND deptype = 'e')
 ), grants AS (
-    SELECT 'relation ' || relname AS object, relacl AS acl FROM own
+    -- Rights that were never changed are stored as nothing. Say what they are, so that they equal
+    -- the same rights after a change.
+    SELECT 'relation ' || relname AS object,
+        coalesce(relacl, acldefault(CASE relkind WHEN 'S' THEN 's'::\"char\" ELSE 'r' END, relowner)) AS acl
+        FROM own WHERE relkind IN ('r', 'p', 'v', 'm', 'S')
     UNION ALL SELECT format('column %s.%s', relname, attname), attacl FROM own
         JOIN pg_attribute ON attrelid = own.oid AND NOT attisdropped
-    UNION ALL SELECT 'function ' || oid::regprocedure, proacl FROM own_functions
-    UNION ALL SELECT 'type ' || typname, typacl FROM pg_type
+    UNION ALL SELECT 'function ' || oid::regprocedure, coalesce(proacl, acldefault('f', proowner)) FROM own_functions
+    UNION ALL SELECT 'type ' || typname, coalesce(typacl, acldefault('T', typowner)) FROM pg_type
         WHERE typnamespace = 'public'::regnamespace AND typtype = 'e'
     UNION ALL SELECT 'schema public', nspacl FROM pg_namespace WHERE nspname = 'public'
-    UNION ALL SELECT format('default %s %s', defaclnamespace::regnamespace, defaclobjtype), defaclacl
+    UNION ALL SELECT format('default %s %s %s', defaclrole::regrole, defaclnamespace::regnamespace, defaclobjtype), defaclacl
         FROM pg_default_acl
 ), facts AS (
-    SELECT format('relation %s %s %s', relname, relkind, relowner::regrole) AS fact FROM own
-    UNION ALL SELECT format('column %s.%s %s %s %s', relname, attname,
-        format_type(atttypid, atttypmod), attnotnull, pg_get_expr(adbin, adrelid))
+    SELECT format('relation %s %s %s row security %s %s %s', relname, relkind, relowner::regrole,
+        relrowsecurity, relforcerowsecurity, reloptions) AS fact FROM own
+    UNION ALL SELECT format('partition key %s %s', relname, pg_get_partkeydef(oid)) FROM own WHERE relkind = 'p'
+    UNION ALL SELECT format('partition %s of %s %s', relname, inhparent::regclass, pg_get_expr(relpartbound, own.oid))
+        FROM own JOIN pg_inherits ON inhrelid = own.oid
+    UNION ALL SELECT format('policy %s', to_jsonb(pol) - 'oid' - 'polrelid' || jsonb_build_object('table', relname))
+        FROM own JOIN pg_policy AS pol ON polrelid = own.oid
+    UNION ALL SELECT format('view %s %s', relname, pg_get_viewdef(oid)) FROM own WHERE relkind IN ('v', 'm')
+    UNION ALL SELECT format('sequence %s %s', relname, to_jsonb(seq) - 'seqrelid')
+        FROM own JOIN pg_sequence AS seq ON seqrelid = own.oid
+    UNION ALL SELECT format('column %s.%s %s %s %s collation %s %s %s', relname, attname,
+        format_type(atttypid, atttypmod), attnotnull, pg_get_expr(adbin, adrelid),
+        nullif(attcollation, 0)::regcollation, attidentity, attgenerated)
         FROM own JOIN pg_attribute ON attrelid = own.oid AND attnum > 0 AND NOT attisdropped
         LEFT JOIN pg_attrdef ON adrelid = own.oid AND adnum = attnum WHERE relkind IN ('r', 'p')
     UNION ALL SELECT format('constraint %s %s %s %s', relname, conname, convalidated, pg_get_constraintdef(pg_constraint.oid))
         FROM own JOIN pg_constraint ON conrelid = own.oid
-    UNION ALL SELECT format('index %s', pg_get_indexdef(oid)) FROM own WHERE relkind = 'i'
+    UNION ALL SELECT format('index %s', pg_get_indexdef(oid)) FROM own WHERE relkind IN ('i', 'I')
     UNION ALL SELECT format('trigger %s %s', tgenabled, pg_get_triggerdef(pg_trigger.oid))
         FROM own JOIN pg_trigger ON tgrelid = own.oid AND NOT tgisinternal
     UNION ALL SELECT format('function %s %s', proowner::regrole, pg_get_functiondef(oid)) FROM own_functions
     UNION ALL SELECT format('type %s %s', typname, enumlabel) FROM pg_type JOIN pg_enum ON enumtypid = pg_type.oid
         WHERE typnamespace = 'public'::regnamespace
-    UNION ALL SELECT format('grant %s %s %s %s', object,
-        CASE grantee WHEN 0 THEN 'PUBLIC' ELSE grantee::regrole::text END, privilege_type, is_grantable)
+    UNION ALL SELECT format('grant %s %s %s %s by %s', object,
+        CASE grantee WHEN 0 THEN 'PUBLIC' ELSE grantee::regrole::text END, privilege_type, is_grantable, grantor::regrole)
         FROM grants CROSS JOIN LATERAL aclexplode(acl)
 )
 SELECT fact FROM facts ORDER BY fact COLLATE \"C\"";
@@ -193,23 +207,69 @@ async fn installed() -> Result<&'static Installed> {
             Ok(Installed {
                 permesi,
                 cluster: sqlx::query_scalar(CLUSTER).fetch_all(&mut genesis).await?,
-                genesis: without_days(definitions(&mut genesis).await?),
+                genesis: definitions(&mut genesis).await?,
             })
         })
         .await
 }
 
-async fn definitions(admin: &mut PgConnection) -> Result<Vec<String>> {
-    Ok(sqlx::query_scalar(DEFINITIONS).fetch_all(admin).await?)
+/// The recorded revisions with the time they came, and how far each sequence went.
+async fn history(admin: &mut PgConnection) -> Result<(Vec<String>, Vec<String>)> {
+    let recorded: Option<String> =
+        sqlx::query_scalar("SELECT to_regclass('public.schema_revisions')::text")
+            .fetch_one(&mut *admin)
+            .await?;
+    let revisions = if recorded.is_some() {
+        sqlx::query_scalar(
+            "SELECT concat_ws(' ', revision, applied_at) FROM schema_revisions ORDER BY revision",
+        )
+        .fetch_all(&mut *admin)
+        .await?
+    } else {
+        Vec::new()
+    };
+    let sequences = sqlx::query_scalar(
+        "SELECT concat_ws(' ', sequencename, coalesce(last_value::text, 'unused')) FROM pg_sequences
+         WHERE schemaname = 'public' ORDER BY sequencename",
+    )
+    .fetch_all(admin)
+    .await?;
+    Ok((revisions, sequences))
 }
 
-/// Rights of the owner on a partition are listed only once something was revoked there.
-fn without_days(facts: Vec<String>) -> Vec<String> {
-    let of_a_day = "grant relation tokens_2";
-    facts
+/// Requires that the upgrade recorded `target` once, and left older entries and sequences alone.
+async fn history_goes_on(
+    admin: &mut PgConnection,
+    before: &(Vec<String>, Vec<String>),
+    target: i32,
+) -> Result<()> {
+    let (revisions, sequences) = history(admin).await?;
+    let (added, kept): (Vec<_>, Vec<_>) = revisions
         .into_iter()
-        .filter(|fact| !(fact.starts_with(of_a_day) && fact.contains(" openbao_genesis ")))
-        .collect()
+        .partition(|entry| !before.0.contains(entry));
+    assert_eq!(kept, before.0, "the history of the schema changed");
+    let target = format!("{target} ");
+    let was_there = before.0.iter().any(|entry| entry.starts_with(&target));
+    ensure!(
+        added.len() == usize::from(!was_there)
+            && added.iter().all(|entry| entry.starts_with(&target)),
+        "recorded {added:?}"
+    );
+    for sequence in &before.1 {
+        ensure!(sequences.contains(sequence), "{sequence} moved");
+    }
+    Ok(())
+}
+
+/// Requires that roles, memberships, grants on databases and their limits are as after a new installation.
+async fn same_cluster(admin: &mut PgConnection) -> Result<()> {
+    let cluster: Vec<String> = sqlx::query_scalar(CLUSTER).fetch_all(admin).await?;
+    assert_eq!(cluster, installed().await?.cluster);
+    Ok(())
+}
+
+async fn definitions(admin: &mut PgConnection) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(DEFINITIONS).fetch_all(admin).await?)
 }
 
 /// A database that this release created and people used, with the rows for this address of the service.
@@ -224,6 +284,15 @@ async fn used(network: &str, release: Release, issuer: &str) -> Result<PostgresC
     assert_eq!(found, release.revision, "{} in releases.txt", release.name);
     rows::fill(&mut admin, release, issuer, &account::password_record()?).await?;
     Ok(postgres)
+}
+
+/// The revision that this version brings, and that of Genesis.
+fn target() -> Result<i32> {
+    releases::target(include_str!("../../../../db/sql/upgrade_permesi.sql"))
+}
+
+fn genesis_target() -> Result<i32> {
+    releases::target(include_str!("../../../../db/sql/upgrade_genesis.sql"))
 }
 
 /// Requires that every row from `before` stayed and that the schema is that of a new installation.
@@ -272,21 +341,23 @@ async fn upgrade_both(release: Release) -> Result<()> {
     let (owner_password, genesis_password) = postgres.bootstrap_owner_passwords();
     let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
     let before = rows::Stored::now(&mut admin).await?;
+    let past = history(&mut admin).await?;
     let (status, messages) = postgres.upgrade_permesi(OWNER, owner_password).await?;
     ensure!(status == 0, "the upgrade failed: {messages}");
     upgraded(&mut admin, &before).await?;
+    history_goes_on(&mut admin, &past, target()?).await?;
     let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db("genesis")).await?;
     sqlx::raw_sql(GENESIS_USED).execute(&mut admin).await?;
     let before: String = sqlx::query_scalar(CONTENT).fetch_one(&mut admin).await?;
+    let past = history(&mut admin).await?;
     let (status, messages) =
         upgrade_genesis(&postgres, "genesis", GENESIS_OWNER, genesis_password).await?;
     ensure!(status == 0, "the upgrade of Genesis failed: {messages}");
     let after: String = sqlx::query_scalar(CONTENT).fetch_one(&mut admin).await?;
     assert_eq!(after, before, "the upgrade changed stored data of Genesis");
-    assert_eq!(
-        without_days(definitions(&mut admin).await?),
-        installed().await?.genesis
-    );
+    history_goes_on(&mut admin, &past, genesis_target()?).await?;
+    same_cluster(&mut admin).await?;
+    assert_eq!(definitions(&mut admin).await?, installed().await?.genesis);
     Ok(())
 }
 
@@ -314,6 +385,7 @@ async fn upgrade_and_serve(release: Release) -> Result<()> {
 
     // Two at once, and once more afterwards.
     let before = rows::Stored::now(&mut admin).await?;
+    let past = history(&mut admin).await?;
     let (first, second) = tokio::try_join!(
         postgres.upgrade_permesi(OWNER, &owner_password),
         postgres.upgrade_permesi(OWNER, &owner_password)
@@ -323,6 +395,8 @@ async fn upgrade_and_serve(release: Release) -> Result<()> {
         ensure!(status == 0, "the upgrade failed: {messages}");
     }
     upgraded(&mut admin, &before).await?;
+    history_goes_on(&mut admin, &past, target()?).await?;
+    same_cluster(&mut admin).await?;
 
     let mut ctx = TestContext::on(
         network.name(),
@@ -619,8 +693,7 @@ async fn bootstrap_refuses_a_database_of_another_release_and_names_the_upgrade()
     postgres.bootstrap().await?;
     let expected = installed().await?;
     assert_eq!(definitions(&mut permesi).await?, expected.permesi);
-    let cluster: Vec<String> = sqlx::query_scalar(CLUSTER).fetch_all(&mut permesi).await?;
-    assert_eq!(cluster, expected.cluster);
+    same_cluster(&mut permesi).await?;
     rows.unchanged(&mut permesi).await?;
     further_instance_is_checked_by_itself(&postgres).await
 }
@@ -671,8 +744,7 @@ async fn bootstrap_finishes_an_interrupted_installation() -> Result<()> {
     let expected = installed().await?;
     let mut permesi = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
     assert_eq!(definitions(&mut permesi).await?, expected.permesi);
-    let cluster: Vec<String> = sqlx::query_scalar(CLUSTER).fetch_all(&mut admin).await?;
-    assert_eq!(cluster, expected.cluster);
+    same_cluster(&mut admin).await?;
     Ok(())
 }
 
@@ -861,10 +933,24 @@ async fn a_short_lived_login_upgrades_a_database_with_a_separate_owner() -> Resu
 }
 
 const GENESIS_OWNER: &str = "openbao_genesis";
+/// Receipts in the table of a day and in the one for the rest, with and without the optional values,
+/// and in both also some that the next cleanup would remove. The upgrade is no cleanup.
 const GENESIS_USED: &str = "
 WITH client AS (INSERT INTO clients (name, is_reserved) VALUES ('Example', false) RETURNING id)
 INSERT INTO tokens (client_id, ip_address, country) SELECT id, '192.0.2.1', 'DE' FROM client;
-SELECT genesis_tokens_rollover(7, 2);";
+SELECT genesis_tokens_rollover(7, 2);
+CREATE TABLE tokens_2026_01_01 PARTITION OF tokens
+    FOR VALUES FROM ('2026-01-01 00:00+00') TO ('2026-01-02 00:00+00');
+ALTER TABLE tokens_2026_01_01 OWNER TO openbao_genesis;
+INSERT INTO tokens (client_id, created_at, ip_address, country, user_agent, metadata)
+SELECT id, created_at, ip_address, country, user_agent, metadata::jsonb FROM clients, (VALUES
+    (now(), NULL::inet, NULL, NULL, NULL),
+    ('2026-01-01 00:00+00', '2001:db8::1', 'FR', 'synthetic', '{\"kept\": [1, null]}'),
+    ('2026-01-01 23:59:59.999999+00', NULL, NULL, NULL, NULL),
+    ('2026-01-02 00:00+00', '192.0.2.2', 'ES', 'synthetic', '{}'),
+    (now() - INTERVAL '7 days', NULL, NULL, NULL, NULL),
+    (now() + INTERVAL '30 days', NULL, NULL, 'early', NULL)
+) AS receipt (created_at, ip_address, country, user_agent, metadata) WHERE name = 'Example'";
 
 const OF_THE_OPERATOR_IN_GENESIS: &str = "
 ALTER TABLE tokens ADD COLUMN note text; CREATE TABLE of_the_operator (id int)";
@@ -886,6 +972,7 @@ async fn genesis_upgrade_keeps_a_used_database_and_refuses_an_unknown_one() -> R
     assert_eq!(after, old, "a refusal changes nothing");
 
     // Two at once, and once more afterwards.
+    let past = history(&mut admin).await?;
     let (_, owner_password) = postgres.bootstrap_owner_passwords();
     let (first, second) = tokio::try_join!(
         upgrade_genesis(&postgres, "genesis", GENESIS_OWNER, owner_password),
@@ -897,10 +984,8 @@ async fn genesis_upgrade_keeps_a_used_database_and_refuses_an_unknown_one() -> R
     }
     let after: String = sqlx::query_scalar(CONTENT).fetch_one(&mut admin).await?;
     assert_eq!(after, before, "the upgrade changed stored data");
-    assert_eq!(
-        without_days(definitions(&mut admin).await?),
-        installed().await?.genesis
-    );
+    history_goes_on(&mut admin, &past, genesis_target()?).await?;
+    assert_eq!(definitions(&mut admin).await?, installed().await?.genesis);
 
     // A recorded revision is no proof that everything is there. What an operator added may stay.
     genesis_drift_is_refused(&postgres, &mut admin).await?;

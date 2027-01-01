@@ -101,6 +101,12 @@ fn numbers(text: &str, before: &str, after: char) -> Vec<i32> {
         .collect()
 }
 
+/// The revision that an upgrade script brings.
+pub(super) fn target(script: &str) -> Result<i32> {
+    let named = numbers(script, " target CONSTANT INTEGER := ", ';');
+    named.first().copied().context("the script names none")
+}
+
 /// The revision is written down in several files, which have to agree.
 #[test]
 fn schema_revision_is_the_same_everywhere() -> Result<()> {
@@ -133,7 +139,7 @@ fn schema_revision_is_the_same_everywhere() -> Result<()> {
         "the upgrade accepts what the tests try"
     );
     ensure!(
-        upgradable()?.is_sorted_by_key(|release| release.revision)
+        upgradable()?.is_sorted_by_key(|release| (version(release.name), release.revision))
             && revision >= vec![newest()?.revision],
         "the list is out of order"
     );

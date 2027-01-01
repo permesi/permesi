@@ -9,16 +9,16 @@ use anyhow::{Context, Result, ensure};
 use sqlx::{AssertSqlSafe, PgConnection};
 use std::{fmt::Write as _, path::Path};
 
-/// What rows of older releases hold in the columns that came later, as JSON.
+/// What a row of an older release holds in the columns that came later, as SQL over that row.
 /// Every other new column has to be null.
 const ADDED: &[(&str, &str)] = &[
-    ("identity_provider_audit_log.action", "\"change\""),
+    ("identity_provider_audit_log.action", "'change'"),
     ("identity_providers.company_hours", "24"),
-    ("identity_providers.new_people", "\"nobody\""),
+    ("identity_providers.new_people", "'nobody'"),
     ("oauth_authorization_requests.provider_hint_used", "false"),
     (
         "oauth_clients.auth_method",
-        "\"client_secret_basic\" \"none\"",
+        "CASE client_type WHEN 'public' THEN 'none' WHEN 'confidential' THEN 'client_secret_basic' END",
     ),
     ("provider_exchanges.human", "false"),
     ("user_mfa_bootstrap_sessions.from_origin", "false"),
@@ -64,19 +64,20 @@ impl Stored {
                 continue;
             };
             for column in columns.iter().filter(|column| !known.contains(column)) {
-                let held: String = sqlx::query_scalar(AssertSqlSafe(format!(
-                "SELECT coalesce(string_agg(DISTINCT coalesce(to_jsonb(\"{column}\")::text, 'null'), ' '), '') FROM \"{table}\""
-            )))
-            .fetch_one(&mut *admin)
-            .await?;
                 let name = format!("{table}.{column}");
                 let intended = ADDED
                     .iter()
                     .find(|(added, _)| *added == name)
-                    .map_or("null", |(_, value)| value);
+                    .map_or("NULL", |(_, value)| value);
+                let others: Vec<String> = sqlx::query_scalar(AssertSqlSafe(format!(
+                    "SELECT to_jsonb(held)::text FROM \"{table}\" AS held
+                     WHERE \"{column}\"::text IS DISTINCT FROM ({intended})::text"
+                )))
+                .fetch_all(&mut *admin)
+                .await?;
                 ensure!(
-                    held == intended,
-                    "old rows hold {held} in {name} instead of {intended}"
+                    others.is_empty(),
+                    "{name} should be {intended} in the old rows {others:?}"
                 );
             }
         }
