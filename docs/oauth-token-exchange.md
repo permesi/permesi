@@ -166,13 +166,13 @@ them isn't assigned to it.
 
 | Answer | When |
 | --- | --- |
-| `401 invalid_client` | Unknown machine, a wrong, ended or expired secret, a stopped machine, a paused application. The answer doesn't say which; the log names the machine and the reason |
+| `401 invalid_client` | Unknown machine, a wrong, ended or expired secret, a stopped machine, a paused application. The answer doesn't say which. The log names the machine and the reason, but says nothing about an ID that no machine has or a secret of the wrong form |
 | `400 unauthorized_client` | A client of people asks for this grant |
 | `400 invalid_scope` | No scope, one that isn't assigned, or a protocol scope such as `openid` |
 | `400 invalid_request` | An input of another grant, or two ways to authenticate |
 | `400 invalid_client` | The secret is in the form. Only the `Authorization` header is accepted |
 | `429 temporarily_unavailable` | A budget is used up; `Retry-After` has the seconds |
-| `503 temporarily_unavailable` | PostgreSQL or OpenBao doesn't answer |
+| `503 temporarily_unavailable` | PostgreSQL or OpenBao doesn't answer, or no version of the signing key [may sign yet](ending-access.md#if-the-signing-key-leaks) |
 
 Each step protects the next:
 

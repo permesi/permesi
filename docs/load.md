@@ -45,7 +45,7 @@ other people. The command cannot be pointed at one.
 as in `token`, do their steps alone, while 1,000 [machines](machine-identities.md) renew their tokens in the same second,
 and during three floods: 200 wrong machine secrets a second, 32 connections that send wrong secrets as fast as they are
 answered, and the same for a page that doesn't exist. The last one shows what any flood costs on the computer. Every
-machine and connection has an address of its own. Three rounds and one more renewal behind a single address take about
+machine and every connection with a secret has an address of its own; the one for the page sends none. Three rounds and one more renewal behind a single address take about
 15 minutes.
 
 These settings differ from the defaults, because all requests come from one address: 100,000 attempts for sign-ins and
@@ -97,14 +97,16 @@ in three rounds. Other work ran on the computer, so compare only the numbers of 
 No step was refused and none failed. The slowest 1% of password sign-ins took 100 to 174 ms alone, 114 to 164 ms beside the
 1,000 machines and 120 to 160 ms in the flood of secrets.
 
-- **1,000 machines at once are hardly noticed.** Half had a token after 8 to 17 seconds and all after 34 to 69, because
-  one replica answers 128 of their requests a second. Behind one address, where that is 16 a second, half had one after
+- **1,000 machines at once are hardly noticed.** Half had a token after 8 to 17 seconds and all after 34 to 69, although
+  one replica answers 128 of their requests a second and would need 8 seconds. The rest are mostly the pauses of the
+  clients, which double after each refusal. Behind one address, where that is 16 a second, half had one after
   2 minutes and all after 5 and a half.
 - **The budget holds.** A replica compares about 130 machine secrets a second, however many arrive. At 200 a second that
   cost nothing that stands out from the noise.
 - **Refusing thousands of requests a second still takes processor time**, here up to a third of the sign-ins and up to
-  two fifths of the token exchanges. About half of that is the price of any flood on this computer, which also sends it.
-  A limit in front of Permesi helps. Fewer places for machines would not, because the same checks cost nothing visible
-  at 200 a second.
+  two fifths of the token exchanges. A missing page cost between nothing and 73% of that, on average 44% for both kinds
+  of sign-in and 57% for the exchanges. That is the price of any flood on this computer, which also sends it. A limit in
+  front of Permesi helps. Fewer places for machines would not, because the same checks cost nothing visible at 200 a
+  second.
 
 These numbers say nothing about several computers, a slow network, or a database far away.

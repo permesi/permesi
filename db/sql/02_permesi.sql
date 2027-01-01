@@ -668,7 +668,7 @@ ALTER TABLE oauth_clients DROP CONSTRAINT IF EXISTS oauth_clients_auth_method_ch
 ALTER TABLE oauth_clients ADD CONSTRAINT oauth_clients_auth_method_check CHECK (
     auth_method IN ('none', 'client_secret_basic') AND (auth_method = 'none') = (client_type = 'public'));
 
--- Permesi 0.7.6 does not know the column and still has to be able to add clients after a rollback.
+-- Permesi up to 0.7.7 does not know the column and still has to be able to add clients after a rollback.
 CREATE OR REPLACE FUNCTION fill_oauth_client_auth_method() RETURNS TRIGGER
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
 BEGIN
