@@ -272,6 +272,7 @@ To upgrade:
    WHERE jobname IN ('permesi_cleanup_expired_tokens', 'genesis_tokens_rollover');
    ```
 
+   The jobs of a further instance have its name in front, such as `second_permesi_cleanup_expired_tokens`.
    Set `suspend: true` on a Kubernetes CronJob.
 3. Stop every Permesi and Genesis replica. Nobody can sign in until step 6.
 4. Back up both databases, the roles and OpenBao, and try the backup: restore it on another server as in
