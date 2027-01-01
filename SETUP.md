@@ -299,6 +299,9 @@ To upgrade:
    SELECT cron.alter_job(jobid, active := true) FROM cron.job WHERE jobid IN (<numbers>);
    ```
 
+If something fails on the way, keep visitors out and the jobs paused until one version works again, the new or
+the old one.
+
 Each database is upgraded on its own. Its schema and revision are committed together, after the result
 was checked, so a failed upgrade leaves that database as it was. One exception: if the connection was
 lost at the very end, the upgrade may be done although `psql` failed. Connect again and run
@@ -328,6 +331,9 @@ harm. If you cannot fix it now:
 - **Genesis failed, Permesi worked.** Do not start the old Permesi on the new database: it would start, but
   nobody tested that. Restore the Permesi database from the backup first, then start the old version of
   both.
+
+Start the old version with its old settings and its web application, sign in, and only then let visitors in
+and start again what you paused. The lists in the next part apply here too.
 
 #### Going back
 
