@@ -349,7 +349,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y socat
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          scripts/fetch-upgrade-releases
+          scripts/fetch-upgrade-releases newest
           candidate=localhost/permesi-candidate
           python3 -B scripts/rehearse-upgrade-and-restore.py \
             "$candidate/permesi:$GITHUB_SHA" "$candidate/genesis:$GITHUB_SHA" "$candidate/web:$GITHUB_SHA"

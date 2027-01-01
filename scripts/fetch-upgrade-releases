@@ -1,8 +1,40 @@
 #!/usr/bin/env bash
 # Fetches the tags of the releases that the upgrade tests install, as their list names them.
+#
+#   scripts/fetch-upgrade-releases                 every release of the list
+#   scripts/fetch-upgrade-releases 0.7.0 newest    only these; "newest" is the last one of the list
+#
+# They come from the remote "origin". A fork often has no tags: name another remote or an address in
+# UPGRADE_RELEASES_REMOTE then, for example https://github.com/permesi/permesi.git.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 list="${root}/services/permesi/tests/integration_server/upgrade/releases.txt"
-mapfile -t tags < <(sed -nE 's#^([0-9]+\.[0-9]+\.[0-9]+) .*#refs/tags/\1:refs/tags/\1#p' "$list")
-((${#tags[@]} > 0)) || { echo "${list} names no release" >&2; exit 1; }
-git -C "$root" fetch --depth 1 origin "${tags[@]}"
+remote="${UPGRADE_RELEASES_REMOTE:-origin}"
+mapfile -t known < <(sed -nE 's#^([0-9]+\.[0-9]+\.[0-9]+) .*#\1#p' "$list")
+((${#known[@]} > 0)) || { echo "${list} names no release" >&2; exit 1; }
+
+wanted=()
+for name in "${@:-${known[@]}}"; do
+    [[ "$name" != newest ]] || name="${known[-1]}"
+    [[ " ${known[*]} " == *" ${name} "* ]] || { echo "${list} has no release ${name}" >&2; exit 1; }
+    wanted+=("$name")
+done
+
+found="$(git -C "$root" ls-remote --tags "$remote" "${wanted[@]/#/refs/tags/}")" || {
+    echo "Cannot read the tags of ${remote}. UPGRADE_RELEASES_REMOTE names another remote." >&2
+    exit 1
+}
+missing=()
+for name in "${wanted[@]}"; do
+    grep -q "refs/tags/${name}\$" <<<"$found" || missing+=("$name")
+done
+if ((${#missing[@]} > 0)); then
+    echo "${remote} has no tag for ${missing[*]}, which a fork often lacks." >&2
+    echo "Set UPGRADE_RELEASES_REMOTE=https://github.com/permesi/permesi.git and run this again." >&2
+    exit 1
+fi
+refs=()
+for name in "${wanted[@]}"; do
+    refs+=("refs/tags/${name}:refs/tags/${name}")
+done
+git -C "$root" fetch --depth 1 "$remote" "${refs[@]}"
