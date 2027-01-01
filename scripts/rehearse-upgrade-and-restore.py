@@ -11,8 +11,8 @@ Usage: rehearse-upgrade-and-restore.py <permesi image> <genesis image> <web imag
 2. Stop Permesi, upgrade the database with the shipped script, start the given images. The same
    password and the same passkey must still sign in, and a wrong password must not.
 3. Queue a mail while the relay is down and see the backlog in the metrics. Back up PostgreSQL
-   and OpenBao, destroy both, restore them into empty servers. Sign in both ways again, and
-   receive and use the mail that was queued before the disaster.
+   and OpenBao, destroy both, restore them into empty servers. The waiting mail is cancelled. Sign in
+   both ways again, and use a password reset that is asked for now.
 4. Take the database login away from OpenBao and see Permesi stop with an error.
 
 Everything runs in one podman pod, so the servers talk over loopback, and is removed at the end.
@@ -57,6 +57,10 @@ SELECT sha256('rehearsal'), uuidv4(), uuidv4(), id, uuidv4(), uuidv4(), ARRAY[uu
     ARRAY['offline_access', 'openid'], 'rehearsal', 'rehearsal', now(), now(), now() + INTERVAL '30 days', 86400
 FROM users LIMIT 1;
 """
+# Who can connect to which database.
+CONNECT = """SELECT string_agg(concat_ws(' ', datname, rolname), ', ' ORDER BY datname, rolname)
+FROM pg_database, pg_roles WHERE has_database_privilege(pg_roles.oid, pg_database.oid, 'CONNECT')
+    AND datname <> 'template0' AND rolname ~ '^(openbao_)?(permesi|genesis)(_runtime)?$'"""
 
 
 def recipe(name):
@@ -364,6 +368,7 @@ server {{
 
     def backup(self):
         """Take the two backups that recovery needs, plus the unseal key kept elsewhere."""
+        self.connect = self.psql("-c", CONNECT)
         self.dump("pg_dumpall", "--globals-only", "-f", "/backup/roles.sql")
         for name in ("permesi", "genesis"):
             self.dump("pg_dump", "--format=custom", "-f", f"/backup/{name}.dump", name)
@@ -397,12 +402,18 @@ server {{
         self.psql(text=roles)
         for name in ("permesi", "genesis"):
             self.dump("pg_restore", "--exit-on-error", "-d", "postgres", "--create", f"/backup/{name}.dump")
+        # As in docs/backup-recovery.md: neither the dumps nor the roles have the rights of these two.
+        self.psql(text="""REVOKE CONNECT ON DATABASE postgres, template1 FROM PUBLIC;
+            GRANT CONNECT ON DATABASE postgres TO openbao_permesi, openbao_genesis;""")
+        assert self.psql("-c", CONNECT) == self.connect, "other roles can connect than before"
         self.psql(database="permesi", text=REFRESH_FAMILY)
-        live = "SELECT (SELECT count(*) FROM user_sessions), (SELECT count(*) FROM oauth_refresh_families WHERE revoked_at IS NULL)"
+        live = ("SELECT (SELECT count(*) FROM user_sessions), (SELECT count(*) FROM email_outbox WHERE status = 'pending'), "
+                "(SELECT count(*) FROM password_reset_tokens WHERE consumed_at IS NULL), "
+                "(SELECT count(*) FROM oauth_refresh_families WHERE revoked_at IS NULL)")
         before = self.psql("-c", live, database="permesi").strip()
         self.psql("-f", "/new/after_restore.sql", user=OWNER, database="permesi")
         after = self.psql("-c", live, database="permesi").strip()
-        assert not before.startswith("0|") and before.endswith("|1") and after == "0|0", (before, after)
+        assert "0" not in before.split("|") and after == "0|0|0|0", (before, after)
 
     def metric(self, name):
         """Read one value from the mail metrics."""
@@ -487,10 +498,12 @@ server {{
             step("PostgreSQL and OpenBao were destroyed and restored from their backups")
             for name in ("password", "passkey"):
                 take(name)
+            # The one asked for before the disaster was cancelled, so this can only be the new one.
+            take("ask-reset")
             take("reset")
             take("password")
             until(lambda: self.metric("permesi_email_pending_depth") == 0, "the empty queue")
-            step("after the restore: both sign in, and the mail queued before the disaster arrived and works")
+            step("after the restore: both sign in, and a newly requested password reset arrives and works")
 
             self.bao("PUT", "sys/leases/revoke-prefix/database/creds/permesi", {"sync": True})
             run("podman", "wait", f"{POD}-permesi")

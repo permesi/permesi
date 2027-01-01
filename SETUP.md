@@ -278,7 +278,7 @@ To upgrade:
    [backup and recovery](docs/backup-recovery.md#on-new-servers). A backup that was never
    restored may be none.
 5. Run each upgrade as the role that owns the tables, with its password in a `PGPASSFILE`. If OpenBao replaced the
-   passwords, nobody knows them: [log in as the owner](#log-in-as-the-owner) in another way.
+   passwords, nobody knows them: [log in as the owner](#log-in-as-the-owner) in another way, and run these two scripts there.
 
    ```sh
    psql -X -w "host=<host> port=<port> dbname=permesi user=openbao_permesi sslmode=verify-full" \
@@ -353,11 +353,12 @@ OpenBao and how to spare other instances on the same servers.
 #### Log in as the owner
 
 After `bao write -f database/rotate-root/…` only OpenBao knows the passwords of `openbao_permesi` and
-`openbao_genesis`. The first two ways work for both databases, for the upgrade and for
-[`after_restore.sql`](docs/backup-recovery.md#restoring).
+`openbao_genesis`. Here is how to log in without them. **Which script to run is said where you come from**: in the
+commands below, put its name where it says `<script>`. Keep Permesi and Genesis stopped until you are done.
 
 **On the database server**, without any password. The system user `postgres` may log in as the owners through the
-Unix socket. If `pg_cron` runs the cleanup, you have these lines already. Otherwise put them in once:
+Unix socket. Put these lines in once. If you have the ones for `pg_cron` already, only add the names with `_aside`,
+which [going back](docs/backup-recovery.md#in-place) needs:
 
 ```text
 # at the end of pg_ident.conf
@@ -370,27 +371,35 @@ local  genesis,genesis_aside  openbao_genesis  peer  map=cronmap
 ```
 
 `SHOW ident_file` and `SHOW hba_file` name the files. A reload is enough:
-`sudo -u postgres psql -c 'SELECT pg_reload_conf()'`. Copy the whole `db/sql` directory to a place that `postgres`
-can read, which a home directory often is not:
+`sudo -u postgres psql -c 'SELECT pg_reload_conf()'`. Then, in the directory of the release, copy the scripts to a new
+place that `postgres` can read, and run the one you need. For Genesis use `openbao_genesis` and `genesis`:
 
 ```sh
-sudo cp -r db/sql /var/lib/permesi-sql && sudo chmod -R u=rwX,go=rX /var/lib/permesi-sql
-cd /
-sudo -u postgres psql -X -U openbao_permesi -d permesi -f /var/lib/permesi-sql/upgrade_permesi.sql
-sudo -u postgres psql -X -U openbao_genesis -d genesis -f /var/lib/permesi-sql/upgrade_genesis.sql
+SQL=$(sudo -u postgres mktemp -d) && sudo cp -r db/sql/. "$SQL" && sudo chown -R postgres "$SQL"
+sudo -u postgres psql -X -U openbao_permesi -d permesi -f "$SQL/<script>"
 ```
 
 **Without access to the server**, for example with a managed database, use a temporary password. Do this once for
 `openbao_permesi` with `permesi`, and once for `openbao_genesis` with `genesis`:
 
-1. As the administrator, in the database `postgres`. `\password` asks for the new one:
+1. Check that you reach the right OpenBao and may do the later steps. A
+   [second instance](docs/second-instance.md) also needs `BAO_NAMESPACE`. The first command must show this database and
+   owner, the other two `root`, or a list with `update`. Otherwise stop here:
+
+   ```sh
+   bao read database/config/permesi
+   bao token capabilities database/config/permesi
+   bao token capabilities database/rotate-root/permesi
+   ```
+
+2. As the administrator, in the database `postgres`. `\password` asks for the new one. Keep it until step 5 is done:
 
    ```sql
    SET password_encryption = 'scram-sha-256';
    \password openbao_permesi
    ```
 
-2. Tell OpenBao right away, or it can't issue logins any more. Its other settings stay:
+3. Tell OpenBao right away. Its other settings stay:
 
    ```bash
    IFS= read -rsp 'Temporary password: ' NEW; echo
@@ -398,13 +407,16 @@ sudo -u postgres psql -X -U openbao_genesis -d genesis -f /var/lib/permesi-sql/u
    unset NEW
    ```
 
-3. Run the upgrade of this database with that password.
-4. Let OpenBao replace it with one that only it knows, and check that it can still issue a login:
+   **If this fails**, OpenBao can't issue logins for now. Keep the password, fix the cause and repeat this step.
+4. Run the script with that password.
+5. Let OpenBao replace it with one that only it knows, and check that it can still issue a login:
 
    ```sh
    bao write -f database/rotate-root/permesi
    bao read -field=username database/creds/permesi
    ```
+
+   If the first command fails, the temporary password still works. Repeat it before you start the services.
 
 **On Kubernetes**, OpenBao can also issue a login for the database of Permesi, as follows. After a restore it works
 only if the backup was made after `separate_owner.sql`.

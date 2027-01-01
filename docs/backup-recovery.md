@@ -47,22 +47,34 @@ databases and owners; those of a [second instance](second-instance.md) have its 
    - [On new servers](#on-new-servers), if the old ones are lost.
    - [In place](#in-place), to go back. Always choose this if another instance or program uses the same PostgreSQL or
      OpenBao: the roles and the OpenBao snapshot cover all of them and would take the others back too.
-3. End all sign-ins, because the backup also brings back those that were ended since: browser sessions and the refresh
-   tokens of applications. [Log in as the owner](../SETUP.md#log-in-as-the-owner), not as the administrator: the tables
-   could run code of their owner with the rights of whoever changes them.
+3. End what the backup brings back although it was ended or used since: sign-ins, and links that work once, such as those
+   in mails for a new password or to confirm an address. Mails with such a link that still wait are cancelled. Run only
+   this script, **not an upgrade**. It works for every release since 0.7.0:
 
    ```sh
-   psql -X -U openbao_permesi -d permesi -f db/sql/after_restore.sql
+   psql -X -w "host=<host> port=<port> dbname=permesi user=openbao_permesi sslmode=verify-full" \
+     -f db/sql/after_restore.sql
    ```
 
-   The file of this version also works for a backup of an older one. Access tokens that applications already hold stay
-   valid until they expire, 5 minutes by default.
+   If you don't know the password, [log in as the owner](../SETUP.md#log-in-as-the-owner) in another way, and put
+   `after_restore.sql` where it says `<script>`. Don't use the administrator: the tables could run code of their owner with
+   the rights of whoever changes them. Then look which version the databases have, each in its own:
+
+   ```sql
+   SELECT max(revision) FROM schema_revisions;
+   ```
+
+   Permesi 0.7.0 has revision 3, 0.7.1 has 4, and so on until 10 for 0.7.7 and 11 for this version. Genesis has 1, and
+   no such table before 0.7.2. If it is another version than the one you start next, restore again.
+
+   Access tokens that applications already hold stay valid until they expire, 5 minutes by default. Recovery codes used
+   since the backup work again; ask people who used one to make new ones.
 4. Start the mail relay, then Genesis, Permesi and the web application of the version that made the backup, with the
    settings of that time. Visitors are still kept out.
 5. Do again what was deleted, blocked or withdrawn [since the backup](#what-changed-since-the-backup).
 6. Sign in with a password and with a passkey, and request a password reset to see mail arrive.
-7. Let visitors in, and start the jobs that you wrote down. Jobs of `pg_cron` are in no dump; on new servers
-   [create them again](../SETUP.md#pg_cron-setup-one-time). Start the script that removes old key versions only when you are
+7. Let visitors in, and tell those who wait for a mail to ask for a new one. Start the jobs that you wrote down. Jobs of
+   `pg_cron` are in no dump; on new servers [create them again](../SETUP.md#pg_cron-setup-one-time). Start the script that removes old key versions only when you are
    sure that you keep this state: the other one may need a version that it deletes.
 
 ### On new servers
@@ -83,6 +95,14 @@ databases and owners; those of a [second instance](second-instance.md) have its 
    grep -vE '^(CREATE|ALTER) ROLE postgres[ ;]' roles.sql | psql -X -v ON_ERROR_STOP=1 -d postgres
    pg_restore --exit-on-error --create -d postgres permesi.dump
    pg_restore --exit-on-error --create -d postgres genesis.dump
+   ```
+
+3. The dumps don't contain who may connect to `postgres` and `template1`. Set it again as `00_init.sql` does, as the
+   administrator. If this server has more pairs, name all their owners:
+
+   ```sql
+   REVOKE CONNECT ON DATABASE postgres, template1 FROM PUBLIC;
+   GRANT CONNECT ON DATABASE postgres TO openbao_permesi, openbao_genesis;
    ```
 
 If OpenBao changed the password of an owner between the two backups, its login fails. Set
