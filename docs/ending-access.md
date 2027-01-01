@@ -27,9 +27,13 @@ Your API needs a client of its own: a **confidential** client in the same applic
 It does not need a return address or scopes. Browser and device apps cannot ask, because they have no secret.
 
 ```sh
-curl -u "$API_CLIENT_ID:$API_CLIENT_SECRET" \
-  --data-urlencode "token=$ACCESS_TOKEN" https://auth.example.com/introspect
+printf 'user = "%s:%s"\ndata-urlencode = "token=%s"\n' \
+  "$API_CLIENT_ID" "$(cat api-client-secret)" "$ACCESS_TOKEN" |
+  curl --config - https://auth.example.com/introspect
 ```
+
+The secret is in a file that only your API can read. It and the token reach curl through its input, because other
+people on the computer can read the arguments of a program.
 
 A token that counts:
 

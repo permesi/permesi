@@ -142,9 +142,15 @@ A [machine](applications.md#machines) asks for a token for itself with the clien
 [RFC 6749, 4.4](https://www.rfc-editor.org/rfc/rfc6749.html#section-4.4). Its ID is the client ID:
 
 ```sh
-curl -u "$MACHINE_ID:$MACHINE_SECRET" -d grant_type=client_credentials \
-  --data-urlencode "scope=metrics:write" https://auth.example.com/token
+printf 'user = "%s:%s"\n' "$MACHINE_ID" "$(cat permesi-secret)" |
+  curl --config - \
+  --data grant_type=client_credentials \
+  --data-urlencode scope=metrics:write \
+  https://auth.example.com/token
 ```
+
+The secret is in a file that only the program can read. It reaches curl through its input, because other people on the
+computer can read the arguments of a program.
 
 ```json
 {"access_token": "…", "token_type": "Bearer", "expires_in": 274, "scope": "metrics:write"}
