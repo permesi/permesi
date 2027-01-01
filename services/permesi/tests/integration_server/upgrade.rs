@@ -1094,7 +1094,7 @@ async fn genesis_drift_is_refused(
         (
             "ALTER TABLE clients RENAME TO aside",
             "ALTER TABLE aside RENAME TO clients",
-            "missing or different: clients.id smallint, clients.name text",
+            "missing or different: clients.id smallint NOT NULL IDENTITY, clients.name text NOT NULL",
         ),
         (
             "ALTER TABLE tokens RENAME TO aside",
@@ -1109,7 +1109,30 @@ async fn genesis_drift_is_refused(
         (
             "ALTER TABLE clients ALTER COLUMN name TYPE varchar(99)",
             "ALTER TABLE clients ALTER COLUMN name TYPE text",
-            "missing or different: clients.name text. Restore",
+            "missing or different: clients.name text NOT NULL. Restore",
+        ),
+        (
+            "ALTER TABLE tokens ALTER COLUMN created_at DROP DEFAULT",
+            "ALTER TABLE tokens ALTER COLUMN created_at SET DEFAULT now()",
+            "tokens.created_at timestamp with time zone NOT NULL DEFAULT now(). Restore",
+        ),
+        (
+            "ALTER TABLE clients ALTER COLUMN is_reserved DROP NOT NULL",
+            "ALTER TABLE clients ALTER COLUMN is_reserved SET NOT NULL",
+            "clients.is_reserved boolean NOT NULL DEFAULT true. Restore",
+        ),
+        (
+            "ALTER TABLE tokens RENAME TO aside;
+             CREATE TABLE tokens (LIKE aside INCLUDING DEFAULTS) PARTITION BY RANGE (id);
+             ALTER TABLE tokens OWNER TO openbao_genesis",
+            "DROP TABLE tokens; ALTER TABLE aside RENAME TO tokens",
+            "is not divided by created_at",
+        ),
+        // A rule of the operator that the service does not know. Only a real receipt shows it.
+        (
+            "ALTER TABLE tokens ADD CONSTRAINT extra CHECK (metadata IS NOT NULL) NOT VALID",
+            "ALTER TABLE tokens DROP CONSTRAINT extra",
+            "Genesis could not store a receipt",
         ),
         (
             "ALTER TABLE clients DROP CONSTRAINT clients_uuid_key",

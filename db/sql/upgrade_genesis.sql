@@ -66,19 +66,37 @@ BEGIN
         END IF;
     END IF;
     -- No release has other ones so far. The schema file would create a missing table again, empty, and
-    -- leave a wrong one as it is. What an operator added is no reason to refuse.
-    SELECT string_agg(expected, ', ' ORDER BY place) INTO missing FROM unnest(ARRAY[
-            'clients.id smallint', 'clients.name text', 'clients.uuid uuid', 'clients.is_reserved boolean',
-            'tokens.id uuid', 'tokens.client_id smallint', 'tokens.created_at timestamp with time zone',
-            'tokens.ip_address inet', 'tokens.country character(2)', 'tokens.user_agent text',
-            'tokens.metadata jsonb']) WITH ORDINALITY AS known(expected, place)
+    -- leave a wrong one as it is. Genesis leaves out what has a default, so a lost one would stop it.
+    -- What an operator added is no reason to refuse.
+    SELECT string_agg(concat_ws(' ', expected.relation||'.'||expected.name, type, required, standard), ', ' ORDER BY place)
+        INTO missing
+        FROM (VALUES
+            (1, 'clients', 'id', 'smallint', 'NOT NULL', 'IDENTITY'),
+            (2, 'clients', 'name', 'text', 'NOT NULL', NULL),
+            (3, 'clients', 'uuid', 'uuid', NULL, 'DEFAULT uuidv7()'),
+            (4, 'clients', 'is_reserved', 'boolean', 'NOT NULL', 'DEFAULT true'),
+            (5, 'tokens', 'id', 'uuid', 'NOT NULL', 'DEFAULT uuidv7()'),
+            (6, 'tokens', 'client_id', 'smallint', 'NOT NULL', NULL),
+            (7, 'tokens', 'created_at', 'timestamp with time zone', 'NOT NULL', 'DEFAULT now()'),
+            (8, 'tokens', 'ip_address', 'inet', NULL, NULL),
+            (9, 'tokens', 'country', 'character(2)', NULL, NULL),
+            (10, 'tokens', 'user_agent', 'text', NULL, NULL),
+            (11, 'tokens', 'metadata', 'jsonb', NULL, NULL)
+        ) AS expected (place, relation, name, type, required, standard)
         WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_class c JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
-            WHERE c.oid = to_regclass('public.'||split_part(expected, '.', 1))
-                AND c.relkind = CASE c.relname WHEN 'tokens' THEN 'p' ELSE 'r' END
-                AND a.attnum > 0 AND NOT a.attisdropped
-                AND format('%s.%s %s', c.relname, a.attname, format_type(a.atttypid, a.atttypmod)) = expected);
+            LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+            WHERE c.oid = to_regclass('public.'||expected.relation)
+                AND c.relkind = CASE expected.relation WHEN 'tokens' THEN 'p' ELSE 'r' END
+                AND a.attname = expected.name AND a.attnum > 0 AND NOT a.attisdropped
+                AND format_type(a.atttypid, a.atttypmod) = expected.type
+                AND (required IS NULL OR a.attnotnull)
+                AND (standard IS NULL OR standard = CASE WHEN a.attidentity <> '' THEN 'IDENTITY'
+                    ELSE 'DEFAULT '||pg_get_expr(d.adbin, d.adrelid) END));
     IF missing IS NOT NULL THEN
         RAISE EXCEPTION 'The schema of this database is not the one of Genesis, these columns are missing or different: %. Restore the backup, nothing was changed', missing;
+    END IF;
+    IF pg_get_partkeydef('public.tokens'::regclass) <> 'RANGE (created_at)' THEN
+        RAISE EXCEPTION 'The table tokens of this database is not divided by created_at as the one of Genesis. Restore the backup, nothing was changed';
     END IF;
 END $$;
 \ir 01_genesis.sql

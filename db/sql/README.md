@@ -23,7 +23,7 @@
   upgrade act as that role where it exists.
 - `cleanup_role.sql` — optional and once per database: a role that may only run the daily cleanup, for a
   scheduler other than `pg_cron`; see [SETUP.md](../../SETUP.md#daily-cleanup-without-pg_cron).
-- `verify_genesis.sql` — read-only check of the Genesis schema; the upgrade and `check.sql` run it.
+- `verify_genesis.sql` — check of the Genesis schema, which also stores one receipt as the service and undoes it; the upgrade and `check.sql` run it.
 - `after_restore.sql` — ends every sign-in that a restored backup brought back; see
   [backup and recovery](../../docs/backup-recovery.md).
 - `bootstrap_ownership.sql` — bounded application-object ownership transfer and runtime-role checks.

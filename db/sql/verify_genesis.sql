@@ -1,7 +1,8 @@
--- Genesis schema verification. It only reads, so it can run at any time as the schema owner, also
+-- Genesis schema verification. It keeps nothing, so it can run at any time as the schema owner, also
 -- while Genesis is serving.
 --
--- The revision is the only row it reads. With `catalog_only` set it looks at system catalogs only.
+-- It reads the revision, and stores one receipt with the rights of the service, which it undoes. With
+-- `catalog_only` set it looks at system catalogs only.
 
 \if :{?catalog_only}
 \else
@@ -57,3 +58,28 @@ BEGIN
         END IF;
     END LOOP;
 END $$;
+
+\if :{?catalog_only}
+\else
+-- What Genesis does for every token, with no more rights than it has. The exception undoes the rows
+-- and the role. The client has a number of its own, so that the sequence doesn't move.
+DO $$
+DECLARE
+    runtime TEXT := COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)genesis$'),'')
+        ||'genesis_runtime';
+    client UUID;
+    receipt UUID;
+BEGIN
+    INSERT INTO public.clients (id, name, is_reserved) OVERRIDING SYSTEM VALUE
+        SELECT LEAST(min(id), 0) - 1, 'verification', false FROM public.clients RETURNING uuid INTO client;
+    EXECUTE pg_catalog.format('SET LOCAL ROLE %I', runtime);
+    INSERT INTO public.tokens (client_id, ip_address, country, user_agent)
+        SELECT id, '192.0.2.1', 'ZZ', 'verification' FROM public.clients WHERE uuid = client AND NOT is_reserved
+        RETURNING id INTO STRICT receipt;
+    RAISE EXCEPTION USING ERRCODE = 'PV001', MESSAGE = 'undo';
+EXCEPTION
+    WHEN SQLSTATE 'PV001' THEN NULL;
+    WHEN OTHERS THEN
+        RAISE EXCEPTION 'Genesis could not store a receipt: %', SQLERRM;
+END $$;
+\endif
