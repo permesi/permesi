@@ -2,7 +2,7 @@
 
 Releases before 0.7.0 are described on the [releases page](https://github.com/permesi/permesi/releases).
 
-## Unreleased
+## [0.7.8] - 2027-01-01
 
 **Apply the SQL before starting the new Permesi.** Stop every replica and run `db/sql/upgrade_permesi.sql` as
 `openbao_permesi`. Permesi needs revision 11 to start. **You can come from any release since 0.7.0** and skip the ones in
