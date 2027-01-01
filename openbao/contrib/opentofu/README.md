@@ -238,6 +238,9 @@ bao write pki-int/issue/genesis-bootstrap \
 
 The requested names must be allowed by the PKI role: the defaults are `auth.permesi.localhost` and `genesis.permesi.localhost`. Set `permesi_dns_sans` and `genesis_dns_sans` to your production names, and the PKI and cert-auth roles follow.
 
+Omit the `cache` block, even an empty one: the services renew their own database
+leases, and Agent can otherwise return a login already revoked on the server.
+
 The systemd units for these Agents are in the same places. Copy them to `/etc/systemd/system`, under the names that
 the service units require: `openbao-agent-permesi.service` and `openbao-agent-genesis.service`. The packages of
 Permesi and Genesis create the system users `permesi` and `genesis`; when you install from an archive instead, run

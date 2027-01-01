@@ -40,8 +40,6 @@ listener "unix" {
   tls_disable = true
 }
 
-cache {}
-
 template {
   destination = "/run/genesis/tls.bundle.pem"
   perms = "0640"

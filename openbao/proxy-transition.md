@@ -23,8 +23,8 @@ Read **2027-01-01**, OpenBao docs marked **2.7.x**:
   uses `use_auto_auth_token = true` for requests without a token. An explicit
   token wins; `"force"` is different. This is not client authentication.
 - [Caching](https://openbao.org/docs/agent-and-proxy/proxy/caching/) is **off
-  by default**. Even `cache {}` turns it on, as in both `contrib/openbao-agent`
-  examples. Proxy then reuses eligible leased responses and manages renewals.
+  by default**. Even `cache {}` turns it on.
+  Proxy then reuses eligible leased responses and manages renewals.
   It can miss revocation made directly at the server. Omit the block so the
   services get fresh database credentials and manage their leases themselves.
 - [Cert auto-auth](https://openbao.org/docs/agent-and-proxy/autoauth/methods/cert/)
@@ -55,7 +55,7 @@ Separate disposable trials used the same schema and policies but a native
 connections to `/health`. Each split pair had independent auto-auth. AppRole
 used separate single-use wrapped inputs delivered at launch, not the production
 issuer loop. Cert used the service DNS SAN and bootstrap role, with
-`reload = true` and no file sink. Agent alone used the example
+`reload = true` and no file sink. Agent alone used the previous examples'
 cache for cert; the split setup and both AppRole setups omitted it.
 
 | Observation | Agent alone | Proxy + template Agent |

@@ -81,8 +81,7 @@ impl Materials {
             "token_max_ttl": TOKEN_MAX_TTL,
         });
         let role = format!("{service}-agent");
-        // With a cache, a restarted service gets its previous lease back while the token
-        // is unchanged. The documented cert setup has one; the Helm charts do not.
+        // Keep the cert restart case covering older installations that cache leases.
         let (login, cache) = match self.tls {
             Some(tls) => (cert(openbao, tls, &role, &token).await?, "cache {}"),
             None if self.method == AgentAuth::Kubernetes => {

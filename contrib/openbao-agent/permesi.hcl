@@ -36,8 +36,6 @@ listener "unix" {
   tls_disable = true
 }
 
-cache {}
-
 template {
   destination = "/run/permesi/tls.bundle.pem"
   # Note: set to 0640 or 0600 to protect the private key.
