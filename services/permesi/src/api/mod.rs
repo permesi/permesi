@@ -441,7 +441,7 @@ fn initialize_mfa(required: bool, pepper: Vec<u8>) -> Result<auth::mfa::MfaConfi
 
 /// The revision `db/sql/02_permesi.sql` records. Raise both with the first schema change after
 /// a release.
-const SCHEMA_REVISION: i32 = 11;
+const SCHEMA_REVISION: i32 = 12;
 
 /// Refuses a database that lacks what this version writes to. Otherwise the service would
 /// report ready and then fail every application change, user deletion and avatar upload.
@@ -468,6 +468,8 @@ async fn check_schema(pool: &sqlx::PgPool) -> Result<()> {
                 AND attname='address' AND NOT attisdropped)
             AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.user_sessions')
                 AND attname='local_auth_at' AND NOT attisdropped)
+            AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.user_sessions')
+                AND attname='proved_at' AND NOT attisdropped)
             AND EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.totp_credentials')
                 AND attname='locked_until' AND NOT attisdropped)
             AND EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.user_avatars')

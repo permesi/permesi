@@ -64,7 +64,7 @@ databases and owners; those of a [second instance](second-instance.md) have its 
    SELECT max(revision) FROM schema_revisions;
    ```
 
-   Permesi 0.7.0 has revision 3, 0.7.1 has 4, and so on until 10 for 0.7.7 and 11 for this version. Genesis has 1, and
+   Permesi 0.7.0 has revision 3, 0.7.1 has 4, and so on until 11 for 0.7.8 and 12 for this version. Genesis has 1, and
    no such table before 0.7.2. If it is another version than the one you start next, restore again.
 
    Access tokens that applications already hold stay valid until they expire, 5 minutes by default. Recovery codes used

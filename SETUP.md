@@ -233,8 +233,8 @@ installation and refuses an older database.
 
 | Permesi schema found | Result |
 | --- | --- |
-| revisions 3 to 10, from 0.7.0 through 0.7.7 | upgraded to revision 11 without data loss |
-| revision 11, which this version creates | applied again without data loss |
+| revisions 3 to 11, from 0.7.0 through 0.7.8 | upgraded to revision 12 without data loss |
+| revision 12, which this version creates | applied again without data loss |
 | 0.6 or older, newer, unknown, or not Permesi | refused, unchanged |
 
 0.7.0 starts on an empty database. A database of 0.6 cannot be upgraded.

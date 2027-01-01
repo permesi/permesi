@@ -15,7 +15,7 @@ SET LOCAL lock_timeout = '10s';
 DO $$
 DECLARE
     -- The revisions that 02_permesi.sql and 01_genesis.sql in this directory bring.
-    permesi_target CONSTANT INTEGER := 11;
+    permesi_target CONSTANT INTEGER := 12;
     genesis_target CONSTANT INTEGER := 1;
     is_permesi CONSTANT BOOLEAN := current_setting('permesi_bootstrap.service') = 'permesi';
     service CONSTANT TEXT := CASE WHEN is_permesi THEN 'Permesi' ELSE 'Genesis' END;

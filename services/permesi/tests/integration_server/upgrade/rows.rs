@@ -16,6 +16,7 @@ const ADDED: &[(&str, &str)] = &[
     ("identity_providers.company_hours", "24"),
     ("identity_providers.new_people", "'nobody'"),
     ("oauth_authorization_requests.provider_hint_used", "false"),
+    ("oauth_authorization_requests.unmet_count", "0"),
     (
         "oauth_clients.auth_method",
         "CASE client_type WHEN 'public' THEN 'none' WHEN 'confidential' THEN 'client_secret_basic' END",

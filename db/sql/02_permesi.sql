@@ -30,14 +30,15 @@ END $$;
 
 -- Which schema a database has. The first schema change after a release raises the revision here,
 -- in 00_init.sql, in upgrade_permesi.sql and in the service (SCHEMA_REVISION).
--- 0.7.0 is revision 3, 0.7.1 is 4, 0.7.2 is 5, 0.7.3 is 6, 0.7.4 is 7, 0.7.5 is 8, 0.7.6 is 9, 0.7.7 is 10, the version after it is 11.
+-- 0.7.0 is revision 3, 0.7.1 is 4, 0.7.2 is 5, 0.7.3 is 6, 0.7.4 is 7, 0.7.5 is 8, 0.7.6 is 9, 0.7.7 is 10, 0.7.8 is 11,
+-- and the version after it is 12.
 CREATE TABLE IF NOT EXISTS schema_revisions (
     revision INTEGER PRIMARY KEY CHECK (revision > 0),
     applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 11) THEN
+    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 12) THEN
         RAISE EXCEPTION 'The database schema is newer than this file: use the SQL of the installed release';
     END IF;
 END $$;
@@ -984,6 +985,18 @@ ALTER TABLE oauth_authorization_requests
         CHECK (provider_choice_session_hash IS NULL OR (octet_length(provider_choice_session_hash) = 32
             AND provider_hint IS NOT NULL
             AND (provider_hint_used OR provider_choice_csrf_hash IS NOT NULL)));
+-- What prompt=login and max_age demand, as one point in time by this database's clock: only a session
+-- with a proof at that time or later gets a code. NULL demands nothing. The other two count how often
+-- the same session came back without meeting it, which ends a circle of redirects.
+ALTER TABLE oauth_authorization_requests
+    ADD COLUMN IF NOT EXISTS min_proved_at TIMESTAMPTZ
+        CONSTRAINT oauth_authorization_requests_min_proved_at_check CHECK (min_proved_at <= created_at),
+    ADD COLUMN IF NOT EXISTS unmet_session_hash BYTEA
+        CONSTRAINT oauth_authorization_requests_unmet_session_hash_check
+            CHECK (unmet_session_hash IS NULL OR (octet_length(unmet_session_hash) = 32 AND min_proved_at IS NOT NULL)),
+    ADD COLUMN IF NOT EXISTS unmet_count SMALLINT NOT NULL DEFAULT 0
+        CONSTRAINT oauth_authorization_requests_unmet_count_check
+            CHECK (unmet_count BETWEEN 0 AND 3 AND (unmet_count = 0) = (unmet_session_hash IS NULL));
 
 CREATE INDEX IF NOT EXISTS oauth_authorization_requests_expiry_idx ON oauth_authorization_requests(expires_at);
 CREATE INDEX IF NOT EXISTS oauth_authorization_requests_user_idx
@@ -1047,6 +1060,8 @@ CREATE TRIGGER require_oauth_nonce BEFORE INSERT ON oauth_authorization_requests
 DROP TRIGGER IF EXISTS require_oauth_nonce ON oauth_authorization_codes;
 CREATE TRIGGER require_oauth_nonce BEFORE INSERT ON oauth_authorization_codes
     FOR EACH ROW EXECUTE FUNCTION require_oauth_nonce();
+-- When the person proved who they are in the session that gets the code; the trigger below compares it.
+ALTER TABLE oauth_authorization_codes ADD COLUMN IF NOT EXISTS proved_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS oauth_authorization_codes_expiry_idx ON oauth_authorization_codes(expires_at);
 CREATE INDEX IF NOT EXISTS oauth_authorization_codes_grant_idx ON oauth_authorization_codes(grant_id);
 CREATE INDEX IF NOT EXISTS oauth_authorization_codes_redirect_idx
@@ -1057,9 +1072,11 @@ CREATE OR REPLACE FUNCTION protect_oauth_authorization_request()
 RETURNS TRIGGER AS $$
 BEGIN
     IF (to_jsonb(NEW) - ARRAY['csrf_hash','user_id','session_hash','completed_at',
-            'provider_hint_used','provider_choice_csrf_hash','provider_choice_session_hash'])
+            'provider_hint_used','provider_choice_csrf_hash','provider_choice_session_hash',
+            'unmet_session_hash','unmet_count'])
         IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['csrf_hash','user_id','session_hash','completed_at',
-            'provider_hint_used','provider_choice_csrf_hash','provider_choice_session_hash'])
+            'provider_hint_used','provider_choice_csrf_hash','provider_choice_session_hash',
+            'unmet_session_hash','unmet_count'])
         OR (OLD.user_id IS NOT NULL AND (NEW.user_id, NEW.session_hash) IS DISTINCT FROM (OLD.user_id, OLD.session_hash))
         OR (OLD.provider_hint_used AND
             (NEW.provider_hint_used, NEW.provider_choice_session_hash)
@@ -1074,11 +1091,20 @@ DROP TRIGGER IF EXISTS protect_oauth_authorization_request ON oauth_authorizatio
 CREATE TRIGGER protect_oauth_authorization_request BEFORE UPDATE ON oauth_authorization_requests
     FOR EACH ROW EXECUTE FUNCTION protect_oauth_authorization_request();
 
--- Codes must preserve the exact validated request and its bound user.
+-- Codes must preserve the exact validated request and its bound user. The time of the proof comes from
+-- the bound session and never from the program: whatever it claims has to be what that row says, and a
+-- demand is met only by a proof at its time or later. A version that doesn't know the column may leave
+-- it out, but not where the request demands one.
 CREATE OR REPLACE FUNCTION validate_oauth_authorization_code()
 RETURNS TRIGGER AS $$
+DECLARE
+    demanded TIMESTAMPTZ;
+    proved TIMESTAMPTZ;
 BEGIN
-    PERFORM 1 FROM oauth_authorization_requests r
+    SELECT r.min_proved_at, (SELECT s.proved_at FROM user_sessions s
+            WHERE s.session_hash = r.session_hash AND s.user_id = r.user_id)
+        INTO demanded, proved
+        FROM oauth_authorization_requests r
         WHERE r.id = NEW.request_id AND r.completed_at IS NULL AND r.expires_at > clock_timestamp()
         AND (r.client_id,r.application_id,r.user_id,r.redirect_uri,
              r.scope_ids,r.scope_names,r.code_challenge,r.code_challenge_method,r.nonce,r.issuer,r.audience)
@@ -1087,6 +1113,11 @@ BEGIN
         FOR SHARE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Invalid authorization code binding' USING ERRCODE = '23514';
+    END IF;
+    IF (NEW.proved_at IS NOT NULL AND NEW.proved_at IS DISTINCT FROM proved)
+        OR (demanded IS NOT NULL AND (NEW.proved_at >= demanded) IS NOT TRUE) THEN
+        RAISE EXCEPTION 'The session of this code does not prove a recent sign-in'
+            USING ERRCODE = '23514', CONSTRAINT = 'oauth_code_proved_at';
     END IF;
     SELECT authorization_revision INTO NEW.authorization_revision FROM users WHERE id=NEW.user_id FOR SHARE;
     RETURN NEW;
@@ -1139,6 +1170,12 @@ CREATE TABLE IF NOT EXISTS oauth_token_issuances (
     FOREIGN KEY (grant_id,client_id,application_id,user_id,audience)
         REFERENCES oauth_grants(id,client_id,application_id,user_id,audience) ON DELETE CASCADE
 );
+-- What the access token says about the sign-in. Still empty: nothing writes these claims yet, and a
+-- token that has them without a value here is refused.
+ALTER TABLE oauth_token_issuances
+    ADD COLUMN IF NOT EXISTS proved_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS acr TEXT
+        CONSTRAINT oauth_token_issuances_acr_check CHECK (octet_length(acr) BETWEEN 1 AND 255);
 CREATE INDEX IF NOT EXISTS oauth_token_issuances_expiry_idx ON oauth_token_issuances(access_expires_at);
 
 -- Refresh families outlive their original short-lived authorization code. All bearer material is hashed.
@@ -1694,6 +1731,7 @@ CREATE TABLE IF NOT EXISTS user_sessions (
         CHECK (auth_time >= created_at),
     -- When this person last proved a password or passkey of this account; sensitive changes need a
     -- recent one. auth_time says when they signed in, whoever confirmed it. NULL is never recent.
+    -- proved_at below is what applications are told.
     local_auth_at TIMESTAMPTZ DEFAULT NOW(),
     expires_at TIMESTAMPTZ NOT NULL
         CHECK (expires_at > created_at),
@@ -1705,6 +1743,12 @@ CREATE TABLE IF NOT EXISTS user_sessions (
 -- Whether the provider that the account came from confirmed this sign-in. Another provider that its
 -- owner connected later doesn't count. Limited sessions carry it to the full one.
 ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS from_origin BOOLEAN NOT NULL DEFAULT FALSE;
+-- The first password, passkey, code, security key or recovery code that was accepted in the sign-in
+-- that made this session, and that the account had before. NULL: there was none, as after a provider
+-- alone, or nobody knows. It has no default, so that a version that doesn't know it claims nothing.
+-- Confirming a password later doesn't move it, and it is never later than the sign-in.
+ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS proved_at TIMESTAMPTZ
+    CONSTRAINT user_sessions_proved_at_check CHECK (proved_at <= auth_time);
 
 -- A session of somebody from a company ends when the company has to confirm them again, whoever
 -- issues it. One that would have ended already is refused.
@@ -2312,6 +2356,18 @@ CREATE INDEX IF NOT EXISTS user_mfa_challenge_sessions_expires_at_idx ON user_mf
 CREATE INDEX IF NOT EXISTS user_mfa_challenge_sessions_user_id_idx ON user_mfa_challenge_sessions (user_id);
 ALTER TABLE user_mfa_bootstrap_sessions ADD COLUMN IF NOT EXISTS from_origin BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE user_mfa_challenge_sessions ADD COLUMN IF NOT EXISTS from_origin BOOLEAN NOT NULL DEFAULT FALSE;
+-- proved_at as in user_sessions, which gets it from here. replaces_hash is the full session that this
+-- browser had when the sign-in began: it ends when the new full one exists.
+ALTER TABLE user_mfa_bootstrap_sessions
+    ADD COLUMN IF NOT EXISTS proved_at TIMESTAMPTZ
+        CONSTRAINT user_mfa_bootstrap_sessions_proved_at_check CHECK (proved_at <= created_at),
+    ADD COLUMN IF NOT EXISTS replaces_hash BYTEA
+        CONSTRAINT user_mfa_bootstrap_sessions_replaces_hash_check CHECK (octet_length(replaces_hash) = 32);
+ALTER TABLE user_mfa_challenge_sessions
+    ADD COLUMN IF NOT EXISTS proved_at TIMESTAMPTZ
+        CONSTRAINT user_mfa_challenge_sessions_proved_at_check CHECK (proved_at <= created_at),
+    ADD COLUMN IF NOT EXISTS replaces_hash BYTEA
+        CONSTRAINT user_mfa_challenge_sessions_replaces_hash_check CHECK (octet_length(replaces_hash) = 32);
 -- A sign-in that is not finished ends with the company's time as well.
 DROP TRIGGER IF EXISTS limit_company_session ON user_mfa_bootstrap_sessions;
 CREATE TRIGGER limit_company_session BEFORE INSERT OR UPDATE OF expires_at ON user_mfa_bootstrap_sessions
@@ -3253,4 +3309,4 @@ $policy$, 'permesi_runtime', prefix||'permesi_runtime');
 END $$;
 
 -- Last, so that it is recorded only when everything above succeeded.
-INSERT INTO schema_revisions (revision) VALUES (11) ON CONFLICT DO NOTHING;
+INSERT INTO schema_revisions (revision) VALUES (12) ON CONFLICT DO NOTHING;

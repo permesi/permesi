@@ -1522,6 +1522,105 @@ BEGIN
     END LOOP;
 END $$;
 
+-- A code says when its session was proved, never anything else, and a demand needs that in time. A
+-- session without a proof serves only requests that demand none.
+DO $$
+DECLARE
+    account UUID;
+    app UUID;
+    audience_name TEXT;
+    profile_scope UUID;
+    client UUID;
+    consent UUID;
+    proof CONSTANT TIMESTAMPTZ := now() - INTERVAL '10 minutes';
+    demand TIMESTAMPTZ;
+    session TIMESTAMPTZ;
+    claimed TIMESTAMPTZ;
+    fits BOOLEAN;
+    stored BOOLEAN;
+    pending UUID;
+    violated TEXT;
+BEGIN
+    INSERT INTO users (email, opaque_registration_record, status)
+        VALUES ('proof-'||uuidv4()::text||'@test.invalid', decode('01','hex'), 'active')
+        RETURNING id INTO account;
+    INSERT INTO applications (name, access, issuer, created_by)
+        VALUES ('Proof check', 'everyone', 'https://issuer.test', account)
+        RETURNING id, audience INTO app, audience_name;
+    SELECT id INTO STRICT profile_scope FROM oauth_scopes WHERE name='profile' AND application_id=app;
+    INSERT INTO oauth_clients (application_id, client_id, name, client_type)
+        VALUES (app, uuidv4(), 'Proof check', 'public') RETURNING id INTO client;
+    INSERT INTO oauth_client_redirect_uris (client_id, redirect_uri) VALUES (client, 'https://client.test/callback');
+    INSERT INTO oauth_client_scopes (client_id, application_id, scope_id) VALUES (client, app, profile_scope);
+    INSERT INTO oauth_grants (user_id, client_id, application_id, audience)
+        VALUES (account, client, app, audience_name) RETURNING id INTO consent;
+    INSERT INTO oauth_grant_scopes (grant_id, client_id, application_id, scope_id)
+        VALUES (consent, client, app, profile_scope);
+    FOR demand, session, claimed, fits IN VALUES
+        (NULL::timestamptz, NULL::timestamptz, NULL::timestamptz, true),
+        (NULL, proof, NULL, true), (NULL, proof, proof, true), (NULL, proof, now(), false), (NULL, NULL, now(), false),
+        (proof, proof, proof, true), (proof - INTERVAL '1 second', proof, proof, true),
+        (proof, proof, NULL, false), (proof, NULL, NULL, false), (proof, NULL, now(), false),
+        (proof + INTERVAL '1 second', proof, proof, false), (now(), proof, now(), false)
+    LOOP
+        INSERT INTO user_sessions (user_id, session_hash, proved_at, expires_at)
+            VALUES (account, sha256(uuid_send(uuidv4())), session, now()+interval '1 hour')
+            RETURNING id INTO pending;
+        INSERT INTO oauth_authorization_requests (client_id, application_id, redirect_uri, scope_ids, scope_names,
+            code_challenge, prompt, issuer, audience, browser_hash, expires_at, min_proved_at, user_id, session_hash)
+            SELECT client, app, 'https://client.test/callback', ARRAY[profile_scope], ARRAY['profile'], repeat('A',43),
+                'default', 'https://issuer.test', audience_name, sha256('test browser'), now()+interval '5 minutes',
+                demand, account, session_hash FROM user_sessions WHERE id = pending
+            RETURNING id INTO pending;
+        stored := true;
+        BEGIN
+            INSERT INTO oauth_authorization_codes (code_hash, request_id, grant_id, client_id, application_id, audience,
+                user_id, redirect_uri, scope_ids, scope_names, code_challenge, issuer, auth_time, expires_at, proved_at)
+                VALUES (sha256(uuid_send(pending)), pending, consent, client, app, audience_name, account,
+                    'https://client.test/callback', ARRAY[profile_scope], ARRAY['profile'], repeat('A',43),
+                    'https://issuer.test', now(), statement_timestamp()+interval '2 minutes', claimed);
+        EXCEPTION WHEN check_violation THEN
+            GET STACKED DIAGNOSTICS violated = CONSTRAINT_NAME;
+            IF violated <> 'oauth_code_proved_at' THEN RAISE; END IF;
+            stored := false;
+        END;
+        IF stored <> fits THEN
+            RAISE EXCEPTION 'demand %, session proved %, code says %: stored %', demand, session, claimed, stored;
+        END IF;
+    END LOOP;
+
+    -- Nobody lowers a demand or sets one in the future, and only the count of misses may change.
+    INSERT INTO oauth_authorization_requests (client_id, application_id, redirect_uri, scope_ids, scope_names,
+        code_challenge, prompt, issuer, audience, browser_hash, expires_at, min_proved_at)
+        VALUES (client, app, 'https://client.test/callback', ARRAY[profile_scope], ARRAY['profile'], repeat('A',43),
+            'default', 'https://issuer.test', audience_name, sha256('test browser'), now()+interval '5 minutes', proof)
+        RETURNING id INTO pending;
+    UPDATE oauth_authorization_requests SET unmet_session_hash=sha256('session'), unmet_count=1 WHERE id=pending;
+    FOREACH demand IN ARRAY ARRAY[NULL, proof - INTERVAL '1 second'] LOOP
+        BEGIN
+            UPDATE oauth_authorization_requests SET min_proved_at=demand, unmet_session_hash=NULL, unmet_count=0
+                WHERE id=pending;
+            RAISE EXCEPTION 'the demand of a request could change to %', demand;
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
+    END LOOP;
+    BEGIN
+        INSERT INTO oauth_authorization_requests (client_id, application_id, redirect_uri, scope_ids, scope_names,
+            code_challenge, prompt, issuer, audience, browser_hash, expires_at, min_proved_at)
+            VALUES (client, app, 'https://client.test/callback', ARRAY[profile_scope], ARRAY['profile'], repeat('A',43),
+                'default', 'https://issuer.test', audience_name, sha256('test browser'), now()+interval '5 minutes',
+                clock_timestamp()+interval '1 minute');
+        RAISE EXCEPTION 'a demand in the future was stored';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO user_sessions (user_id, session_hash, proved_at, expires_at)
+            VALUES (account, sha256('late'), now()+interval '1 second', now()+interval '1 hour');
+        RAISE EXCEPTION 'a proof after the sign-in was stored';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+END $$;
+
 -- Each client has one way to authenticate, which follows from its kind when nobody names it. Only a
 -- client that uses a secret can get one.
 DO $$

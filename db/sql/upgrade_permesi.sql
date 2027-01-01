@@ -34,7 +34,7 @@ SELECT pg_temp.take_turn('permesi-schema-bootstrap') \g /dev/null
 DO $$
 DECLARE
     -- The revision that 02_permesi.sql in this directory brings.
-    target CONSTANT INTEGER := 11;
+    target CONSTANT INTEGER := 12;
     -- The oldest revision it upgrades, that of 0.7.0. The tests try every release since then. If it
     -- is ever raised, the older ones of 0.7 need a message that names the release to go through.
     oldest CONSTANT INTEGER := 3;
