@@ -24,6 +24,7 @@ mod methods;
 mod nonce;
 mod refresh;
 mod revocation;
+mod sign_in_time;
 mod userinfo;
 
 struct TokenFixture {

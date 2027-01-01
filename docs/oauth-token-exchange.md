@@ -71,7 +71,10 @@ management APIs. They contain pseudonymous identifiers, not profile/email attrib
 ID tokens use `typ=JWT`, the public client ID as audience, bound user/issuer, original
 session `auth_time`, issued/expiration times, the exact nonce if the client sent one, and the RS256 `at_hash` of the
 returned access token, following [OIDC Core](https://openid.net/specs/openid-connect-core-1_0.html).
-They are absent when `openid` was not granted. `GET` or `POST /userinfo` accepts a
+Permesi accepts an access token with `auth_time` or `acr` only if its receipt says the same, so that a
+later version can add them while both run.
+
+ID tokens are absent when `openid` was not granted. `GET` or `POST /userinfo` accepts a
 header-carried access token whose exact SHA-256 hash matches a committed issuance
 receipt. Permesi also verifies the fixed RS256 access-token signature, issuer, audience,
 type, lifetime against the database clock and every authority claim against the receipt

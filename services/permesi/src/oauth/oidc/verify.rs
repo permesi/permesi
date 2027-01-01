@@ -52,6 +52,10 @@ pub(crate) struct AccessClaims {
     pub principal_kind: String,
     pub application_id: Uuid,
     pub grant_id: Uuid,
+    /// Not issued yet. A later version writes both, and this one has to read its tokens when they run
+    /// side by side.
+    pub auth_time: Option<i64>,
+    pub acr: Option<String>,
 }
 
 impl AccessTokenClaims for AccessClaims {

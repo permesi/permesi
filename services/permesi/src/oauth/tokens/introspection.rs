@@ -107,7 +107,7 @@ async fn person(
     let row = sqlx::query(
         "SELECT clock_timestamp() AS db_now,i.user_id,i.scope_names,i.access_jti,
                 c.client_id AS public_client_id,i.application_id,i.audience,i.grant_id,
-                i.issued_at,i.access_expires_at
+                i.issued_at,i.access_expires_at,i.proved_at,i.acr
          FROM oauth_token_issuances i JOIN oauth_clients c ON c.id=i.client_id
          WHERE i.access_token_hash=$1 AND i.issuer=$2 AND i.application_id=$3
            AND oauth_access_token_live(i.access_jti)",

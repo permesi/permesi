@@ -197,7 +197,7 @@ async fn load_receipt(pool: &PgPool, issuer: &str, hash: &[u8]) -> Result<PgRow,
         "SELECT clock_timestamp() AS db_now,i.user_id,u.email::text AS email,u.display_name,
                 u.email_verified_at IS NOT NULL AS email_verified,i.scope_names,
                 i.access_jti,c.client_id AS public_client_id,i.application_id,
-                i.audience,i.grant_id,i.issued_at,i.access_expires_at,
+                i.audience,i.grant_id,i.issued_at,i.access_expires_at,i.proved_at,i.acr,
                 pp.public_id,
                 COALESCE(pp.profile_public, FALSE) AS profile_public,
                 COALESCE(pp.avatar_public, FALSE) AS avatar_public,
@@ -223,7 +223,7 @@ async fn load_receipt(pool: &PgPool, issuer: &str, hash: &[u8]) -> Result<PgRow,
 
 /// Authorizes only exact signed claims from this receipt, including scopes.
 /// Internal principal roles/scopes never participate in this delegated decision.
-pub(super) fn check_receipt(
+pub(crate) fn check_receipt(
     row: &PgRow,
     claims: &AccessClaims,
 ) -> Result<Vec<String>, UserInfoError> {
@@ -251,6 +251,10 @@ pub(super) fn check_receipt(
     let expires_at: jiff_sqlx::Timestamp = row
         .try_get("access_expires_at")
         .map_err(|_| UserInfoError::Unavailable)?;
+    let proved_at: Option<jiff_sqlx::Timestamp> = row
+        .try_get("proved_at")
+        .map_err(|_| UserInfoError::Unavailable)?;
+    let acr: Option<String> = row.try_get("acr").map_err(|_| UserInfoError::Unavailable)?;
     if claims.sub != subject
         || claims.jti != jti
         || claims.client_id != client
@@ -258,6 +262,8 @@ pub(super) fn check_receipt(
         || claims.grant_id != grant
         || claims.iat != issued_at.to_jiff().as_second()
         || claims.exp != expires_at.to_jiff().as_second()
+        || claims.auth_time != proved_at.map(|at| at.to_jiff().as_second())
+        || claims.acr != acr
         || claims.scope != scopes.join(" ")
     {
         return Err(UserInfoError::InvalidToken);
