@@ -144,6 +144,21 @@ impl Infrastructure {
         })
     }
 
+    /// Where a program of this run finds the owned OpenBao.
+    pub fn openbao_address(&self) -> &str {
+        &self.openbao.base
+    }
+
+    /// Configures the owned OpenBao as its administrator, for a case with a secret of its own.
+    pub async fn openbao(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value> {
+        self.openbao.request(method, path, body).await
+    }
+
     /// Rotates only this run's newly provisioned key; production endpoints cannot be supplied.
     pub async fn rotate_oidc_key(&self) -> Result<()> {
         self.openbao

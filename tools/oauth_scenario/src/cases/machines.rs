@@ -40,6 +40,7 @@ use tokio::time::sleep;
 use uuid::Uuid;
 
 mod envoy;
+mod openbao;
 
 const ENVOY_IMAGE: &str = "docker.io/envoyproxy/envoy:v1.39.6";
 const VMAGENT_IMAGE: &str = "docker.io/victoriametrics/vmagent:v1.159.0";
@@ -75,7 +76,10 @@ pub async fn gateway(context: &mut Context<'_>, fixture: &Fixture) -> Result<()>
         "The store saw another identity than the machine that writes.",
     )?;
     key_change(context, &stack, &mut series).await?;
-    let agent = new_secret(context, &stack, &mut series, app, agent).await?;
+    let agent = new_secret(context, &stack, &mut series, app, agent, false).await?;
+    openbao::start(context, &stack, &agent.secret).await?;
+    println!("OpenBao Agent: wrote the secret, and its login can read nothing else");
+    let agent = new_secret(context, &stack, &mut series, app, agent, true).await?;
     outage(context, &stack, &mut series).await?;
     check(
         stack.seen()?.identities == BTreeSet::from([agent.subject()]),
@@ -245,6 +249,7 @@ struct Stack {
     envoy: String,
     agent: String,
     store: String,
+    /// The file with the secret. Programs get its directory, because the Agent replaces the file.
     secret: PathBuf,
     seen: Arc<Mutex<Seen>>,
     server: tokio::task::JoinHandle<std::io::Result<()>>,
@@ -262,9 +267,11 @@ impl Stack {
             .scopes
             .first()
             .ok_or_else(|| Failure::harness("Missing scope."))?;
+        std::fs::create_dir(context.private.0.join("machine"))
+            .safe("Cannot create the directory of the secret.")?;
         let secret = context
             .private
-            .write("machine-secret", agent.secret.as_bytes())?;
+            .write("machine/secret", agent.secret.as_bytes())?;
         let ca = context.private.0.join("ca.pem");
         let pem = std::fs::read_to_string(&ca).safe("Cannot read the test CA.")?;
         let client = reqwest::Client::builder()
@@ -359,7 +366,7 @@ impl Stack {
                 "--volume".into(),
                 format!("{}:/run/permesi/ca.pem:ro,z", ca.display()),
                 "--volume".into(),
-                format!("{}:/run/permesi/secret:ro,z", self.secret.display()),
+                format!("{}:/run/machine:ro,z", self.directory()),
                 "--env".into(),
                 "SSL_CERT_FILE=/run/permesi/ca.pem".into(),
             ],
@@ -368,13 +375,21 @@ impl Stack {
                 format!("-httpListenAddr=127.0.0.1:{port}"),
                 format!("-remoteWrite.url={}/api/v1/write", self.envoy),
                 format!("-remoteWrite.oauth2.clientID={}", agent.id),
-                "-remoteWrite.oauth2.clientSecretFile=/run/permesi/secret".into(),
+                "-remoteWrite.oauth2.clientSecretFile=/run/machine/secret".into(),
                 format!("-remoteWrite.oauth2.tokenUrl={}/token", context.api.origin),
                 format!("-remoteWrite.oauth2.scopes={scope}"),
                 "-remoteWrite.tmpDataPath=/tmp/vmagent".into(),
             ],
         )
         .await
+    }
+
+    fn directory(&self) -> String {
+        self.secret
+            .parent()
+            .unwrap_or(&self.secret)
+            .display()
+            .to_string()
     }
 
     async fn ready(&self, url: &str) -> Result<()> {
@@ -637,13 +652,15 @@ async fn key_change(context: &Context<'_>, stack: &Stack, series: &mut Series) -
     )
 }
 
-/// A new secret goes into the file, and vmagent uses it without a restart. Then the old one ends.
+/// A new secret goes into the file, by hand or through OpenBao, and vmagent uses it without a
+/// restart. Then the old one ends.
 async fn new_secret(
     context: &Context<'_>,
     stack: &Stack,
     series: &mut Series,
     app: &Application,
     agent: Machine,
+    through_openbao: bool,
 ) -> Result<Machine> {
     let path = format!("{}/machines/{}/secrets", app.path, agent.id);
     let issued: Value = context
@@ -657,8 +674,11 @@ async fn new_secret(
         .await?;
     let (secret_id, secret) = credential_fields(&issued)?;
     let refused = stack.refused().await?;
-    // Written in place, because the container has this very file.
-    std::fs::write(&stack.secret, &secret).safe("Cannot change the secret file.")?;
+    if through_openbao {
+        openbao::put(context.infrastructure, &secret).await?;
+    } else {
+        std::fs::write(&stack.secret, &secret).safe("Cannot change the secret file.")?;
+    }
     let started = Instant::now();
     loop {
         let used: bool = sqlx::query_scalar(
@@ -691,7 +711,12 @@ async fn new_secret(
     stack.complete(series).await?;
     let refused = stack.refused().await? - refused;
     println!(
-        "new secret: used after {} s without a restart, {refused} writes refused",
+        "new secret {}: used after {} s without a restart, {refused} writes refused",
+        if through_openbao {
+            "in OpenBao"
+        } else {
+            "in the file"
+        },
         took.as_secs()
     );
     check(refused == 0, "Writes were refused around a new secret.")?;
