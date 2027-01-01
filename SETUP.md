@@ -261,7 +261,8 @@ To upgrade:
    WHERE active AND database IN ('permesi', 'genesis');
    ```
 
-   Set `suspend: true` on a Kubernetes CronJob. Turn off the entries of any other scheduler.
+   Set `suspend: true` on a Kubernetes CronJob. Turn off the entries of any other scheduler. Pause
+   `openbao/prune_transit_versions.sh` too, until you are sure that you don't [go back](#going-back).
 3. Keep visitors out, for example with a maintenance page at your proxy, until step 7. Stop every Permesi
    and Genesis replica. A paused job that already runs goes on, so wait until this shows nothing but idle
    connections of OpenBao:
@@ -291,7 +292,7 @@ To upgrade:
 6. Start the new version of Genesis and Permesi, then publish its web application. See
    [web application and server versions](#web-application-and-server-versions).
 7. Sign in yourself while visitors are still kept out. If that works, let them in, start again what you
-   wrote down in step 2, for `pg_cron` with the numbers from there. Turn user images on only if they were on before:
+   wrote down in step 2, except the script for old keys, for `pg_cron` with the numbers from there. Turn user images on only if they were on before:
 
    ```sql
    SELECT cron.alter_job(jobid, active := true) FROM cron.job WHERE jobid IN (<numbers>);

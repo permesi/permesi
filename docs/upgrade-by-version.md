@@ -47,7 +47,9 @@ revision and time stamp, and the audit log keeps the old ID.
 
 Nobody can sign in with the renamed row. Add the server [in the console](sign-in-providers.md#add-a-server-of-your-own) for
 that. It doesn't know the old connections, and an operator can't make them: each person signs in with a password or a
-passkey and connects it under **Security**.
+passkey and connects it under **Security**. Somebody who has neither sets a password with **Forgot password** first, if
+password reset is on. [Company accounts](sign-in-providers.md#personal-and-company-accounts) can't connect a provider, so
+they can't sign in any more.
 
 ## The script that removes old key versions
 

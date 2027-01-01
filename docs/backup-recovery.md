@@ -141,7 +141,8 @@ To take back only one database, leave the other one out of every command.
 
 ### A login of the owner
 
-- If OpenBao issues a [login for the upgrade](../SETUP.md#upgrade-with-a-login-that-openbao-issues), use it here as well.
+- If OpenBao issues a [login for the upgrade](../SETUP.md#upgrade-with-a-login-that-openbao-issues), use it here as well,
+  unless the backup is older than `separate_owner.sql`.
 - If you still know the password of `openbao_permesi`, use that.
 - If OpenBao changed it, nobody knows it. Give the role a temporary one and let OpenBao replace it afterwards, as in
   [a password change that stopped halfway](second-instance.md#when-apply-stops).
