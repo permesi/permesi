@@ -254,7 +254,8 @@ impl AuthorizationService<'_> {
         Ok((request, context, redirect))
     }
 
-    /// Filters request handles with browser binding and database clock before decoding.
+    /// Filters request handles with browser binding and database clock before decoding. With `lock` it
+    /// does so after the row was locked, so a request that expired during the wait is refused.
     async fn load_request(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -262,12 +263,14 @@ impl AuthorizationService<'_> {
         browser: &SecretValue,
         lock: bool,
     ) -> Result<RequestRecord, Error> {
-        let query = if lock {
-            "SELECT r.*, c.client_id AS public_id FROM oauth_authorization_requests r JOIN oauth_clients c ON c.id=r.client_id WHERE r.id=$1 AND r.browser_hash=$2 AND r.completed_at IS NULL AND r.expires_at>clock_timestamp() AND r.issuer=$3 FOR UPDATE OF r"
-        } else {
-            "SELECT r.*, c.client_id AS public_id FROM oauth_authorization_requests r JOIN oauth_clients c ON c.id=r.client_id WHERE r.id=$1 AND r.browser_hash=$2 AND r.completed_at IS NULL AND r.expires_at>clock_timestamp() AND r.issuer=$3"
-        };
-        let row = sqlx::query(query)
+        if lock {
+            sqlx::query("SELECT FROM oauth_authorization_requests WHERE id=$1 AND browser_hash=$2 FOR UPDATE")
+                .bind(id)
+                .bind(browser.hash())
+                .execute(&mut **tx)
+                .await?;
+        }
+        let row = sqlx::query("SELECT r.*, c.client_id AS public_id FROM oauth_authorization_requests r JOIN oauth_clients c ON c.id=r.client_id WHERE r.id=$1 AND r.browser_hash=$2 AND r.completed_at IS NULL AND r.expires_at>clock_timestamp() AND r.issuer=$3")
             .bind(id)
             .bind(browser.hash())
             .bind(&self.config.issuer)
@@ -575,7 +578,8 @@ pub(crate) async fn current_scopes(
 
 /// Accepts only a live full session of an active account and holds both rows. It says who is
 /// asking; whether they may use the application is [`access_allowed`]. The account comes first, as
-/// everywhere else: a sign-in or a change that ends its sessions locks it before them.
+/// everywhere else: a sign-in or a change that ends its sessions locks it before them. The expiry is
+/// read in a statement of its own, because PostgreSQL doesn't look at the clock again after a lock wait.
 pub(super) async fn lock_session(
     tx: &mut Transaction<'_, Postgres>,
     session: &SessionBinding,
@@ -584,7 +588,12 @@ pub(super) async fn lock_session(
         .bind(session.user_id)
         .execute(&mut **tx)
         .await?;
-    let (auth_time, proved_at, email) = sqlx::query_as("SELECT s.auth_time,s.proved_at,u.email::text FROM user_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_hash=$1 AND s.user_id=$2 AND s.expires_at>clock_timestamp() AND u.status='active' AND session_allowed(u.id) FOR SHARE OF s,u")
+    sqlx::query("SELECT FROM user_sessions WHERE session_hash=$1 AND user_id=$2 FOR SHARE")
+        .bind(&session.hash)
+        .bind(session.user_id)
+        .execute(&mut **tx)
+        .await?;
+    let (auth_time, proved_at, email) = sqlx::query_as("SELECT s.auth_time,s.proved_at,u.email::text FROM user_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_hash=$1 AND s.user_id=$2 AND s.expires_at>clock_timestamp() AND u.status='active' AND session_allowed(u.id)")
         .bind(&session.hash).bind(session.user_id).fetch_optional(&mut **tx).await?.ok_or_else(|| Error::protocol(ProtocolError::AccessDenied))?;
     Ok(LockedSession {
         auth_time,

@@ -367,14 +367,9 @@ async fn apply(
             if status != "active" || !verified || designation == Some(true) {
                 return Err(StatusCode::CONFLICT);
             }
-            requested_by = sqlx::query_scalar(
-                "SELECT requested_by FROM platform_operator_enable_requests WHERE target_id=$1 AND requested_at > clock_timestamp()-($2 * INTERVAL '1 second') FOR UPDATE",
-            )
-            .bind(target)
-            .bind(FACTOR_RECENT_AUTH_SECONDS)
-            .fetch_optional(&mut *connection)
-            .await
-            .map_err(unavailable)?;
+            requested_by = current_requester(connection, target)
+                .await
+                .map_err(unavailable)?;
             let requester = requested_by.ok_or(StatusCode::CONFLICT)?;
             let requester_active: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM platform_operators po JOIN users u ON u.id=po.user_id WHERE po.user_id=$1 AND po.enabled AND u.status='active')",
@@ -431,6 +426,23 @@ async fn apply(
         .bind(actor).bind(target).bind(action.as_str()).bind(reason.as_str()).bind(requested_by)
         .execute(connection).await.map_err(unavailable)?;
     Ok(())
+}
+
+/// Locks the request to enable `target` and says who made it, unless it is too old. The time is checked
+/// in a second statement, because the first one may have waited. It authorizes nothing by itself.
+async fn current_requester(
+    connection: &mut PgConnection,
+    target: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query("SELECT FROM platform_operator_enable_requests WHERE target_id=$1 FOR UPDATE")
+        .bind(target)
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query_scalar("SELECT requested_by FROM platform_operator_enable_requests WHERE target_id=$1 AND requested_at > clock_timestamp()-($2 * INTERVAL '1 second')")
+        .bind(target)
+        .bind(FACTOR_RECENT_AUTH_SECONDS)
+        .fetch_optional(connection)
+        .await
 }
 
 /// Removes existing cookies and unfinished authentication proofs; delegated OAuth grants remain intact.

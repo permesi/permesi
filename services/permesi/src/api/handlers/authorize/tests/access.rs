@@ -168,6 +168,60 @@ async fn access_lost_while_the_consent_page_is_open_issues_nothing() -> Result<(
     Ok(())
 }
 
+/// PostgreSQL reads the time in a locking statement before it waits. The session and the request have
+/// to be valid after the wait, also if nobody changed them meanwhile.
+#[tokio::test]
+async fn consent_refuses_what_expired_during_the_lock_wait() -> Result<()> {
+    let f = Fixture::new().await?;
+    // So that the request writes no activity, which would wait for the same row.
+    sqlx::query("UPDATE user_sessions SET last_seen_at=clock_timestamp()")
+        .execute(&f.pool)
+        .await?;
+    for table in ["oauth_authorization_requests", "user_sessions"] {
+        let page = f.start(&[("prompt", Some("consent".into()))]).await?;
+        assert_eq!(page.status, StatusCode::OK, "{table}");
+        let mut held = f.pool.begin().await?;
+        // A request is immutable; only the trigger that says so is left out here.
+        sqlx::query("SET LOCAL session_replication_role=replica")
+            .execute(&mut *held)
+            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET expires_at=clock_timestamp()+INTERVAL '500 ms'"
+        )))
+        .execute(&mut *held)
+        .await?;
+        held.commit().await?;
+        let mut held = f.pool.begin().await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT FROM {table} FOR UPDATE"
+        )))
+        .execute(&mut *held)
+        .await?;
+        let (reply, released) = tokio::join!(f.decide(&page, "allow", ""), async {
+            waiting(&f.pool, 1).await?;
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT pg_sleep_until(max(expires_at)) FROM {table}"
+            )))
+            .execute(&mut *held)
+            .await?;
+            held.rollback().await?;
+            anyhow::Ok(())
+        });
+        released?;
+        let issued: i64 = sqlx::query_scalar("SELECT count(*) FROM oauth_authorization_codes")
+            .fetch_one(&f.pool)
+            .await?;
+        assert_eq!((issued, f.revoked().await?), (0, (0, 0)), "{table}");
+        let reply = reply?;
+        if table == "user_sessions" {
+            protocol_error(&reply, "access_denied")?;
+        } else {
+            direct_rejection(&reply);
+        }
+    }
+    Ok(())
+}
+
 /// Blocking ends saved consent of this person in this application and of nobody else.
 #[tokio::test]
 async fn blocking_ends_consent_for_good_and_only_for_that_person() -> Result<()> {

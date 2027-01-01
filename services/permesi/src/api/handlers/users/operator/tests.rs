@@ -11,6 +11,7 @@ use axum::{
 };
 use sha2::{Digest as _, Sha256};
 use sqlx::postgres::PgPoolOptions;
+use std::time::Duration;
 use test_support::{postgres::PostgresContainer, runtime};
 use tower::ServiceExt as _;
 
@@ -559,6 +560,51 @@ async fn operator_expired_request_cannot_be_approved_or_stolen_while_current() -
         f.call(&f.second_cookie, f.third, "enable").await?,
         StatusCode::NO_CONTENT
     );
+    Ok(())
+}
+
+/// The row can be locked by a change that is taken back, so the time counts after the wait.
+#[tokio::test]
+async fn operator_request_that_expires_during_the_wait_cannot_be_approved() -> Result<()> {
+    let f = Fixture::new().await?;
+    assert_eq!(
+        f.call(&f.first_cookie, f.second, "request-enable").await?,
+        StatusCode::NO_CONTENT
+    );
+    sqlx::query("UPDATE platform_operator_enable_requests SET requested_at=clock_timestamp()-($1-0.5)*INTERVAL '1 second'")
+        .bind(FACTOR_RECENT_AUTH_SECONDS)
+        .execute(&f.db)
+        .await?;
+    let mut held = f.db.begin().await?;
+    sqlx::query("SELECT FROM platform_operator_enable_requests FOR UPDATE")
+        .execute(&mut *held)
+        .await?;
+    let (status, released) = tokio::join!(f.call(&f.first_cookie, f.second, "enable"), async {
+        let waiting = async {
+            while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock')")
+                    .fetch_one(&f.db)
+                    .await?
+                {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            anyhow::Ok(())
+        };
+        tokio::time::timeout(Duration::from_secs(10), waiting).await??;
+        sqlx::query("SELECT pg_sleep_until(max(requested_at)+$1*INTERVAL '1 second') FROM platform_operator_enable_requests")
+                .bind(FACTOR_RECENT_AUTH_SECONDS)
+                .execute(&mut *held)
+                .await?;
+        held.rollback().await?;
+        anyhow::Ok(())
+    });
+    released?;
+    assert_eq!(status?, StatusCode::CONFLICT);
+    let enabled: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM platform_operators WHERE user_id=$1 AND enabled")
+            .bind(f.second)
+            .fetch_one(&f.db)
+            .await?;
+    assert_eq!(enabled, 0);
     Ok(())
 }
 
