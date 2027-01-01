@@ -1,0 +1,12 @@
+# systemctl enable --now openbao-bootstrap-check@permesi.timer
+[Unit]
+Description=Check the OpenBao bootstrap certificate every hour (%i)
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+# At the start of the server too.
+OnBootSec=2min
+
+[Install]
+WantedBy=timers.target

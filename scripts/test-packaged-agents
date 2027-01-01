@@ -4,6 +4,7 @@
 set -euo pipefail
 umask 077
 [[ $(bao version) == "OpenBao v2.7.4 "* ]]
+# The user of an OpenBao server here. The packages made the users of the Agents.
 useradd --system --no-create-home openbao
 cd "$(mktemp -d)"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
@@ -43,20 +44,24 @@ issue_pair() {
 }
 
 check_agent() {
-  local service=$1 dns=$2 bootstrap=/etc/$1/bootstrap dir=/run/$1
+  local service=$1 dns=$2 bootstrap=/etc/$1/bootstrap dir=/run/$1 user=openbao-agent-$1 other
   local socket=$dir/agent.sock bundle=$dir/tls.bundle.pem
-  install -d -o openbao -g "$service" -m 0750 "$dir"
+  install -d -o "$user" -g "$service" -m 0750 "$dir"
   bao write "pki-int/roles/$service-bootstrap" allowed_domains="$dns" allow_bare_domains=true \
     key_type=ec key_bits=256 client_flag=true ttl=24h max_ttl=720h >/dev/null
   issue_pair "$service" "$dns" >issued.log 2>&1 || { grep -v PRIVATE issued.log >&2; exit 1; }
   if grep -q "PRIVATE KEY" issued.log; then echo "FAILED: the guide prints the key" >&2; exit 1; fi
-  [[ $(stat -c '%U:%G:%a' "$bootstrap") == openbao:openbao:700 ]]
-  [[ $(stat -c '%n:%U:%G:%a' "$bootstrap"/*) == "$bootstrap/ca_cert.pem:openbao:openbao:600
-$bootstrap/cert_file.pem:openbao:openbao:600
-$bootstrap/key_file.pem:openbao:openbao:600" ]]
-  if setpriv --reuid "$service" --regid "$service" --clear-groups cat "$bootstrap/key_file.pem" >/dev/null 2>&1; then
-    echo "FAILED: $service can read the key of its Agent" >&2; exit 1
-  fi
+  [[ $(stat -c '%U:%G:%a' "$bootstrap") == "$user:$user:700" ]]
+  [[ $(stat -c '%n:%U:%G:%a' "$bootstrap"/*) == "$bootstrap/ca_cert.pem:$user:$user:600
+$bootstrap/cert_file.pem:$user:$user:600
+$bootstrap/key_file.pem:$user:$user:600" ]]
+  # Not the service, not the OpenBao server, and not the other Agent, even with this service's group.
+  for other in "$service" openbao openbao-agent-permesi openbao-agent-genesis; do
+    [[ $other != "$user" ]] || continue
+    if setpriv --reuid "$other" --regid "$service" --clear-groups cat "$bootstrap/key_file.pem" >/dev/null 2>&1; then
+      echo "FAILED: $other can read the key of $user" >&2; exit 1
+    fi
+  done
   bao write "pki-int/roles/$service-runtime" allowed_domains="$dns" allow_bare_domains=true \
     client_flag=false server_flag=true max_ttl=24h >/dev/null
   bao policy write "$service-agent" - <<EOF
@@ -70,7 +75,7 @@ EOF
   bao write "auth/cert/certs/$service-renew" certificate=@root.pem allowed_dns_sans="$dns" \
     token_policies="$service-renew" token_no_default_policy=true token_num_uses=1 token_bound_cidrs=127.0.0.1/32
 
-  setpriv --reuid openbao --regid "$service" --clear-groups env -i PATH="$PATH" \
+  setpriv --reuid "$user" --regid "$service" --clear-groups env -i PATH="$PATH" \
     bao agent -config="/usr/share/doc/$service/openbao-agent.hcl" >/dev/null 2>&1 &
   agent=$!
   for _ in {1..75}; do
@@ -78,8 +83,8 @@ EOF
     if [[ -s $bundle && -S $socket ]] && setpriv --reuid "$service" --regid "$service" \
         --clear-groups curl -fs --max-time 1 --unix-socket "$socket" -o /dev/null \
         http://localhost/v1/auth/token/lookup-self; then
-      [[ $(stat -c '%U:%G:%a' "$socket") == "openbao:$service:660" ]]
-      [[ $(stat -c '%U:%G:%a' "$bundle") == "openbao:$service:640" ]]
+      [[ $(stat -c '%U:%G:%a' "$socket") == "$user:$service:660" ]]
+      [[ $(stat -c '%U:%G:%a' "$bundle") == "$user:$service:640" ]]
       # The service needs nothing else, in particular not the token of its Agent.
       [[ $(ls -A "$dir") == $'agent.sock\ntls.bundle.pem' ]]
       openssl verify -verify_hostname "$dns" -purpose sslserver -CAfile root.pem "$bundle"
@@ -97,20 +102,42 @@ EOF
   echo "FAILED: packaged $service Agent did not serve an authenticated socket and render TLS" >&2
   exit 1
 }
-# While the Agent runs: it must not offer the service the login that renews.
+# While the Agent runs: it must not offer the service the login that renews. Started as root, the
+# script works as the user of the Agent, with the home directory of root in its environment.
 check_renewal() {
-  local before
-  before=$(cat "$2/key_file.pem")
+  local before user=openbao-agent-$1 key=$2/key_file.pem cert=$2/cert_file.pem
+  before=$(cat "$key")
   install -m 0755 "/usr/share/doc/$1/openbao-bootstrap-renew" /usr/local/sbin/
-  as_agent() {
-    setpriv --reuid openbao --regid "$1" --clear-groups env -i PATH="$PATH" \
-      BAO_ADDR=https://openbao.example.invalid:8200 /usr/local/sbin/openbao-bootstrap-renew "$2" "$1"
+  renew() {
+    env -i PATH="$PATH" HOME=/root BAO_ADDR=https://openbao.example.invalid:8200 \
+      /usr/local/sbin/openbao-bootstrap-renew "$1" "$service"
   }
-  [[ $(as_agent "$1" renew) == *"nothing to do yet" ]]
-  [[ $(as_agent "$1" renew-now) == *"renewed the bootstrap certificate"* ]]
-  [[ $(cat "$2/key_file.pem") != "$before" ]]
-  [[ $(stat -c '%U:%a' "$2"/{cert,key}_file.pem) == $'openbao:600\nopenbao:600' ]]
-  /usr/local/sbin/openbao-bootstrap-renew check "$1"
+  refused() { # <action> <message>
+    local said
+    if said=$(renew "$1" 2>&1); then echo "FAILED: $1 accepts it: $said" >&2; exit 1; fi
+    [[ $said == *"$2"* ]] || { echo "FAILED: $1 said $said" >&2; exit 1; }
+  }
+  [[ $(renew check-socket) == *"cannot use the certificate of its Agent" ]]
+  [[ $(renew renew) == *"nothing to do yet" ]]
+  cp -p "$cert" old.pem
+  [[ $(renew renew-now) == *"renewed the bootstrap certificate"* ]]
+  [[ $(cat "$key") != "$before" ]]
+  [[ $(stat -c '%U:%a' "$cert" "$key") == "$user:600"$'\n'"$user:600" ]]
+  renew check
+  # A replacement that stopped between its two renames: the check sees it, the start of the Agent ends it.
+  cp -p "$cert" "$cert.new"; cp -p old.pem "$cert"
+  refused check "a replacement was interrupted"
+  [[ $(renew repair) == *"finished a replacement"* ]]
+  renew check; renew repair
+  cp -p "$cert" "$cert.new"; cp -p old.pem "$cert"
+  [[ $(renew renew) == *"finished a replacement"*"nothing to do yet" ]]
+  # Neither says that all is well while the Agent cannot use the files.
+  cp -p "$cert" good.pem; cp -p old.pem "$cert"
+  refused check "do not belong together"; refused renew "do not belong together"
+  cp -p good.pem "$cert"
+  chown root "$key"; refused check "cannot read"; refused renew "cannot read"; chown "$user" "$key"
+  mv "$key" key.away; refused check "cannot read"; refused renew "cannot read"; mv key.away "$key"
+  renew check
 }
 check_agent permesi auth.permesi.localhost
 check_agent genesis genesis.permesi.localhost

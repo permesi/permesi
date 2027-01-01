@@ -41,13 +41,17 @@ for service in permesi genesis; do
   install "$service"
   test "$(getent passwd "$service" | cut -d: -f7)" = /usr/sbin/nologin || fail "$service has no service user"
   test "$(stat -c "%U:%G %a" "/etc/$service")" = "root:$service 750" || fail "/etc/$service: $(stat -c "%U:%G %a" "/etc/$service")"
+  agent="openbao-agent-$service"
+  test "$(getent passwd "$agent" | cut -d: -f7)" = /usr/sbin/nologin || fail "the Agent of $service has no user"
+  test "$(id -G "$agent")" = "$(id -g "$agent")" || fail "$agent is in the group of somebody else"
   as() { setpriv --reuid "$1" --regid "$1" --clear-groups "${@:2}"; }
   as "$service" "/usr/bin/$service" --version
   echo ca > "/etc/$service/ca.pem"
   as "$service" cat "/etc/$service/ca.pem" >/dev/null || fail "$service cannot read /etc/$service"
   ! as nobody cat "/etc/$service/ca.pem" 2>/dev/null || fail "others can read /etc/$service"
   for file in "$service.env.example" openbao-agent.hcl "openbao-agent-$service.service" \
-      openbao-bootstrap-renew "openbao-bootstrap-renew@.service" "openbao-bootstrap-renew@.timer"; do
+      openbao-bootstrap-renew "openbao-bootstrap-renew@.service" "openbao-bootstrap-renew@.timer" \
+      "openbao-bootstrap-check@.service" "openbao-bootstrap-check@.timer"; do
     test -s "/usr/share/doc/$service/$file" || test -e /etc/dpkg/dpkg.cfg.d/excludes || fail "$file is missing"
   done
 done
@@ -72,10 +76,10 @@ if command -v systemctl >/dev/null; then
   units="permesi.service genesis.service openbao-agent-permesi.service openbao-agent-genesis.service"
   timer=""
   if test -e /usr/share/doc/permesi/openbao-bootstrap-renew; then
-    cp /usr/share/doc/permesi/openbao-bootstrap-renew@.* /etc/systemd/system/
+    cp /usr/share/doc/permesi/openbao-bootstrap-{renew,check}@.* /etc/systemd/system/
     command install -m 755 /usr/share/doc/permesi/openbao-bootstrap-renew /usr/local/sbin/
-    units="$units openbao-bootstrap-renew@permesi.service"
-    timer=openbao-bootstrap-renew@permesi.timer
+    units="$units openbao-bootstrap-renew@permesi.service openbao-bootstrap-check@permesi.service"
+    timer="openbao-bootstrap-renew@permesi.timer openbao-bootstrap-check@permesi.timer"
   fi
   # shellcheck disable=SC2086 # A list of names
   messages="$(systemd-analyze verify $units $timer 2>&1)" || fail "$messages"
@@ -93,6 +97,7 @@ for service in permesi genesis; do
   test ! -v link || test ! -L "/etc/systemd/system/multi-user.target.wants/$service.service" || fail "$service is still enabled"
   test -s "/etc/$service/ca.pem" || fail "removing $service deleted its configuration"
   getent passwd "$service" >/dev/null || fail "removing $service deleted its user"
+  getent passwd "openbao-agent-$service" >/dev/null || fail "removing $service deleted the user of its Agent"
 done
 '
 # With systemd: Fedora and Rocky by an extra package, the others test the files alone.

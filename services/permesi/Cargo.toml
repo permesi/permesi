@@ -42,6 +42,8 @@ assets = [
     ["../../contrib/openbao-agent/openbao-bootstrap-renew", "usr/share/doc/permesi/openbao-bootstrap-renew", "755"],
     ["../../contrib/openbao-agent/openbao-bootstrap-renew@.service", "usr/share/doc/permesi/openbao-bootstrap-renew@.service", "644"],
     ["../../contrib/openbao-agent/openbao-bootstrap-renew@.timer", "usr/share/doc/permesi/openbao-bootstrap-renew@.timer", "644"],
+    ["../../contrib/openbao-agent/openbao-bootstrap-check@.service", "usr/share/doc/permesi/openbao-bootstrap-check@.service", "644"],
+    ["../../contrib/openbao-agent/openbao-bootstrap-check@.timer", "usr/share/doc/permesi/openbao-bootstrap-check@.timer", "644"],
 ]
 
 [package.metadata.generate-rpm]
@@ -66,6 +68,8 @@ assets = [
     { source = "../../contrib/openbao-agent/openbao-bootstrap-renew", dest = "/usr/share/doc/permesi/openbao-bootstrap-renew", mode = "755", doc = true },
     { source = "../../contrib/openbao-agent/openbao-bootstrap-renew@.service", dest = "/usr/share/doc/permesi/openbao-bootstrap-renew@.service", mode = "644", doc = true },
     { source = "../../contrib/openbao-agent/openbao-bootstrap-renew@.timer", dest = "/usr/share/doc/permesi/openbao-bootstrap-renew@.timer", mode = "644", doc = true },
+    { source = "../../contrib/openbao-agent/openbao-bootstrap-check@.service", dest = "/usr/share/doc/permesi/openbao-bootstrap-check@.service", mode = "644", doc = true },
+    { source = "../../contrib/openbao-agent/openbao-bootstrap-check@.timer", dest = "/usr/share/doc/permesi/openbao-bootstrap-check@.timer", mode = "644", doc = true },
 ]
 
 [lints]

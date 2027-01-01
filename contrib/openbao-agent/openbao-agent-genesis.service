@@ -13,6 +13,8 @@ Group=genesis
 ExecStart=/usr/bin/bao agent -config=/etc/openbao/genesis.hcl
 Restart=always
 RestartSec=2s
+# Finish a renewal of the certificate that was interrupted, if this server renews it.
+ExecStartPre=-/bin/sh -c 'test ! -x /usr/local/sbin/openbao-bootstrap-renew || exec /usr/local/sbin/openbao-bootstrap-renew repair genesis'
 RuntimeDirectory=genesis
 RuntimeDirectoryMode=0750
 
@@ -26,6 +28,7 @@ ProtectSystem=strict
 # Empty instead of closed: bao looks for a file in its home directory and stops if it may not.
 ProtectHome=tmpfs
 ProtectClock=true
+ReadWritePaths=-/etc/genesis/bootstrap
 ProtectControlGroups=true
 ProtectHostname=true
 ProtectKernelLogs=true

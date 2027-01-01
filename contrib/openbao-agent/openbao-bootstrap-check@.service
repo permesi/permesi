@@ -1,0 +1,41 @@
+# For the instance permesi or genesis, started by the timer of the same name.
+[Unit]
+Description=Check the OpenBao bootstrap certificate (%i)
+Documentation=https://github.com/permesi/permesi/blob/main/openbao/contrib/opentofu/README.md#renew-the-bootstrap-certificate
+# It has failed when the Agent cannot use its certificate, or less than a third of the lifetime is left.
+
+[Service]
+Type=oneshot
+User=openbao-agent-%i
+Group=%i
+ExecStart=/usr/local/sbin/openbao-bootstrap-renew check %i
+TimeoutStartSec=1min
+
+# Hardening
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateNetwork=true
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+LimitCORE=0

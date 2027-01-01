@@ -69,6 +69,9 @@ its Debian 13 container. It starts both installed HCL examples unchanged
 with OpenBao 2.7.4, a loopback server and disposable PKI. It requires an
 authenticated lookup as the service user, the expected socket and bundle
 permissions, and a trusted certificate with a matching private key.
+Each Agent runs as its own user from the package, and nobody else can read its
+key. The installed script then renews the pair, finishes an interrupted
+replacement and refuses files that the Agent cannot use.
 
 The `openbao_agent_lease` target of each service runs the real binary with PostgreSQL, OpenBao
 2.7.4 and an OpenBao Agent whose token lives for 80 seconds. It lets the Agent log in again and

@@ -385,6 +385,33 @@ def bootstrap_renewal(bao, tofu, env, ca, work_root):
     check("without the option nothing renews a bootstrap certificate, and the old pair stays",
           r.returncode == 1 and "not renewed" in r.stderr and pair() == before, r.stderr[-200:])
 
+    sock = dirs["permesi"] / "agent.sock"
+    agent = ["bao", "agent", f"-config={configs['permesi']}"]
+    # An Agent that presents the certificate for the service's requests would share the right to renew.
+    shared = dirs["permesi"] / "shared.hcl"
+    shared.write_text(configs["permesi"].read_text().replace("vault {", f"""vault {{
+  client_cert = "{dirs['permesi'] / 'cert_file.pem'}"
+  client_key = "{dirs['permesi'] / 'key_file.pem'}"
+""", 1))
+    log = work_root / "renewal-agent.log"
+    def socket_check(command):
+        """The command of the guide, before the module knows a login for the renewal."""
+        sock.unlink(missing_ok=True)
+        with log.open("a") as out, process(command, out):
+            for _ in range(50):
+                r = script_run("check-socket")
+                if "no socket" not in r.stderr and "cannot tell" not in r.stderr:
+                    break
+                time.sleep(.2)
+        sock.unlink(missing_ok=True)
+        return r
+
+    r = socket_check(["bao", "agent", f"-config={shared}"])
+    check("before the renewal is allowed, the guide's check finds an Agent that shares its certificate",
+          r.returncode == 1 and "presents its certificate" in r.stderr, r.stderr[-200:])
+    r = socket_check(agent)
+    check("and it accepts the shipped example", r.returncode == 0 and "cannot use" in r.stdout, r.stderr[-200:])
+
     # The container sees the address of Podman's network or its port forwarder.
     for svc in names:
         env[f"TF_VAR_{svc}_bootstrap_renewal_cidrs"] = '["10.0.0.0/8","127.0.0.0/8","169.254.0.0/16","172.16.0.0/12","192.168.0.0/16"]'
@@ -435,7 +462,6 @@ def bootstrap_renewal(bao, tofu, env, ca, work_root):
     agent_role = "auth/cert/certs/permesi-agent"
     limits = {k: bao.call("GET", agent_role)[1]["data"][k] for k in ("token_ttl", "token_max_ttl")}
     bao.call("POST", agent_role, body={"token_ttl": 5, "token_max_ttl": 12})
-    sock = dirs["permesi"] / "agent.sock"
     created = lambda: AgentSocket.call(sock, "GET", "auth/token/lookup-self")[1].get("data", {}).get("creation_time")
 
     def wait_for_login(previous=None, seconds=40):
@@ -446,14 +472,6 @@ def bootstrap_renewal(bao, tofu, env, ca, work_root):
             time.sleep(.5)
         return None
 
-    agent = ["bao", "agent", f"-config={configs['permesi']}"]
-    # An Agent that presents the certificate for the service's requests would share the right to renew.
-    shared = dirs["permesi"] / "shared.hcl"
-    shared.write_text(configs["permesi"].read_text().replace("vault {", f"""vault {{
-  client_cert = "{dirs['permesi'] / 'cert_file.pem'}"
-  client_key = "{dirs['permesi'] / 'key_file.pem'}"
-""", 1))
-    log = work_root / "renewal-agent.log"
     with log.open("a") as out, process(["bao", "agent", f"-config={shared}"], out):
         check("fixture Agent with a client certificate for every request starts", bool(wait_for_login()))
         reached = AgentSocket.call(sock, "POST", "auth/cert/login", {"name": "permesi-renew"})[0]

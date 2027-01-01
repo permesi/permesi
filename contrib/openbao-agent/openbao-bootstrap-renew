@@ -2,18 +2,25 @@
 # Renew the certificate with which an OpenBao Agent logs in, or tell how long it lasts.
 #
 # Usage: openbao-bootstrap-renew check <permesi|genesis> [days]
+#        openbao-bootstrap-renew check-socket <permesi|genesis>
 #        openbao-bootstrap-renew renew <permesi|genesis>
 #        openbao-bootstrap-renew renew-now <permesi|genesis>
+#        openbao-bootstrap-renew repair <permesi|genesis>
 #
-# check      needs no OpenBao. It fails when less than a third of the lifetime is left, or fewer
-#            than the given number of days.
-# renew      replaces the certificate and its key once a third of the lifetime is over. Until
-#            then it does nothing, so a daily timer leaves most of the lifetime for an outage.
-# renew-now  replaces them at once.
+# check         needs no OpenBao. It fails when the Agent cannot use its certificate and key, and when
+#               less than a third of the lifetime is left, or fewer than the given number of days.
+# check-socket  asks the running Agent to log in for the service, which must be refused. Do this before
+#               the OpenTofu module allows the renewal.
+# renew         replaces the certificate and its key once a third of the lifetime is over. Until
+#               then it does nothing, so a daily timer leaves most of the lifetime for an outage.
+# renew-now     replaces them at once.
+# repair        finishes a replacement that was interrupted. The unit of the Agent does it at each start.
 #
 # The private key is made here and never leaves this computer. OpenBao signs a request for it
 # through a login that can do nothing else; the OpenTofu module has to allow that first. The
 # Agent reads the new files at its next login and needs no restart.
+#
+# It works as the owner of the key. Started as root, it changes to that user first.
 #
 # Settings: BAO_ADDR; BAO_CACERT (ca_cert.pem beside the certificate); BOOTSTRAP_DIR
 # (/etc/<service>/bootstrap); BOOTSTRAP_TTL (720h, which is also the limit of OpenBao's role);
@@ -22,14 +29,13 @@ set -euo pipefail
 umask 077
 
 fail() { echo "$service: $*" >&2; exit 1; }
-usage() { echo "usage: $0 check <permesi|genesis> [days] | renew <permesi|genesis> | renew-now <permesi|genesis>" >&2; exit 2; }
+usage() { sed -n 's/^# \(Usage:\|      \) openbao/\1 openbao/p' "$0" >&2; exit 2; }
 
 [[ $# -ge 2 && $2 =~ ^(permesi|genesis)$ ]] || usage
 action=$1 service=$2
 case "$action:$#" in
-  check:2) ;;
   check:3) [[ $3 =~ ^[0-9]{1,4}$ ]] || usage ;;
-  renew:2 | renew-now:2) ;;
+  check:2 | check-socket:2 | renew:2 | renew-now:2 | repair:2) ;;
   *) usage ;;
 esac
 
@@ -37,38 +43,80 @@ dir=${BOOTSTRAP_DIR:-/etc/$service/bootstrap}
 cert=$dir/cert_file.pem key=$dir/key_file.pem
 socket=${AGENT_SOCKET:-/run/$service/agent.sock}
 guide="see 'Renew the bootstrap certificate' in openbao/contrib/opentofu/README.md"
+# bao looks for a file there, and stops if it may not open the home directory of somebody else.
+export HOME=/nonexistent
+
+if ((EUID == 0)); then
+  owner=$(stat -c %u "$dir") || fail "$dir is missing, $guide"
+  ((owner == 0)) || exec setpriv --reuid "$owner" --regid "$service" --clear-groups "$0" "$@"
+fi
 
 seconds() { date -d "$(openssl x509 -in "$cert" -noout "-$1" | cut -d= -f2)" +%s; }
 belongs() { # <certificate> <key>
   local public
-  public=$(openssl x509 -in "$1" -noout -pubkey) && [[ $public == "$(openssl pkey -in "$2" -pubout)" ]]
+  public=$(openssl x509 -in "$1" -noout -pubkey 2>/dev/null) && [[ $public == "$(openssl pkey -in "$2" -pubout 2>/dev/null)" ]]
+}
+usable() {
+  [[ -r $cert ]] || fail "$(id -un) cannot read $cert"
+  [[ -r $key ]] || fail "$(id -un) cannot read $key"
+  belongs "$cert" "$key" || fail "$cert and $key do not belong together, $guide"
+}
+# A stop between the two renames at the end leaves the new key beside the old certificate.
+interrupted() { [[ -s $cert.new ]] && belongs "$cert.new" "$key" && ! belongs "$cert" "$key"; }
+repair() {
+  if interrupted; then
+    mv -f "$cert.new" "$cert"
+    sync "$dir"
+    echo "$service: finished a replacement that was interrupted"
+  fi
 }
 read_dates() {
-  [[ -r $cert ]] || fail "cannot read $cert"
   start=$(seconds startdate) end=$(seconds enddate) now=$(date +%s)
   left=$((end - now)) life=$((end - start))
   until="$(date -u -d "@$end" '+%Y-%m-%d %H:%M UTC')"
 }
+login() { bao write -field=token auth/cert/login "name=$service-renew"; }
+# What the service gets that asks the Agent's socket for this login. The token is not kept.
+socket_login() { { BAO_ADDR=unix://$socket BAO_CLIENT_CERT='' BAO_CLIENT_KEY='' login >/dev/null; } 2>&1; }
+present="remove client_cert and client_key from the block 'vault' of the Agent's file and restart the Agent, $guide"
 
-if [[ $action == check ]]; then
-  read_dates
-  limit=$((life / 3))
-  [[ -z ${3:-} ]] || limit=$((10#$3 * 86400))
-  ((left > 0)) || fail "the bootstrap certificate ended on $until: the Agent can't log in again, $guide"
-  ((left >= limit)) || fail "the bootstrap certificate ends on $until, in $((left / 3600)) hours, $guide"
-  echo "$service: the bootstrap certificate is valid until $until"
-  exit
-fi
+case "$action" in
+  check)
+    # A renewal may be between its two renames right now.
+    ! interrupted || sleep 2
+    ! interrupted || fail "a replacement was interrupted: the Agent can't log in until 'repair' or the next renewal"
+    usable
+    read_dates
+    limit=$((life / 3))
+    [[ -z ${3:-} ]] || limit=$((10#$3 * 86400))
+    ((left > 0)) || fail "the bootstrap certificate ended on $until: the Agent can't log in again, $guide"
+    ((left >= limit)) || fail "the bootstrap certificate ends on $until, in $((left / 3600)) hours, $guide"
+    echo "$service: the bootstrap certificate is valid until $until"
+    exit ;;
+  check-socket)
+    [[ -S $socket ]] || fail "no socket at $socket: is the Agent running?"
+    if answer=$(socket_login); then fail "the service can log in with the certificate of its Agent: $present"; fi
+    case "$answer" in
+      *"no client certificate found"*) echo "$service: the service cannot use the certificate of its Agent"; exit ;;
+      *"invalid certificate"*) fail "the Agent presents its certificate for the service: $present" ;;
+      *) fail "cannot tell whether the service can use the certificate of its Agent: $answer" ;;
+    esac ;;
+esac
 
 # Files of another user would lock the Agent out.
-[[ -O $dir ]] || fail "run this as the owner of $dir"
+[[ -O $dir ]] || fail "$dir must belong to the user of the Agent, and this must run as that user"
 exec 9<"$dir"
-flock -n 9 || fail "another renewal is running"
-
-# A stop between the two renames below leaves the new key beside the old certificate.
-if [[ -s $cert.new ]] && ! belongs "$cert" "$key" && belongs "$cert.new" "$key"; then
-  mv -f "$cert.new" "$cert"
+if [[ $action == repair ]]; then
+  # A renewal that waits for the network holds the lock, and has not touched the pair yet.
+  interrupted || { usable; exit; }
+  flock -w 10 9 || fail "a renewal is running"
+  repair
+  usable
+  exit
 fi
+flock -n 9 || fail "another renewal is running"
+repair
+usable
 read_dates
 ((left > 0)) || fail "the bootstrap certificate ended on $until and can't renew itself, $guide"
 if [[ $action == renew ]] && ((left * 3 > life * 2)); then
@@ -80,13 +128,9 @@ not_renewed="not renewed, the bootstrap certificate ends on $until, $guide"
 : "${BAO_ADDR:?set the address of OpenBao}"
 export BAO_CACERT=${BAO_CACERT:-$dir/ca_cert.pem} BAO_CLIENT_CERT=$cert BAO_CLIENT_KEY=$key
 unset BAO_TOKEN VAULT_TOKEN
-# The token works once and ends after five minutes. It stays out of the arguments and the log.
-login() { bao write -field=token auth/cert/login "name=$service-renew"; }
 
 # The renewal is not for the service: its Agent must not present the certificate for requests of the socket.
-if [[ -S $socket ]] && BAO_ADDR=unix://$socket BAO_CLIENT_CERT='' BAO_CLIENT_KEY='' login >/dev/null 2>&1; then
-  fail "not renewed: remove client_cert and client_key from the block 'vault' of the Agent's file and restart the Agent, $guide"
-fi
+if [[ -S $socket ]] && socket_login >/dev/null; then fail "not renewed: $present"; fi
 
 names=$(openssl x509 -in "$cert" -noout -ext subjectAltName | sed -n '2s/[[:space:]]//gp')
 first=${names%%,*}
@@ -94,6 +138,7 @@ first=${names%%,*}
 rm -f "$key.new" "$cert.new"
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$key.new"
 request=$(openssl req -new -key "$key.new" -subj "/CN=${first#DNS:}" -addext "subjectAltName=$names")
+# The token works once and ends after five minutes. It stays out of the arguments and the log.
 token=$(login) || fail "$not_renewed"
 BAO_TOKEN=$token bao write -field=certificate "pki-int/sign/$service-bootstrap" \
   csr=- "ttl=${BOOTSTRAP_TTL:-720h}" <<<"$request" >"$cert.new" || fail "$not_renewed"

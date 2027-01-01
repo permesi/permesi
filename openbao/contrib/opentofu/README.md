@@ -331,8 +331,44 @@ again: its services stop within a day, and somebody has to issue a new certifica
 you turn this on. A daily timer then makes a new key on the server, lets OpenBao sign it and replaces the old pair once a third
 of its lifetime is over. With the 30 days it asks for, OpenBao or the server can be away for about 19 days.
 
-1. Allow it in the module. Name the address from which OpenBao sees the server; the field `src` in
-   `ip route get <address of OpenBao>` shows it if nothing in between changes it:
+Keep the order: OpenTofu cannot see how the Agent on your server is set up, so the server is made ready and
+checked first. Each Agent has its own user already, see above.
+
+1. **The Agent keeps its certificate to itself.** The block `vault` in `/etc/openbao/<service>.hcl` must not have
+   `client_cert` and `client_key`. Remove both lines if an older example put them there, and restart the Agent; the ones
+   in `auto_auth` stay. The certificate is for the login of the Agent and for its renewal, not for requests of the service.
+
+2. **Install the script and check this.** The files are in `contrib/openbao-agent`, and the packages have them in
+   `/usr/share/doc/<service>`. Here for Permesi:
+
+   ```bash
+   cd /usr/share/doc/permesi
+   sudo install -m 0755 openbao-bootstrap-renew /usr/local/sbin/
+   sudo install -m 0644 openbao-bootstrap-*@.service openbao-bootstrap-*@.timer /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo /usr/local/sbin/openbao-bootstrap-renew check-socket permesi
+   ```
+
+   The last command tries to log in through the socket, as the service could. Go on only if it says
+   `the service cannot use the certificate of its Agent`.
+
+3. **Find the address from which OpenBao sees the server.** The renewal is bound to it, so that a copied key is of no use
+   elsewhere. That holds only if OpenBao sees the server's own address, and no other computer can send from it. Do not turn
+   the renewal on if several servers reach OpenBao through one NAT address, or through a proxy or load balancer, unless it
+   passes the real address on and OpenBao trusts only it to do so: `x_forwarded_for_authorized_addrs` or
+   `proxy_protocol_behavior = "deny_unauthorized"` with `proxy_protocol_authorized_addrs` on the listener.
+
+   The audit log of OpenBao has the address of each login as `remote_address`. Test it too. With an operator token:
+
+   ```bash
+   bao write auth/token/roles/address-test token_bound_cidrs=192.0.2.10/32 token_explicit_max_ttl=5m
+   bao token create -role=address-test -policy=default -ttl=5m -field=token
+   ```
+
+   Run `bao token lookup` with this token in `BAO_TOKEN` on the server, where it must work, and on another computer that
+   takes the same way to OpenBao, where it must say `permission denied`. Then `bao delete auth/token/roles/address-test`.
+
+4. **Allow it in the module** with that address:
 
    ```bash
    export TF_VAR_permesi_bootstrap_renewal_cidrs='["192.0.2.10/32"]'
@@ -340,39 +376,47 @@ of its lifetime is over. With the 30 days it asks for, OpenBao or the server can
    ```
 
    Each variable adds a certificate login, `permesi-renew` or `genesis-renew`. It accepts the same certificate as the
-   Agent's login, only from these addresses, and its token signs one certificate for the names of its service. Keep the
-   variables set for every later apply.
+   Agent's login, only from these addresses, and its token signs one certificate for the names of its service. Set the
+   variable of a service only after its step 2, and keep it set for every later apply.
 
-2. The block `vault` in `/etc/openbao/<service>.hcl` must not have `client_cert` and `client_key`. Remove both lines if
-   an older example put them there, and restart the Agent; the ones in `auto_auth` stay. The certificate is for the
-   login of the Agent and for its renewal, not for requests of the service. The script below refuses to work otherwise.
-
-3. Install the script and its units, here for Permesi. They are in `contrib/openbao-agent`, and the packages have them in
-   `/usr/share/doc/<service>`:
+5. **Renew once by hand,** which shows that all of it works, then turn on both timers:
 
    ```bash
-   cd /usr/share/doc/permesi
-   sudo install -m 0755 openbao-bootstrap-renew /usr/local/sbin/
-   sudo install -m 0644 openbao-bootstrap-renew@.service openbao-bootstrap-renew@.timer /etc/systemd/system/
    echo 'BAO_ADDR=https://openbao.example.com:8200' | sudo tee /etc/openbao/permesi-renew.env
-   sudo systemctl daemon-reload
+   sudo env BAO_ADDR=https://openbao.example.com:8200 /usr/local/sbin/openbao-bootstrap-renew renew-now permesi
+   sudo systemctl enable --now openbao-bootstrap-renew@permesi.timer openbao-bootstrap-check@permesi.timer
    ```
 
-4. Renew once by hand, which shows that all of it works, then turn on the timer:
-
-   ```bash
-   sudo setpriv --reuid openbao --regid permesi --clear-groups env BAO_ADDR=https://openbao.example.com:8200 \
-     /usr/local/sbin/openbao-bootstrap-renew renew-now permesi
-   sudo systemctl enable --now openbao-bootstrap-renew@permesi.timer
-   ```
-
-The Agent needs no restart. It reads the new pair at its next login, at most 24 hours later. The one exception is an OpenBao
+The Agent needs no restart. It reads the new pair at its next login, at most 24 hours later. If the server stops in the
+middle of a replacement, the next start of the Agent finishes it. The one exception is an OpenBao
 listener with `tls_require_and_verify_client_cert`: it wants a certificate for every request, so the Agent needs the
-two lines of step 2 and this renewal does not fit.
+two lines of step 1 and this renewal does not fit.
 
-**Watch it.** A run that fails is repeated four times, every 15 minutes, and then leaves the unit
-`openbao-bootstrap-renew@permesi.service` failed. This check tells how long the certificate lasts. It asks nobody, so it
-also works without the renewal. It ends with 1 when less than a third of the lifetime is left, or fewer days than you name:
+**Watch it.** Trouble shows as a failed unit:
+
+- `openbao-bootstrap-renew@permesi.service` has failed when a renewal did not work in five tries within about an hour. It tries
+  again the next day.
+- `openbao-bootstrap-check@permesi.service` runs every hour and needs no OpenBao. It has failed when the Agent cannot use its
+  certificate and key, or when less than a third of the lifetime is left. Turn its timer on without the renewal too.
+- `openbao-agent-permesi.service` has failed after five ends within two minutes, which means a wrong file.
+- `permesi.service` has failed after a wrong setting. While it waits for its Agent, and so for OpenBao, it is `activating`.
+  Without the database it starts again and again and looks `active` in between, so let your monitoring ask its
+  address `/ready` as well.
+
+`systemctl list-units --state=failed,activating 'openbao-*' 'permesi*' 'genesis*'` shows all of them. Let your monitoring
+look, because nobody else does. With Prometheus and the node exporter, started with `--collector.systemd`, this rule is enough:
+
+```yaml
+- alert: PermesiUnitNotWorking
+  expr: |
+    max without (state, type) (node_systemd_unit_state{state=~"failed|activating",
+      name=~"(permesi|genesis|openbao-agent-.+|openbao-bootstrap-.+)[.]service"}) == 1
+  for: 10m
+  annotations:
+    summary: "{{ $labels.name }} on {{ $labels.instance }} has failed or does not get ready"
+```
+
+To see the same by hand, or to ask for a number of days:
 
 ```bash
 sudo /usr/local/sbin/openbao-bootstrap-renew check permesi
@@ -381,9 +425,10 @@ sudo /usr/local/sbin/openbao-bootstrap-renew check permesi 14
 
 **After a longer outage** the certificate has ended and cannot renew itself. Issue a new pair as above.
 
-**What a copied key can do.** Whoever can read the key file can log in as the Agent until the certificate ends, as before.
-It can be renewed only from the addresses of step 1, so a copy on another computer still ends with its
-certificate. Somebody who stays on the server itself can renew for as long as the login exists.
+**What a copied key can do.** Whoever can read the key file can log in as the Agent, from anywhere, until the certificate
+ends, as before. It can be renewed only by a computer that OpenBao sees at an address of step 4. If that address
+belongs to this server alone, a copy on another computer ends with its certificate. If others share the address, they
+can renew a copy for as long as the login exists, and so can somebody who stays on the server itself.
 
 **To end it,** unset the variable and apply. Certificates that exist stay valid until their own end. After a
 theft follow [Revoke the credentials of one service at once](../../README.md#revoke-the-credentials-of-one-service-at-once),
