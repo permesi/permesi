@@ -11,7 +11,8 @@ use super::{
     types::{
         ApplicationPath, CreateMachineRequest, CreateMachineSecretRequest, CreatedMachineResponse,
         IssuedMachineSecretResponse, MachineDetailResponse, MachinePath, MachineQuery,
-        MachineResponse, MachineScopesRequest, MachineSecretPath, Page, PatchMachineRequest,
+        MachineResponse, MachineScopesRequest, MachineSecretPath, MachineState, Page,
+        PatchMachineRequest,
     },
 };
 use crate::{
@@ -129,17 +130,17 @@ async fn count_secret_change(
 #[utoipa::path(
     get,
     path = "/v1/applications/{app_id}/machines",
-    params(("app_id" = String, Path, description = "Application UUID"), ("after" = Option<String>, Query, format = "uuid", description = "`next_cursor` of the previous page."), ("q" = Option<String>, Query, description = "Part of the name, or the whole ID of a machine or of one of its secrets. A secret itself is refused.")),
+    params(("app_id" = String, Path, description = "Application UUID"), ("after" = Option<String>, Query, format = "uuid", description = "`next_cursor` of the previous page."), ("q" = Option<String>, Query, description = "Part of the name, or the whole ID of a machine or of one of its secrets. A secret itself is refused."), ("state" = inline(Option<MachineState>), Query, description = "Only machines that are active or stopped. All without it.")),
     responses(
         (status = 200, description = "Up to 50 machines, newest first.", body = Page<MachineResponse>),
-        (status = 400, description = "Invalid cursor or search."),
+        (status = 400, description = "Invalid cursor, search or state."),
         (status = 401, description = "Missing or invalid full session."),
         (status = 403, description = "Enabled platform operator required."),
         (status = 404, description = "Application not found."),
     ),
     tag = "machines"
 )]
-/// Lists the machines of an application, stopped ones included.
+/// Lists the machines of an application, stopped ones included unless `state` leaves them out.
 pub(crate) async fn list_machines(
     Path(path): Path<ApplicationPath>,
     headers: HeaderMap,
@@ -150,7 +151,10 @@ pub(crate) async fn list_machines(
         Ok(context) => context,
         Err(refused) => return refused,
     };
-    match manage::list(&pool, &context, query.after, query.q.as_deref()).await {
+    let stopped = query
+        .state
+        .map(|state| matches!(state, MachineState::Stopped));
+    match manage::list(&pool, &context, query.after, query.q.as_deref(), stopped).await {
         Ok((items, next)) => Json(Page {
             items: items.into_iter().map(MachineResponse::from).collect(),
             next_cursor: next.map(|id| id.to_string()),

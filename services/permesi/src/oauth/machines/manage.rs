@@ -60,11 +60,13 @@ pub(crate) struct Change {
 
 /// Lists living machines of an application, newest first. `query` is a part of the name or the
 /// whole ID of a machine or of one of its secrets. A secret itself is refused.
+/// `stopped` leaves only stopped machines, or only active ones.
 pub(crate) async fn list(
     pool: &PgPool,
     context: &ApplicationContext,
     after: Option<Uuid>,
     query: Option<&str>,
+    stopped: Option<bool>,
 ) -> Result<(Vec<Machine>, Option<Uuid>), Error> {
     let query = query.map(str::trim).filter(|query| !query.is_empty());
     if let Some(query) = query {
@@ -98,6 +100,7 @@ pub(crate) async fn list(
              AND ($4::text IS NULL OR strpos(lower(m.name), lower($4)) > 0 OR m.id = $5
                  OR EXISTS (SELECT 1 FROM application_machine_secrets s
                      WHERE s.id = $5 AND s.machine_id = m.id))
+             AND ($7::boolean IS NULL OR (m.disabled_at IS NOT NULL) = $7)
          ORDER BY m.created_at DESC, m.id DESC LIMIT $6"
     ))
     .bind(context.application_id)
@@ -106,6 +109,7 @@ pub(crate) async fn list(
     .bind(query)
     .bind(query.and_then(|query| Uuid::parse_str(query).ok()))
     .bind(limit())
+    .bind(stopped)
     .fetch_all(pool)
     .await?;
     Ok(page(rows, |row: &Machine| row.id))

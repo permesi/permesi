@@ -4067,7 +4067,7 @@
         "tags": [
           "machines"
         ],
-        "summary": "Lists the machines of an application, stopped ones included.",
+        "summary": "Lists the machines of an application, stopped ones included unless `state` leaves them out.",
         "operationId": "list_machines",
         "parameters": [
           {
@@ -4097,6 +4097,20 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Only machines that are active or stopped. All without it.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Which machines a list has.",
+              "enum": [
+                "active",
+                "stopped"
+              ]
+            }
           }
         ],
         "responses": {
@@ -4111,7 +4125,7 @@
             }
           },
           "400": {
-            "description": "Invalid cursor or search.",
+            "description": "Invalid cursor, search or state.",
             "content": {
               "application/json": {
                 "schema": {

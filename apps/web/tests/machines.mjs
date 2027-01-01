@@ -33,7 +33,9 @@ export async function machineReply(method, url, input, base) {
   const [machineId, part, secretId] = path.slice(`${base}/machines`.length + 1).split('/');
   if (method === 'GET' && !machineId) {
     const search = url.searchParams.get('q')?.toLowerCase();
-    const found = machines.filter(({machine, secrets}) => !search || machine.name.toLowerCase().includes(search) || machine.id === search || secrets.some(entry => entry.id === search));
+    const state = url.searchParams.get('state');
+    assert([null, 'active', 'stopped'].includes(state));
+    const found = machines.filter(({machine, secrets}) => (!state || Boolean(machine.disabled_at) === (state === 'stopped')) && (!search || machine.name.toLowerCase().includes(search) || machine.id === search || secrets.some(entry => entry.id === search)));
     const start = url.searchParams.get('after') ? found.findIndex(({machine}) => machine.id === url.searchParams.get('after')) + 1 : 0;
     const items = found.slice(start, start + 50).map(({machine}) => machine);
     return [200, {items, next_cursor: start + 50 < found.length ? items.at(-1).id : null}];
@@ -93,6 +95,7 @@ const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
 const dialog = name => `document.querySelector('#${name}')`;
 const tick = name => `document.querySelector('input[name=machine-permission][value="${name}"]')`;
 const shownSecret = "document.querySelector('#one-time-machine-secret')";
+const rows = `document.querySelector('table[aria-label=Machines] tbody')`;
 const list = label => `document.querySelector('ul[aria-label="${label}"]')`;
 
 /** Uses the open application below `route`, whose API is at `base`. */
@@ -185,7 +188,7 @@ async function checkAdding(tools) {
   await wait(`location.pathname===${JSON.stringify(`${route}/machines/${machines[0].machine.id}`)}&&document.querySelector('#machine-edit-name')`);
   await secretIsGone(tools, text);
   await call('Runtime.evaluate', {expression: 'history.back()'});
-  await wait(`${list('Machines')}`);
+  await wait(`${rows}`);
   await secretIsGone(tools, text);
 
   // Without an answer the machine may exist, so the page says what to do and sends nothing.
@@ -365,26 +368,51 @@ async function checkEnd({wait, click, fill, evaluate, requests, screenshots, rou
   await screenshots('machine-delete');
   await fill('delete-machine-confirmation', 'Agent of server 13');
   await click('Delete machine');
-  await wait(`location.pathname===${JSON.stringify(`${route}/machines`)}&&${list('Machines')}`);
+  await wait(`location.pathname===${JSON.stringify(`${route}/machines`)}&&${rows}`);
   assert(!machines.includes(agent));
 }
 
-async function checkList({goto, wait, click, fill, evaluate, screenshots, route}) {
+async function checkList({goto, wait, click, fill, evaluate, call, screenshots, route}) {
   const many = Array.from({length: 52}, (_, index) => machine(`Agent ${index + 1}`, ['metrics:write', 'metrics:read', 'rules:read', 'rules:write', 'jobs:read', 'jobs:write', 'runs:read'].slice(0, index % 8), index % 3 ? {last_used_at: time} : {disabled_at: time}));
   machines = [...many, ...machines];
   await goto(`${route}/machines`);
-  await wait(`${list('Machines')}.children.length===50`);
-  await wait(says('and 2 more'));
+  await wait(`${rows}.children.length===50`);
+  await wait(says('and 5 more'));
+  const heights = `[...${rows}.children].map(row=>row.getBoundingClientRect().height)`;
+  for (const [width, most] of [[1280, 56], [390, 100], [320, 100]]) {
+    await call('Emulation.setDeviceMetricsOverride', {width, height: 950, deviceScaleFactor: 1, mobile: false});
+    await wait(`Math.max(...${heights})<=${most}`);
+  }
+  await call('Emulation.setDeviceMetricsOverride', {width: 1280, height: 950, deviceScaleFactor: 1, mobile: false});
+  // The whole row is the link, and the keyboard finds one link in it.
+  assert(await evaluate(`[...${rows}.children].slice(0,5).every(row=>{const box=row.getBoundingClientRect(),link=row.querySelector('a');return row.querySelectorAll('a').length===1&&[0.02,0.5,0.98].every(part=>document.elementFromPoint(box.left+box.width*part,box.top+box.height/2)?.closest('a')===link);})`));
+  await evaluate(`${rows}.querySelector('a').focus()`);
+  await call('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', windowsVirtualKeyCode: 13});
+  await call('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
+  await wait(`location.pathname===${JSON.stringify(`${route}/machines/${many[0].machine.id}`)}`);
+  await goto(`${route}/machines`);
+  await wait(`${rows}.children.length===50`);
   await screenshots('machine-list');
   await click('Next');
-  await wait(`${list('Machines')}.children.length===${machines.length - 50}`);
+  await wait(`${rows}.children.length===${machines.length - 50}`);
 
+  // The state starts again at the first page and stays while searching.
+  const show = state => evaluate(`(()=>{const select=document.querySelector('#machine-state');select.value='${state}';select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  const stopped = machines.filter(({machine}) => machine.disabled_at).length;
+  await show('stopped');
+  await wait(`${rows}.children.length===${stopped}&&!${rows}.innerText.includes('Active')`);
+  await screenshots('machine-list-stopped');
   await fill('machine-search', 'agent 52');
   await click('Search');
-  await wait(`${list('Machines')}.children.length===1&&${says('Agent 52')}`);
+  await wait(`${rows}.children.length===1&&${says('Agent 52')}`);
+  await show('active');
+  await wait(says('Nothing found'));
+  await show('');
+  await click('Search');
+  await wait(`${rows}.children.length===1&&${says('Agent 52')}`);
   await fill('machine-search', many[3].secrets[0].id);
   await click('Search');
-  await wait(`${list('Machines')}.children.length===1&&${says('Agent 4')}`);
+  await wait(`${rows}.children.length===1&&${says('Agent 4')}`);
   await fill('machine-search', 'nobody');
   await click('Search');
   await wait(says('Nothing found'));
@@ -397,9 +425,6 @@ async function checkList({goto, wait, click, fill, evaluate, screenshots, route}
   assert.equal(await evaluate("document.querySelector('#machine-search').value"), '');
   assert.equal(addresses.length, reads, 'A secret in the search is not sent');
   await screenshots('machine-search-secret');
-  await click('Show all');
-  await wait(`${list('Machines')}.children.length===50`);
-  // Every control of the list can be used with the keyboard.
-  await evaluate("document.querySelector('#machine-search').focus()");
-  assert(await evaluate(`${list('Machines')}.querySelector('a').tabIndex===0`));
+  await click('Clear');
+  await wait(`${rows}.children.length===50`);
 }

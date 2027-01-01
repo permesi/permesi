@@ -175,18 +175,26 @@ fn machine_paths_keep_ids_and_searches_in_their_place() {
         app.machine_secret_api("m", "s/.."),
         format!("{api}/m/secrets/s%2F..")
     );
-    assert_eq!(app.machines_page_api("", None), api);
+    assert_eq!(app.machines_page_api("", "", None), api);
     assert_eq!(
-        app.machines_page_api("", Some("x")),
+        app.machines_page_api("", "", Some("x")),
         format!("{api}?after=x")
     );
     assert_eq!(
-        app.machines_page_api("a b&after=c", None),
+        app.machines_page_api("a b&after=c", "", None),
         format!("{api}?q=a%20b%26after%3Dc")
     );
     assert_eq!(
-        app.machines_page_api("é", Some("x")),
+        app.machines_page_api("é", "", Some("x")),
         format!("{api}?after=x&q=%C3%A9")
+    );
+    assert_eq!(
+        app.machines_page_api("é", "stopped", Some("x")),
+        format!("{api}?after=x&q=%C3%A9&state=stopped")
+    );
+    assert_eq!(
+        app.machines_page_api("", "active", None),
+        format!("{api}?state=active")
     );
 }
 

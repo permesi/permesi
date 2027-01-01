@@ -16,13 +16,13 @@ pub(crate) use detail::MachinePage;
 use crate::{
     app_lib::AppError,
     components::{
-        Alert, AlertKind, Button, DateTime, EntityHeader, Icon, IconName, MetaItem, PageCursor,
-        Pager, StatusBadge, StatusTone, icon_size,
+        Alert, AlertKind, Button, DateTime, Icon, IconName, PageCursor, Pager, StatusBadge,
+        StatusTone, icon_size,
     },
     features::{
         machines::{
             client,
-            types::{Machine, holds_secret},
+            types::{Machine, Shown, holds_secret},
         },
         oauth::paths::ApplicationPaths,
     },
@@ -33,8 +33,8 @@ use crate::{
 use leptos::prelude::*;
 use leptos_router::components::A;
 
-/// Permissions that a card names before it only counts the rest.
-const NAMED: usize = 5;
+/// Permissions that a row names before it only counts the rest.
+const NAMED: usize = 2;
 
 /// What the operator can do about a refused change. Codes of the machine endpoints come with a
 /// text of the server that is made for this page.
@@ -69,9 +69,11 @@ pub(crate) fn MachinesPage() -> impl IntoView {
     let paths = StoredValue::new(context.paths);
     let cursor = PageCursor::new();
     let search = RwSignal::new(String::new());
+    let shown = RwSignal::new(Shown::All);
     let machines = LocalResource::new(move || {
-        let (paths, search, after) = (paths.get_value(), search.get(), cursor.after());
-        async move { client::list(&paths, &search, after.as_deref()).await }
+        let (paths, search, shown) = (paths.get_value(), search.get(), shown.get());
+        let after = cursor.after();
+        async move { client::list(&paths, &search, shown, after.as_deref()).await }
     });
     let any = RwSignal::new(false);
     Effect::new(move |_| {
@@ -92,17 +94,20 @@ pub(crate) fn MachinesPage() -> impl IntoView {
         <p class="text-sm text-gray-500 dark:text-gray-400">"A machine is a program that signs in by itself, without a person. An example is an agent that sends metrics. Give each program its own machine, so that you can stop it alone."</p>
         <PausedNotice paused />
         <Show when=move || any.get()>
-            <SearchForm on_search=Callback::new(move |text| { cursor.restart(); search.set(text); }) />
+            <div class="flex flex-wrap items-start gap-x-4 gap-y-3">
+                <SearchForm on_search=Callback::new(move |text| { cursor.restart(); search.set(text); }) />
+                <StateChoice shown on_change=Callback::new(move |state| { cursor.restart(); shown.set(state); }) />
+            </div>
         </Show>
         <Suspense fallback=|| view! { <Loading message="Loading machines…" /> }>
             {move || match machines.get() {
-                Some(Ok(page)) if cursor.nothing_listed(&page) => if search.get_untracked().is_empty() {
+                Some(Ok(page)) if cursor.nothing_listed(&page) => if search.get_untracked().is_empty() && shown.get_untracked() == Shown::All {
                     view! { <EmptyState title="No machines" message="Add one when a program needs access to your API." icon=IconName::Machine /> }.into_any()
                 } else {
-                    view! { <EmptyState title="Nothing found" message="No machine has this in its name, and no machine or secret has this ID." icon=IconName::Search /> }.into_any()
+                    view! { <EmptyState title="Nothing found" message="No machine matches. Try a part of the name, or show all machines." icon=IconName::Search /> }.into_any()
                 },
                 Some(Ok(page)) => view! {
-                    <ul aria-label="Machines" class="space-y-3">{page.items.into_iter().map(|machine| view! { <MachineCard paths=paths.get_value() machine /> }).collect_view()}</ul>
+                    <Machines paths=paths.get_value() machines=page.items />
                     <Pager cursor next=page.next_cursor />
                 }.into_any(),
                 Some(Err(err)) => view! { <Alert kind=AlertKind::Error message=machine_error(&err) /> }.into_any(),
@@ -139,27 +144,76 @@ fn LastUsed(at: Option<String>) -> impl IntoView {
 }
 
 /// Names a few permissions and counts the rest.
-fn permissions(scopes: &[String]) -> String {
+fn permissions(scopes: &[String]) -> (String, Option<String>) {
     let named = scopes.iter().take(NAMED).cloned().collect::<Vec<_>>();
     match scopes.len() {
-        0 => "None".to_owned(),
-        count if count > NAMED => format!("{} and {} more", named.join(", "), count - NAMED),
-        _ => named.join(", "),
+        0 => ("No permissions".to_owned(), None),
+        count => (
+            named.join(", "),
+            (count > NAMED).then(|| format!("and {} more", count - NAMED)),
+        ),
     }
 }
 
+const HEAD: &str = "px-4 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400";
+const CELL: &str =
+    "min-w-0 text-sm text-gray-500 dark:text-gray-400 lg:table-cell lg:px-4 lg:py-2.5";
+
+/// One line for each machine. Below the `lg` width a line becomes a small card of three lines;
+/// explicit roles keep it a table for screen readers there.
 #[component]
-fn MachineCard(paths: ApplicationPaths, machine: Machine) -> impl IntoView {
-    view! { <li>
-        <A href=paths.machine(&machine.id) attr:class="block min-w-0 cursor-pointer rounded-lg border border-gray-200 bg-white p-5 hover:border-gray-400 hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-700 dark:bg-gray-800 dark:hover:border-gray-500 dark:hover:bg-gray-700/50">
-            <EntityHeader icon=IconName::Machine navigable=true>{machine.name}</EntityHeader>
-            <dl class="mt-3">
-                <MetaItem icon=IconName::Info label="Status"><MachineStatus stopped=machine.disabled_at.is_some() /></MetaItem>
-                <MetaItem icon=IconName::Scopes label="Permissions">{permissions(&machine.scopes)}</MetaItem>
-                <MetaItem icon=IconName::Clock label="Last used"><LastUsed at=machine.last_used_at /></MetaItem>
-            </dl>
-        </A>
-    </li> }
+fn Machines(paths: ApplicationPaths, machines: Vec<Machine>) -> impl IntoView {
+    view! { <div class="rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800">
+        <table role="table" aria-label="Machines" class="block w-full table-fixed divide-gray-200 dark:divide-gray-700 lg:table lg:divide-y">
+            <thead role="rowgroup" class="hidden bg-gray-50 dark:bg-gray-900/50 lg:table-header-group">
+                <tr role="row">
+                    <th role="columnheader" scope="col" class=format!("{HEAD} w-[32%]")>"Name"</th>
+                    <th role="columnheader" scope="col" class=format!("{HEAD} w-32")>"Status"</th>
+                    <th role="columnheader" scope="col" class=HEAD>"Permissions"</th>
+                    <th role="columnheader" scope="col" class=format!("{HEAD} w-56")>"Last used"</th>
+                </tr>
+            </thead>
+            <tbody role="rowgroup" class="block divide-y divide-gray-200 dark:divide-gray-700 lg:table-row-group">
+                {machines.into_iter().map(|machine| view! { <MachineRow href=paths.machine(&machine.id) machine /> }).collect_view()}
+            </tbody>
+        </table>
+    </div> }
+}
+
+/// The link of the name covers the row, so there is one link to reach with the keyboard.
+#[component]
+fn MachineRow(href: String, machine: Machine) -> impl IntoView {
+    let all = machine.scopes.join(", ");
+    let title = machine.name.clone();
+    let (named, more) = permissions(&machine.scopes);
+    view! { <tr role="row" class="relative flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 transition-colors hover:bg-gray-50 dark:hover:bg-gray-700/50 lg:table-row lg:p-0">
+        <td role="cell" class=format!("{CELL} flex-1 font-medium")>
+            <A href attr:title=title attr:class="flex min-w-0 cursor-pointer items-center gap-2 rounded text-gray-900 outline-none after:absolute after:inset-0 after:rounded hover:text-blue-600 focus-visible:after:ring-2 focus-visible:after:ring-blue-500 dark:text-white dark:hover:text-blue-400">
+                <Icon name=IconName::Machine size=icon_size::INLINE class="shrink-0 text-gray-400 dark:text-gray-500" />
+                <span class="min-w-0 truncate">{machine.name}</span>
+            </A>
+        </td>
+        <td role="cell" class=CELL><MachineStatus stopped=machine.disabled_at.is_some() /></td>
+        <td role="cell" class=format!("{CELL} basis-full") title=all>
+            <span class="flex min-w-0 gap-1"><span class="min-w-0 truncate">{named}</span>{more.map(|more| view! { <span class="shrink-0">{more}</span> })}</span>
+        </td>
+        <td role="cell" class=format!("{CELL} basis-full lg:whitespace-nowrap")>
+            <span class="lg:hidden">"Last used: "</span><LastUsed at=machine.last_used_at />
+        </td>
+    </tr> }
+}
+
+/// Chooses between all machines and those with one state.
+#[component]
+fn StateChoice(shown: RwSignal<Shown>, on_change: Callback<Shown>) -> impl IntoView {
+    view! { <div class="w-full sm:w-40">
+        <label for="machine-state" class=LABEL>"Show"</label>
+        <select id="machine-state" class=format!("cursor-pointer {INPUT}") on:change=move |ev| on_change.run(Shown::from_state(&event_target_value(&ev)))>
+            {[(Shown::All, "All"), (Shown::Active, "Active"), (Shown::Stopped, "Stopped")].into_iter().map(|(choice, label)| view! {
+                <option value=choice.state() selected=move || shown.get() == choice>{label}</option>
+            }).collect_view()}
+        </select>
+    </div> }
 }
 
 /// Searches when it is sent. Text that holds a secret stays in the field and goes nowhere.
@@ -180,7 +234,7 @@ fn SearchForm(on_search: Callback<String>) -> impl IntoView {
         applied.set(!wanted.is_empty());
         on_search.run(wanted);
     };
-    view! { <form role="search" on:submit=submit class="space-y-3">
+    view! { <form role="search" on:submit=submit class="min-w-0 flex-1 basis-72 space-y-3">
         <div class="flex flex-wrap items-end gap-3">
             <div class="min-w-0 flex-1 basis-60">
                 <label for="machine-search" class=LABEL>"Search by name or ID"</label>
@@ -189,7 +243,7 @@ fn SearchForm(on_search: Callback<String>) -> impl IntoView {
             </div>
             <Button button_type="submit">"Search"</Button>
             <Show when=move || applied.get()>
-                <button type="button" class=SECONDARY on:click=move |_| { text.set(String::new()); error.set(String::new()); applied.set(false); on_search.run(String::new()); }>"Show all"</button>
+                <button type="button" class=SECONDARY on:click=move |_| { text.set(String::new()); error.set(String::new()); applied.set(false); on_search.run(String::new()); }>"Clear"</button>
             </Show>
         </div>
         <p id="machine-search-help" class="text-xs text-gray-500 dark:text-gray-400">"The ID of a secret also works. Never enter a whole secret."</p>

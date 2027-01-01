@@ -693,6 +693,53 @@ async fn machine_search_finds_ids_and_refuses_a_whole_secret() -> Result<()> {
     Ok(())
 }
 
+/// Stopped machines lie between active ones here, so a page that is filtered too late is short.
+#[tokio::test]
+async fn machine_list_filters_by_state_before_it_makes_pages() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    sqlx::query(
+        "INSERT INTO application_machines (application_id,name,created_at,disabled_at)
+         SELECT $1,'agent-'||n,now()-n*interval '1 second',CASE WHEN n%2=0 THEN now() END
+         FROM generate_series(1,102) n",
+    )
+    .bind(f.application)
+    .execute(&f.db.pool)
+    .await?;
+    for (state, stopped) in [("active", false), ("stopped", true)] {
+        let mut path = format!("/machines?state={state}");
+        for count in [50, 1] {
+            let (status, page) = f.call("GET", &path, &f.token, None).await?;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            let items = page
+                .get("items")
+                .and_then(Value::as_array)
+                .context("items")?;
+            assert_eq!(items.len(), count, "{state}");
+            for item in items {
+                assert_eq!(
+                    item.get("disabled_at").is_some_and(|at| !at.is_null()),
+                    stopped,
+                    "{item}"
+                );
+            }
+            if count == 50 {
+                let next = id(&page, "next_cursor")?;
+                path = format!("/machines?state={state}&after={next}");
+            }
+        }
+    }
+    let (_, page) = f
+        .call("GET", "/machines?state=stopped&q=agent-7", &f.token, None)
+        .await?;
+    let items = page.get("items").and_then(Value::as_array);
+    assert_eq!(items.map(Vec::len), Some(5), "70, 72, 74, 76 and 78");
+    let (status, _) = f
+        .call("GET", "/machines?state=deleted", &f.token, None)
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
 #[tokio::test]
 async fn machine_list_continues_after_fifty() -> Result<()> {
     let f = Fixture::new().await?.context("PostgreSQL is required")?;

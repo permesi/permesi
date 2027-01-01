@@ -2,7 +2,7 @@
 
 use super::types::{
     CreateMachineRequest, CreateMachineSecretRequest, CreatedMachine, IssuedMachineSecret, Machine,
-    MachineDetail, MachineScopesRequest, PatchMachineRequest,
+    MachineDetail, MachineScopesRequest, PatchMachineRequest, Shown,
 };
 use crate::{
     app_lib::{
@@ -19,9 +19,10 @@ use crate::{
 pub async fn list(
     paths: &ApplicationPaths,
     search: &str,
+    shown: Shown,
     after: Option<&str>,
 ) -> Result<Page<Machine>, AppError> {
-    get_json_with_credentials(&paths.machines_page_api(search, after)).await
+    get_json_with_credentials(&paths.machines_page_api(search, shown.state(), after)).await
 }
 
 /// Adds a machine. The answer has the only copy of its secret.

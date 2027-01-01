@@ -139,15 +139,20 @@ impl ApplicationPaths {
         format!("{}/machines", self.api())
     }
 
-    /// Returns one page of the machines that match a search.
+    /// Returns one page of the machines that match a search and have a state. Empty text asks for
+    /// neither.
     #[must_use]
-    pub fn machines_page_api(&self, search: &str, after: Option<&str>) -> String {
-        let path = page_path(&self.machines_api(), after);
-        if search.is_empty() {
-            return path;
+    pub fn machines_page_api(&self, search: &str, state: &str, after: Option<&str>) -> String {
+        let mut path = page_path(&self.machines_api(), after);
+        for (name, value) in [("q", search), ("state", state)] {
+            if !value.is_empty() {
+                path.push(if path.contains('?') { '&' } else { '?' });
+                path.push_str(name);
+                path.push('=');
+                path.push_str(&segment(value));
+            }
         }
-        let separator = if after.is_some() { '&' } else { '?' };
-        format!("{path}{separator}q={}", segment(search))
+        path
     }
 
     /// Returns the endpoint of one machine.

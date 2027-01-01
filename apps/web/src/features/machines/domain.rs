@@ -11,6 +11,37 @@ use std::fmt::Write as _;
 const SECRET_RUN: usize = 43;
 const ID_LENGTH: usize = 36;
 
+/// Which machines the list shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shown {
+    #[default]
+    All,
+    Active,
+    Stopped,
+}
+
+impl Shown {
+    /// The value of the choice and of `state` in a request. Nothing asks for all machines.
+    #[must_use]
+    pub const fn state(self) -> &'static str {
+        match self {
+            Self::All => "",
+            Self::Active => "active",
+            Self::Stopped => "stopped",
+        }
+    }
+
+    /// Anything unknown shows all machines.
+    #[must_use]
+    pub fn from_state(state: &str) -> Self {
+        match state {
+            "active" => Self::Active,
+            "stopped" => Self::Stopped,
+            _ => Self::All,
+        }
+    }
+}
+
 /// A machine as operators see it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Machine {

@@ -389,11 +389,20 @@ pub(crate) struct MachineSecretPath {
     pub secret_id: Uuid,
 }
 
-/// Position in the list of machines and an optional search.
+/// Position in the list of machines, an optional search and an optional state.
 #[derive(Deserialize)]
 pub(crate) struct MachineQuery {
     pub after: Option<Uuid>,
     pub q: Option<String>,
+    pub state: Option<MachineState>,
+}
+
+/// Which machines a list has.
+#[derive(Clone, Copy, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MachineState {
+    Active,
+    Stopped,
 }
 
 #[derive(Deserialize, ToSchema)]

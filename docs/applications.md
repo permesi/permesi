@@ -144,7 +144,7 @@ Machines are below `/v1/applications/{app_id}/machines`:
 
 | Request | What it does | Recent |
 | --- | --- | --- |
-| `GET …/machines` | Lists them; `q` is part of a name, or the whole ID of a machine or secret | |
+| `GET …/machines` | Lists them; `q` is part of a name, or the whole ID of a machine or secret; `state` is `active` or `stopped` | |
 | `POST …/machines` | Adds one with `name` and `scopes`; returns its secret once | yes |
 | `GET …/machines/{id}` | Reads one with its secrets and the networks that used them | |
 | `PATCH …/machines/{id}` | Changes `name` or `disabled` | for starting |
@@ -221,7 +221,7 @@ secret. An application has pages for Overview, Who can sign in, Clients, Machine
 Activity link opens [sign-in activity](sign-in-activity.md) filtered by this application.
 
 The list of machines shows their state, permissions and last use, and finds one by its name, its ID or the ID of
-one of its secrets. The page of a machine changes its permissions, makes and ends secrets, stops and deletes it, and
+one of its secrets. It can show only active or only stopped ones. The page of a machine changes its permissions, makes and ends secrets, stops and deletes it, and
 lists the networks that got a token in the last 30 days. It also has ready settings for vmagent and Envoy Gateway,
 without the secret. When people can get a permission too, the page says so and asks once more; the page of a client
 shows which permissions a machine has.
