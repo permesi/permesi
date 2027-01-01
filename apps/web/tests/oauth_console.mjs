@@ -14,6 +14,7 @@ import {checkProviderConnection, checkProviderChoice, checkProviderSettings, che
 import {checkManyProviders, checkServerRules, checkServers, serverReply} from './servers.mjs';
 import {checkRegistrationCard, checkSignupSettings, emailRegistrationSetting, registrationReply} from './email_registration.mjs';
 import {checkMachines, machineReply} from './machines.mjs';
+import {checkOutdatedScopes, replaceScopes} from './client_scopes.mjs';
 import {checkMonitor, flowReply, monitorInfra, monitorReply} from './monitor.mjs';
 import {requestLimitsReply} from './traffic.mjs';
 import {checkUsers, findUsers} from './users.mjs';
@@ -98,6 +99,7 @@ let activeSessions=[
 let return404NextSessionRevoke=false;
 let registry=['openid','profile','email','address','phone','offline_access'].map((name,i)=>({id:`system-${i}`,application_id:app,name,description:`OIDC ${name} scope`,kind:'protocol',created_at:time,updated_at:time}));
 let redirects=[], allowed=[], requireRecentClientAuthentication=false;
+const allowedStore={get:()=>allowed,set:scopes=>{allowed=scopes;}};
 let secrets=[], secretSequence=0, delaySecretIssue=false, loseNextSecretResponse=false;
 let sessionKind='full',sessionAccount='password';
 let sessionUser=null;
@@ -394,7 +396,7 @@ const server=http.createServer(async(req,res)=>{
    if(input.redirect_uris.some(value=>value.includes('#')))return send(400,'Redirect URI contains invalid characters or is too long.');
    redirects=input.redirect_uris;return send(200,redirects);
   }
-  if(p===`${base}/clients/${clientId}/scopes`) {if(req.method==='GET')return send(200,allowed);allowed=input.scopes;return send(200,allowed);}
+  if(p===`${base}/clients/${clientId}/scopes`) {if(req.method==='GET')return send(200,allowed);return send(...replaceScopes(input,allowedStore));}
   if(p===`${base}/scopes`) {
    if(req.method==='GET')return send(200,registry);
    assert.deepEqual(Object.keys(input).sort(),['description','name']);
@@ -1111,6 +1113,7 @@ try {
  assert(await evaluate("[...document.querySelectorAll('button')].find(e=>e.textContent==='Save Allowed Scopes').disabled"));
  await click('Remove unavailable scope old.opaque');assert(allowed.includes('old.opaque'),'Removal must stay in the draft until explicit Save');
  await click('Save Allowed Scopes');await wait("document.body.innerText.includes('Allowed scopes saved.')");assert(!allowed.includes('old.opaque'));registry=registry.filter(scope=>scope.name!=='old.opaque');
+ await checkOutdatedScopes({goto,wait,click,fill,evaluate,requests,leaveAndReturn,page:`${route}/clients/${clientId}`,store:allowedStore});
  const assignment=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});workspace.writeScreenshot('permesi-resource-action-assignment.png',Buffer.from(assignment.data,'base64'));
  mutationForbidden=true;await fill('client-edit-name','must-stay-draft');await click('Save Name');await wait("document.querySelector('#client-settings-error').innerText.includes('may not manage it')");assert.equal(await evaluate("document.getElementById('client-edit-name').value"),'must-stay-draft');mutationForbidden=false;
  // The refused name is still a draft, so leaving through the navigation asks first.

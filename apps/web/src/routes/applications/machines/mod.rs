@@ -28,9 +28,12 @@ use crate::{
         },
         oauth::paths::ApplicationPaths,
     },
-    routes::oauth::common::{
-        EmptyState, FormError, INPUT, LABEL, Loading, SECONDARY, application_context,
-        error_message, on_page_return,
+    routes::oauth::{
+        common::{
+            EmptyState, FormError, INPUT, LABEL, Loading, SECONDARY, application_context,
+            error_message, on_page_return,
+        },
+        outdated::{has_code, unanswered},
     },
 };
 use leptos::prelude::*;
@@ -54,25 +57,6 @@ fn machine_error(error: &AppError) -> String {
         error if has_code(error, "two_valid_secrets") => "Two secrets already work, and there can't be a third. Close this window and look at when each was created and last used. Don't end the one that the program still uses.".to_owned(),
         error => error_message(error),
     }
-}
-
-/// Whether the server refused with this reason.
-fn has_code(error: &AppError, wanted: &str) -> bool {
-    matches!(error, AppError::Http { status: 409, code: Some(code), .. } if code == wanted)
-}
-
-/// Whether a request may have worked although no answer says so.
-fn unanswered(error: &AppError) -> bool {
-    matches!(
-        error,
-        AppError::Timeout(_)
-            | AppError::Network(_)
-            | AppError::Parse(_)
-            | AppError::Http {
-                status: 502..=504,
-                ..
-            }
-    )
 }
 
 /// Lists the machines and offers to add one.

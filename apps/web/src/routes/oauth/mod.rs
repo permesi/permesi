@@ -8,6 +8,7 @@ mod clients;
 pub(crate) mod common;
 mod credentials;
 mod detail;
+pub(crate) mod outdated;
 pub(super) mod reauth;
 mod scopes;
 mod sign_out_address;

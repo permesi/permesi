@@ -4,7 +4,7 @@
 //! client has too, which means that people can get it, needs a tick before it is added. The
 //! server checks the same and refuses without it; the list here only says it in time.
 
-use super::{LAST_TOKEN, has_code, machine_error, reading::Reading, unanswered};
+use super::{LAST_TOKEN, machine_error, reading::Reading, unanswered};
 use crate::{
     app_lib::AppError,
     components::{Alert, AlertKind, Button, Icon, IconName, UnsavedChangesBanner, icon_size},
@@ -19,6 +19,7 @@ use crate::{
     },
     routes::oauth::{
         common::{CARD, FormError, LINK},
+        outdated::{Changed, follow_reads, outdated_list},
         reauth::{ReauthenticateDialog, needs_reauthentication},
     },
 };
@@ -89,6 +90,13 @@ impl Choice {
         self.shared_with_people.set(false);
     }
 
+    /// Starts again from every read unless there is a draft; says whether that is outdated.
+    fn follow(self, present: Signal<Vec<String>>) -> Memo<bool> {
+        follow_reads(self.saved, self.selected, present, move |scopes| {
+            self.restart(scopes);
+        })
+    }
+
     fn toggle(self, name: &str, chosen: bool) {
         // The tick was for the permissions that it named.
         self.shared_with_people.set(false);
@@ -99,11 +107,6 @@ impl Choice {
             }
         });
     }
-}
-
-/// Whether the server refused because somebody else changed the permissions meanwhile.
-fn outdated_list(error: &AppError) -> bool {
-    has_code(error, "scopes_changed")
 }
 
 /// The list of permissions with the tick for shared ones.
@@ -160,33 +163,6 @@ fn permission_list(scopes: &[String]) -> String {
     }
 }
 
-/// Says that somebody else changed the machine while this page had changes that are not saved.
-#[component]
-pub(super) fn Changed(
-    #[prop(into)] shown: Signal<bool>,
-    #[prop(into)] now: Signal<String>,
-) -> impl IntoView {
-    view! { <div aria-live="polite">{move || shown.get().then(|| view! {
-        <Alert kind=AlertKind::Warning quiet=true message=format!("Somebody changed this machine meanwhile. It now has: {}. Discard your changes to start from there.", now.get()) />
-    })}</div> }
-}
-
-/// Lets the choice follow every read, unless it has changes that are not saved. Those stay, but
-/// they were made from older permissions and could give back what somebody else took away. The
-/// result says so.
-fn follow_reads(choice: Choice, present: Memo<Vec<String>>) -> Memo<bool> {
-    let outdated =
-        Memo::new(move |_| !scope_selection_matches(&choice.saved.get(), &present.get()));
-    Effect::new(move |_| {
-        let draft =
-            choice.changed() && !scope_selection_matches(&choice.selected.get(), &present.get());
-        if outdated.get() && !draft {
-            choice.restart(present.get_untracked());
-        }
-    });
-    outdated
-}
-
 /// Takes the demand to load the machine again away as soon as that happened. What still differs is
 /// said by [`Changed`]. The result marks an error as such a demand.
 fn clear_after_read(reading: Reading, error: RwSignal<String>) -> RwSignal<bool> {
@@ -223,7 +199,7 @@ pub(super) fn MachinePermissions(
     let dirty = Signal::derive(move || choice.changed());
     Effect::new(move |_| dirty_out.set(dirty.get()));
     let present = Memo::new(move |_| detail.with(|detail| detail.machine.scopes.clone()));
-    let outdated = follow_reads(choice, present);
+    let outdated = choice.follow(present.into());
     let save = Action::new_local(move |request: &MachineScopesRequest| {
         let request = request.clone();
         let paths = paths.get_value();
@@ -289,7 +265,7 @@ pub(super) fn MachinePermissions(
                     error.set(String::new());
                 })
             />
-            <Changed shown=outdated now=Signal::derive(move || permission_list(&present.get())) />
+            <Changed subject="machine" shown=outdated now=Signal::derive(move || permission_list(&present.get())) />
             <FormError id="machine-permissions-error" error />
             <div aria-live="polite">{move || {
                 let text = match (dirty.get(), saved.get(), confirmed.get()) {

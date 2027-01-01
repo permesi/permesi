@@ -364,6 +364,7 @@ pub(crate) async fn get_client_scopes(
         (status = 401, description = "Missing or invalid full session."),
                 (status = 403, description = "Enabled platform operator required."),
 (status = 404, description = "Resource inaccessible or absent."),
+        (status = 409, description = "`scopes_changed`: the client has other scopes than `expected_scopes` says."),
         (status = 415, description = "JSON content type required."),
         (status = 422, description = "JSON payload deserialization failed."),
         (status = 500, description = "Persistence failure."),
@@ -387,6 +388,7 @@ pub(crate) async fn replace_client_scopes(
         &context,
         path.client_id,
         oauth.config.lock_timeout_ms,
+        payload.expected_scopes,
         payload.scopes,
     )
     .await

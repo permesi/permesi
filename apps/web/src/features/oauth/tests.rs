@@ -264,9 +264,13 @@ fn oauth_creation_and_patch_match_openapi_fields() -> Result<(), Box<dyn std::er
     })?;
     assert_eq!(patch, json!({"disabled":true,"backchannel_logout_uri":""}));
     let scopes = serde_json::to_value(ClientScopesRequest {
+        expected_scopes: vec!["openid".to_owned()],
         scopes: vec!["jobs:read".to_owned()],
     })?;
-    assert_eq!(scopes, json!({"scopes":["jobs:read"]}));
+    assert_eq!(
+        scopes,
+        json!({"expected_scopes":["openid"],"scopes":["jobs:read"]})
+    );
     let scope = serde_json::to_value(CreateScopeRequest {
         name: "Jobs:Read".to_owned(),
         description: "Read".to_owned(),

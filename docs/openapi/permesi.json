@@ -3400,6 +3400,16 @@
               }
             }
           },
+          "409": {
+            "description": "`scopes_changed`: the client has other scopes than `expected_scopes` says.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "415": {
             "description": "JSON content type required.",
             "content": {
@@ -14943,11 +14953,19 @@
           "scopes"
         ],
         "properties": {
+          "expected_scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The scopes that the client has now. Leave it out only when it has none."
+          },
           "scopes": {
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "The whole list; what is missing here is taken away."
           }
         },
         "additionalProperties": false

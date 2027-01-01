@@ -8,7 +8,7 @@
 
 use super::{Context, Request, begin, callback, issue, redeem, snapshot};
 use crate::{
-    client::Fixture,
+    client::{Fixture, replace_client_scopes},
     error::{Result, Safe, check},
 };
 use reqwest::{Method, StatusCode};
@@ -65,41 +65,33 @@ impl Mutation {
                             .clone(),
                     );
                 }
-                replace_list(context, &format!("{client_path}/scopes"), "scopes", scopes).await
+                let path = format!("{client_path}/scopes");
+                replace_client_scopes(context.manager, &path, &scopes).await?;
+                persisted(context, &path, scopes).await
             }
             Self::Redirects => {
                 let mut redirects = vec![format!("{}/alternate", context.gateway.callback)];
                 if restore {
                     redirects.push(context.gateway.callback.clone());
                 }
-                replace_list(
-                    context,
-                    &format!("{client_path}/redirect-uris"),
-                    "redirect_uris",
-                    redirects,
-                )
-                .await
+                let path = format!("{client_path}/redirect-uris");
+                let _: Vec<String> = context
+                    .manager
+                    .json(
+                        Method::PUT,
+                        &path,
+                        Some(json!({"redirect_uris":redirects})),
+                        StatusCode::OK,
+                    )
+                    .await?;
+                persisted(context, &path, redirects).await
             }
         }
     }
 }
 
-/// Replaces an exact allow-list through the API, then verifies a separate GET.
-async fn replace_list(
-    context: &Context<'_>,
-    path: &str,
-    field: &str,
-    mut expected: Vec<String>,
-) -> Result<()> {
-    let _: Vec<String> = context
-        .manager
-        .json(
-            Method::PUT,
-            path,
-            Some(json!({field:expected})),
-            StatusCode::OK,
-        )
-        .await?;
+/// Verifies a replaced allow-list with a separate GET.
+async fn persisted(context: &Context<'_>, path: &str, mut expected: Vec<String>) -> Result<()> {
     let mut current: Vec<String> = context
         .manager
         .json(Method::GET, path, None, StatusCode::OK)

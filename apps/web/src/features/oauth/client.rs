@@ -83,13 +83,9 @@ pub async fn get_client_scopes(
 pub async fn replace_client_scopes(
     context: &ApplicationPaths,
     id: &str,
-    values: Vec<String>,
+    request: &ClientScopesRequest,
 ) -> Result<Vec<String>, AppError> {
-    put_json_with_credentials(
-        &context.client_scopes_api(id),
-        &ClientScopesRequest { scopes: values },
-    )
-    .await
+    put_json_with_credentials(&context.client_scopes_api(id), request).await
 }
 
 /// Lists application and immutable OIDC protocol registry entries together.

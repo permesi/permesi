@@ -90,6 +90,8 @@ pub struct RedirectsRequest {
 /// Replaces the client's maximum delegated scope allow-list, not user permissions.
 #[derive(Clone, Debug, Serialize)]
 pub struct ClientScopesRequest {
+    /// What the page showed; the server refuses the change if the client has others by now.
+    pub expected_scopes: Vec<String>,
     pub scopes: Vec<String>,
 }
 

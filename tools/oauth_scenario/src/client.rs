@@ -775,7 +775,7 @@ impl Fixture {
                 .json(
                     Method::PUT,
                     &format!("{path}/clients/{}/scopes", public.client_id),
-                    Some(json!({"scopes":["openid","profile",first]})),
+                    Some(json!({"expected_scopes":["openid","profile"],"scopes":["openid","profile",first]})),
                     StatusCode::OK,
                 )
                 .await?;
@@ -818,6 +818,20 @@ struct Created {
     application: Resource,
     client: Registration,
     credential: Option<Value>,
+}
+
+/// Replaces the scopes of a client from the ones that it has now, as the console does.
+pub async fn replace_client_scopes(api: &Api, path: &str, scopes: &[String]) -> Result<()> {
+    let present: Vec<String> = api.json(Method::GET, path, None, StatusCode::OK).await?;
+    let _: Vec<String> = api
+        .json(
+            Method::PUT,
+            path,
+            Some(json!({"expected_scopes":present,"scopes":scopes})),
+            StatusCode::OK,
+        )
+        .await?;
+    Ok(())
 }
 
 /// Creates and configures a client through separate existing management endpoints.

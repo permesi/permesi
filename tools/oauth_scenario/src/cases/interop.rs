@@ -6,7 +6,10 @@
 //! controls and use no private token fixtures or production bypass endpoints.
 
 use super::*;
-use crate::interop::{Authorization, RelyingParty, Transport};
+use crate::{
+    client::replace_client_scopes,
+    interop::{Authorization, RelyingParty, Transport},
+};
 use openidconnect::{Nonce, OAuth2TokenResponse as _, TokenResponse as _, core::CoreTokenResponse};
 use std::sync::atomic::Ordering;
 
@@ -46,15 +49,8 @@ async fn party(
         &app.public
     };
     let path = format!("{}/clients/{}", app.path, registration.client_id);
-    let _: Vec<String> = context
-        .manager
-        .json(
-            Method::PUT,
-            &format!("{path}/scopes"),
-            Some(json!({"scopes":["openid","jobs:read"]})),
-            StatusCode::OK,
-        )
-        .await?;
+    let scopes = ["openid", "jobs:read"].map(str::to_owned);
+    replace_client_scopes(context.manager, &format!("{path}/scopes"), &scopes).await?;
     let secret = if confidential {
         let issued: Value = context
             .manager

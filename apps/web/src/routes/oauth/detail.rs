@@ -6,8 +6,9 @@
 
 use super::common::{
     CARD, DESTRUCTIVE, FormError, INPUT, LABEL, LINK, Loading, ResourceParams, SECONDARY,
-    application_context, error_message,
+    application_context, error_message, on_page_return,
 };
+use super::outdated::{Changed, follow_reads, outdated_list, unanswered};
 use super::reauth::{ReauthenticateDialog, needs_reauthentication};
 use crate::{
     app_lib::AppError,
@@ -25,7 +26,7 @@ use crate::{
         },
         paths::ApplicationPaths,
         scope::{ApplicationScopeParts, scope_assignment_groups, unavailable_scopes},
-        types::{ClientResponse, PatchClientRequest, ScopeResponse},
+        types::{ClientResponse, ClientScopesRequest, PatchClientRequest, ScopeResponse},
     },
 };
 use leptos::prelude::*;
@@ -316,7 +317,8 @@ fn RedirectEditor(
     </section> }
 }
 
-/// Configures maximum requested scopes from the server registry; no user grants are created.
+/// Configures maximum requested scopes from the server registry; no user grants are created. Only this
+/// list is read again, never the page, so the drafts of the other sections stay.
 #[component]
 fn ScopeAssignment(
     paths: ApplicationPaths,
@@ -327,7 +329,8 @@ fn ScopeAssignment(
 ) -> impl IntoView {
     let paths = StoredValue::new(paths);
     let id = StoredValue::new(id);
-    let registry = StoredValue::new(registry);
+    let registry = RwSignal::new(registry);
+    let present = RwSignal::new(initial.clone());
     let saved = RwSignal::new(initial.clone());
     let selected = RwSignal::new(initial);
     let error = RwSignal::new(String::new());
@@ -335,42 +338,87 @@ fn ScopeAssignment(
     let summary = Memo::new(move |_| diff_scopes(&saved.get(), &selected.get()));
     let dirty = Signal::derive(move || summary.get().has_changes());
     Effect::new(move |_| dirty_out.set(dirty.get()));
-    let save = Action::new_local(move |values: &Vec<String>| {
+    let restart = move |scopes: Vec<String>| {
+        saved.set(scopes.clone());
+        selected.set(scopes);
+    };
+    let outdated = follow_reads(saved, selected, present.into(), restart);
+    let read = Action::new_local(move |(): &()| {
         let path = paths.get_value();
         let id = id.get_value();
-        let values = values.clone();
-        async move { client::replace_client_scopes(&path, &id, values).await }
+        async move {
+            let scopes = client::get_client_scopes(&path, &id).await?;
+            Ok::<_, AppError>((scopes, client::list_scopes(&path).await?))
+        }
+    });
+    let save = Action::new_local(move |request: &ClientScopesRequest| {
+        let path = paths.get_value();
+        let id = id.get_value();
+        let request = request.clone();
+        async move { client::replace_client_scopes(&path, &id, &request).await }
+    });
+    on_page_return(move || {
+        if !save.pending().get_untracked() {
+            read.dispatch(());
+        }
+    });
+    let refused = RwSignal::new(false);
+    Effect::new(move |_| {
+        if let Some(Ok((scopes, known))) = read.value().get() {
+            // What still differs is said below. Nothing is left to do if somebody saved the same.
+            if refused.get_untracked()
+                || scope_selection_matches(&scopes, &selected.get_untracked())
+            {
+                error.set(String::new());
+            }
+            refused.set(false);
+            if registry.with_untracked(|registry| *registry != known) {
+                registry.set(known);
+            }
+            present.set(scopes);
+        }
     });
     Effect::new(move |_| {
         if let Some(result) = save.value().get() {
             match result {
                 Ok(result) => {
-                    saved.set(result.clone());
-                    selected.set(result);
+                    restart(result.clone());
+                    present.set(result);
                     error.set(String::new());
                     message.set("Allowed scopes saved.".to_owned());
                 }
-                Err(err) => error.set(error_message(&err)),
+                Err(err) => {
+                    // Without an answer the change may have been made; after a conflict there is a newer list.
+                    refused.set(outdated_list(&err));
+                    if unanswered(&err) || outdated_list(&err) {
+                        read.dispatch(());
+                    }
+                    error.set(error_message(&err));
+                }
             }
         }
     });
+    let busy = Signal::derive(move || save.pending().get() || read.pending().get());
     view! { <section class=CARD aria-labelledby="allowed-scopes-heading"><h3 id="allowed-scopes-heading" class="text-lg font-medium">"Allowed Scopes"</h3>
         <p class="my-3 text-sm text-gray-500 dark:text-gray-400">"These scopes define the maximum permissions this client may request. Actual authorization will be determined during the OAuth flow. Assigning scopes here does not grant permissions to users."</p>
         <form class="space-y-4" on:submit=move |ev| {
             ev.prevent_default();
-            if save.pending().get_untracked() {
+            if busy.get_untracked() || outdated.get_untracked() {
                 return;
             }
-            if !unavailable_scopes(&selected.get_untracked(), &registry.get_value()).is_empty() {
+            if !unavailable_scopes(&selected.get_untracked(), &registry.get_untracked()).is_empty() {
                 error.set("Remove unavailable scopes before saving.".to_owned());
                 return;
             }
             error.set(String::new());
             message.set(String::new());
-            save.dispatch(selected.get_untracked());
+            save.dispatch(ClientScopesRequest {
+                expected_scopes: saved.get_untracked(),
+                scopes: selected.get_untracked(),
+            });
         }>
             <fieldset disabled=move || save.pending().get() aria-describedby="allowed-scopes-error" class="space-y-3"><legend class="sr-only">"Application and system OAuth scopes"</legend>
-                {scope_assignment_groups(registry.get_value()).into_iter().map(|group| {
+                {move || scope_assignment_groups(registry.get()).into_iter().map(|group| {
                     let label = group.label().to_owned();
                     view! { <fieldset class="space-y-2"><legend class="mb-2 text-sm font-semibold">{label}</legend>
                         {group.scopes.into_iter().map(|scope| view! { <ScopeChoice scope=scope registry=registry saved=saved selected=selected message=message /> }).collect_view()}
@@ -384,17 +432,21 @@ fn ScopeAssignment(
                 consequence="Saving replaces the allowed scope list and revokes existing saved user grants for this client. Navigating away discards unsaved changes."
                 busy=save.pending()
                 on_discard=Callback::new(move |()| {
-                    selected.set(saved.get_untracked());
+                    restart(present.get_untracked());
                     error.set(String::new());
                     message.set(String::new());
                 })
             />
+            <Changed subject="client" shown=outdated now=Signal::derive(move || {
+                let scopes = present.get();
+                if scopes.is_empty() { "no scopes".to_owned() } else { scopes.join(", ") }
+            }) />
             <FormError id="allowed-scopes-error" error=error />
             <div aria-live="polite">{move || {
                 let value = message.get();
                 (!value.is_empty()).then(|| view! { <Alert kind=AlertKind::Success message=value /> })
             }}</div>
-            <Button button_type="submit" disabled=Signal::derive(move || save.pending().get() || !unavailable_scopes(&selected.get(), &registry.get_value()).is_empty() || scope_selection_matches(&selected.get(), &saved.get()))>{move || if save.pending().get() { "Saving…" } else { "Save Allowed Scopes" }}</Button>
+            <Button button_type="submit" disabled=Signal::derive(move || busy.get() || outdated.get() || !unavailable_scopes(&selected.get(), &registry.get()).is_empty() || scope_selection_matches(&selected.get(), &saved.get()))>{move || if save.pending().get() { "Saving…" } else { "Save Allowed Scopes" }}</Button>
         </form>
     </section> }
 }
@@ -404,10 +456,10 @@ fn ScopeAssignment(
 #[component]
 fn UnavailableScopes(
     selected: RwSignal<Vec<String>>,
-    registry: StoredValue<Vec<ScopeResponse>>,
+    registry: RwSignal<Vec<ScopeResponse>>,
     #[prop(into)] busy: Signal<bool>,
 ) -> impl IntoView {
-    let values = Signal::derive(move || unavailable_scopes(&selected.get(), &registry.get_value()));
+    let values = Signal::derive(move || unavailable_scopes(&selected.get(), &registry.get()));
     view! { <Show when=move || !values.get().is_empty()>
         <div class="space-y-2 rounded-lg border border-gray-300 p-3 dark:border-gray-600">
             <p class="text-sm">"These configured scopes are unavailable. Remove them before saving. Removal takes effect only when you save."</p>
@@ -426,7 +478,7 @@ fn UnavailableScopes(
 #[component]
 fn ScopeChoice(
     scope: ScopeResponse,
-    registry: StoredValue<Vec<ScopeResponse>>,
+    registry: RwSignal<Vec<ScopeResponse>>,
     saved: RwSignal<Vec<String>>,
     selected: RwSignal<Vec<String>>,
     message: RwSignal<String>,
@@ -449,7 +501,7 @@ fn ScopeChoice(
         }
     };
     view! { <label class=row_class>
-        <input type="checkbox" class="mt-1" name="allowed-oauth-scope" value=name.get_value() prop:checked=move || selected.get().contains(&name.get_value()) on:change=move |ev| { selected.update(|values| toggle_scope(values, &registry.get_value(), &name.get_value(), event_target_checked(&ev))); message.set(String::new()); } />
+        <input type="checkbox" class="mt-1" name="allowed-oauth-scope" value=name.get_value() prop:checked=move || selected.get().contains(&name.get_value()) on:change=move |ev| { selected.update(|values| toggle_scope(values, &registry.get_untracked(), &name.get_value(), event_target_checked(&ev))); message.set(String::new()); } />
         <span class="min-w-0 flex-1">
             <span class="flex flex-wrap items-center gap-2">
                 <span class="break-all text-sm font-medium">{label}</span>

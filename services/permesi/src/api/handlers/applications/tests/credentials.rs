@@ -1385,7 +1385,12 @@ async fn oauth_credentials_bulk_revocation_outlives_coordination_deadline() -> R
                 Some(json!({"redirect_uris":["https://example.com/changed"]})),
                 StatusCode::OK,
             ),
-            "scopes" => ("PUT", "/scopes", Some(json!({"scopes":[]})), StatusCode::OK),
+            "scopes" => (
+                "PUT",
+                "/scopes",
+                Some(json!({"expected_scopes":["openid"],"scopes":[]})),
+                StatusCode::OK,
+            ),
             _ => ("PATCH", "", Some(json!({"disabled":true})), StatusCode::OK),
         };
         let result = timeout(

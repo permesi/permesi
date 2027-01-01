@@ -230,6 +230,10 @@ pub(crate) struct RedirectsRequest {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ClientScopesRequest {
+    /// The scopes that the client has now. Leave it out only when it has none.
+    #[serde(default)]
+    pub expected_scopes: Vec<String>,
+    /// The whole list; what is missing here is taken away.
     pub scopes: Vec<String>,
 }
 

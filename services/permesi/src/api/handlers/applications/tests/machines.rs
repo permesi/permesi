@@ -196,7 +196,7 @@ async fn scope_list_says_whether_clients_and_machines_have_it() -> Result<()> {
     let other = f.scope("edited:read").await?;
     let client = id(&f.client("website").await?, "client_id")?;
     let client = format!("/clients/{client}");
-    let allow = json!({"scopes":["both:read","edited:read"]});
+    let allow = json!({"expected_scopes":["openid"],"scopes":["both:read","edited:read"]});
     let (status, _) = f
         .send("PUT", &format!("{client}/scopes"), Some(allow))
         .await?;
@@ -294,7 +294,7 @@ async fn machine_scope_that_people_can_get_needs_the_confirmation() -> Result<()
     f.scope("shared:read").await?;
     f.scope("own:write").await?;
     let client = id(&f.client("website").await?, "client_id")?;
-    let allow = json!({"scopes":["openid","shared:read"]});
+    let allow = json!({"expected_scopes":["openid"],"scopes":["openid","shared:read"]});
     let path = format!("/clients/{client}/scopes");
     assert_eq!(f.send("PUT", &path, Some(allow)).await?.0, StatusCode::OK);
 

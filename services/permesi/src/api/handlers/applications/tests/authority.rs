@@ -205,7 +205,7 @@ impl Targets {
             operation(
                 "PUT",
                 format!("{client}/scopes"),
-                Some(json!({"scopes":["openid","jobs:read"]})),
+                Some(json!({"expected_scopes":["openid"],"scopes":["openid","jobs:read"]})),
                 StatusCode::OK,
             ),
             operation(

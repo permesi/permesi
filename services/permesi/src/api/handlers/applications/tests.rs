@@ -120,7 +120,7 @@ async fn oauth_scope_assignment_rejects_unsupported_names_until_explicitly_remov
             "PUT",
             &suffix,
             &f.token,
-            Some(json!({"scopes":["old.opaque"]}))
+            Some(json!({"expected_scopes":["openid"],"scopes":["old.opaque"]}))
         )
         .await?
         .0,
@@ -137,7 +137,9 @@ async fn oauth_scope_assignment_rejects_unsupported_names_until_explicitly_remov
             "PUT",
             &suffix,
             &f.token,
-            Some(json!({"scopes":["openid","old.opaque"]}))
+            Some(
+                json!({"expected_scopes":["openid","old.opaque"],"scopes":["openid","old.opaque"]})
+            )
         )
         .await?
         .0,
@@ -148,9 +150,14 @@ async fn oauth_scope_assignment_rejects_unsupported_names_until_explicitly_remov
         json!(["old.opaque", "openid"])
     );
     assert_eq!(
-        f.call("PUT", &suffix, &f.token, Some(json!({"scopes":["openid"]})))
-            .await?
-            .0,
+        f.call(
+            "PUT",
+            &suffix,
+            &f.token,
+            Some(json!({"expected_scopes":["openid","old.opaque"],"scopes":["openid"]}))
+        )
+        .await?
+        .0,
         StatusCode::OK
     );
     assert_eq!(
@@ -507,7 +514,7 @@ async fn oauth_clients_and_scope_edges_cannot_cross_applications() -> Result<()>
             "PUT",
             &format!("{suffix}/scopes"),
             &f.token,
-            Some(json!({"scopes":["other:read"]}))
+            Some(json!({"expected_scopes":["openid"],"scopes":["other:read"]}))
         )
         .await?
         .0,
@@ -585,7 +592,7 @@ async fn oauth_configuration_validates_and_rolls_back_allow_lists() -> Result<()
                 "PUT",
                 &format!("{suffix}/scopes"),
                 &f.token,
-                Some(json!({"scopes":scopes}))
+                Some(json!({"expected_scopes":["openid"],"scopes":scopes}))
             )
             .await?
             .0,
@@ -603,7 +610,7 @@ async fn oauth_configuration_validates_and_rolls_back_allow_lists() -> Result<()
             "PUT",
             &format!("{suffix}/scopes"),
             &f.token,
-            Some(json!({"scopes":["openid","jobs:read"]}))
+            Some(json!({"expected_scopes":["openid"],"scopes":["openid","jobs:read"]}))
         )
         .await?
         .0,
@@ -896,9 +903,14 @@ async fn oauth_allow_list_changes_revoke_consent_and_remove_grant_scope_edges() 
         .bind(grant).bind(internal_id).bind(f.application).bind(scope).execute(&f.db.pool).await?;
     let suffix = format!("/clients/{}/scopes", id(&client, "client_id")?);
     assert_eq!(
-        f.call("PUT", &suffix, &f.token, Some(json!({"scopes":[]})))
-            .await?
-            .0,
+        f.call(
+            "PUT",
+            &suffix,
+            &f.token,
+            Some(json!({"expected_scopes":["openid"],"scopes":[]}))
+        )
+        .await?
+        .0,
         StatusCode::OK
     );
     let revoked: bool =
@@ -1085,6 +1097,53 @@ async fn oauth_grant_revocation_is_permanent_and_succeeds_after_access_was_lost(
     Ok(())
 }
 
+/// Two operators saw the same scopes. The second list would give back what the first one took away,
+/// so it changes nothing and revokes nobody's consent, also when it only takes something away.
+#[tokio::test]
+async fn client_scopes_from_an_outdated_page_change_nothing() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    sqlx::query("INSERT INTO oauth_scopes (application_id,name,kind) SELECT $1,unnest(ARRAY['jobs:read','jobs:write']),'application'")
+        .bind(f.application)
+        .execute(&f.db.pool)
+        .await?;
+    let client = f.client("shared").await?;
+    let path = format!("/clients/{}/scopes", id(&client, "client_id")?);
+    let put = async |body: Value| f.call("PUT", &path, &f.token, Some(body)).await;
+    let both = json!({"expected_scopes":["openid"],"scopes":["openid","jobs:read"]});
+    assert_eq!(put(both).await?.0, StatusCode::OK);
+    let seen = ["openid", "jobs:read"];
+    let first = json!({"expected_scopes":["jobs:read","openid"],"scopes":["openid"]});
+    assert_eq!(put(first).await?, (StatusCode::OK, json!(["openid"])));
+    insert_grant(&f.db.pool, f.owner, id(&client, "id")?).await?;
+    let before = authority::configuration(&f.db.pool).await?;
+    for body in [
+        json!({"expected_scopes":seen,"scopes":["openid","jobs:read","jobs:write"]}),
+        json!({"expected_scopes":seen,"scopes":[]}),
+        json!({"expected_scopes":[],"scopes":["openid"]}),
+        json!({"scopes":["openid","jobs:write"]}),
+    ] {
+        let (status, answer) = put(body.clone()).await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(
+            answer.pointer("/error/code"),
+            Some(&json!("scopes_changed")),
+            "{answer}"
+        );
+    }
+    assert_eq!(authority::configuration(&f.db.pool).await?, before);
+    let revoked: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM oauth_grants WHERE revoked_at IS NOT NULL")
+            .fetch_one(&f.db.pool)
+            .await?;
+    assert_eq!(revoked, 0);
+    // Without any scope there is nothing to expect.
+    let none = json!({"expected_scopes":["openid"],"scopes":[]});
+    assert_eq!(put(none).await?.0, StatusCode::OK);
+    let again = json!({"scopes":["openid"]});
+    assert_eq!(put(again).await?.0, StatusCode::OK);
+    Ok(())
+}
+
 #[tokio::test]
 async fn oauth_scope_replacement_and_scope_deletion_do_not_deadlock() -> Result<()> {
     let Some(f) = Fixture::new().await? else {
@@ -1120,7 +1179,7 @@ async fn oauth_scope_replacement_and_scope_deletion_do_not_deadlock() -> Result<
             "PUT",
             &path,
             &token,
-            Some(json!({"scopes":["jobs:read"]})),
+            Some(json!({"expected_scopes":["openid","jobs:read"],"scopes":["jobs:read"]})),
         )
         .await
     });

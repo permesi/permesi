@@ -9,7 +9,7 @@
 //! command lines, journals or reports.
 
 use crate::{
-    client::{Api, Fixture, text_field},
+    client::{Api, Fixture, replace_client_scopes, text_field},
     error::{Failure, Result, Safe, check},
     files::PrivateDir,
     journal::ProcessIdentity,
@@ -52,14 +52,8 @@ pub async fn configure(api: &Api, fixture: &Fixture) -> Result<Config> {
         "{}/clients/{}",
         application.path, application.confidential.client_id
     );
-    let _: Value = api
-        .json(
-            Method::PUT,
-            &format!("{path}/scopes"),
-            Some(json!({"scopes":["openid","profile","email"]})),
-            StatusCode::OK,
-        )
-        .await?;
+    let scopes = ["openid", "profile", "email"].map(str::to_owned);
+    replace_client_scopes(api, &format!("{path}/scopes"), &scopes).await?;
     let issued: Value = api
         .json(
             Method::POST,

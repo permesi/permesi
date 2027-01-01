@@ -5,10 +5,10 @@
 //! assertions cover rotation, replay, concurrent family revocation and lifecycle changes.
 use super::{Context, Request, check, issue, text_field, token};
 use crate::{
-    client::Fixture,
+    client::{Fixture, replace_client_scopes},
     error::{Failure, Result, Safe},
 };
-use reqwest::{Method, StatusCode};
+use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -116,15 +116,8 @@ pub(super) async fn root(context: &mut Context<'_>, fixture: &Fixture) -> Result
     request
         .labels
         .push("Maintain access while you are offline".into());
-    let _: Value = context
-        .manager
-        .json(
-            Method::PUT,
-            &format!("{}/clients/{}/scopes", app.path, app.public.client_id),
-            Some(json!({"scopes":request.scopes})),
-            StatusCode::OK,
-        )
-        .await?;
+    let path = format!("{}/clients/{}/scopes", app.path, app.public.client_id);
+    replace_client_scopes(context.manager, &path, &request.scopes).await?;
     request.url = request.changed("scope", Some(&request.scopes.join(" ")));
     request.url = request.changed("prompt", Some("consent"));
     context.gateway.replica_a();
@@ -249,15 +242,8 @@ pub(super) async fn lifecycle(context: &mut Context<'_>, fixture: &Fixture) -> R
     let app = fixture.app()?;
     let client = app.public.client_id.to_string();
     let path = format!("{}/clients/{client}/scopes", app.path);
-    let _: Value = context
-        .manager
-        .json(
-            Method::PUT,
-            &path,
-            Some(json!({"scopes":["openid","offline_access"]})),
-            StatusCode::OK,
-        )
-        .await?;
+    let mut scopes = vec!["openid".to_owned(), "offline_access".to_owned()];
+    replace_client_scopes(context.manager, &path, &scopes).await?;
     token::failure(
         context
             .gateway
@@ -267,7 +253,12 @@ pub(super) async fn lifecycle(context: &mut Context<'_>, fixture: &Fixture) -> R
         "invalid_grant",
     )
     .await?;
-    let _:Value=context.manager.json(Method::PUT,&path,Some(json!({"scopes":["openid","offline_access",app.scopes.first().ok_or_else(||Failure::harness("Missing scope."))?]})),StatusCode::OK).await?;
+    let custom = app
+        .scopes
+        .first()
+        .ok_or_else(|| Failure::harness("Missing scope."))?;
+    scopes.push(custom.clone());
+    replace_client_scopes(context.manager, &path, &scopes).await?;
     token::failure(
         context
             .gateway

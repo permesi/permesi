@@ -8,7 +8,7 @@ use super::{
     LastUsed, MachineStatus, PausedNotice,
     lifecycle::MachineLifecycle,
     machine_error,
-    permissions::{Changed, MachinePermissions, load},
+    permissions::{MachinePermissions, load},
     reading::{Reading, UnknownStatus},
     secrets::{MachineNetworks, MachineSecrets},
     setup::MachineSetup,
@@ -26,9 +26,12 @@ use crate::{
         },
         oauth::{paths::ApplicationPaths, types::ScopeResponse},
     },
-    routes::oauth::common::{
-        ApplicationContext, CARD, FormError, INPUT, LABEL, LINK, Loading, SECONDARY,
-        application_context, error_message, on_page_return,
+    routes::oauth::{
+        common::{
+            ApplicationContext, CARD, FormError, INPUT, LABEL, LINK, Loading, SECONDARY,
+            application_context, error_message, on_page_return,
+        },
+        outdated::Changed,
     },
 };
 use leptos::prelude::*;
@@ -220,7 +223,7 @@ fn MachineName(
                     error.set(String::new());
                 })
             />
-            <Changed shown=outdated now=Signal::derive(move || format!("the name {}", present.get())) />
+            <Changed subject="machine" shown=outdated now=Signal::derive(move || format!("the name {}", present.get())) />
             <FormError id="machine-name-error" error />
             <div aria-live="polite">{move || (saved.get() && !dirty.get()).then(|| view! { <Alert kind=AlertKind::Success message="Name saved.".to_owned() /> })}</div>
             <Button button_type="submit" disabled=blocked>{move || if busy.get() { "Saving…" } else { "Save name" }}</Button>

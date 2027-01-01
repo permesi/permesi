@@ -54,6 +54,12 @@ impl IntoResponse for Error {
                 "This name or value is already in use.",
             )
                 .into_response(),
+            Self::ScopesChanged => ApiError::new(
+                StatusCode::CONFLICT,
+                "scopes_changed",
+                "Somebody changed the allowed scopes meanwhile. Load the client again.",
+            )
+            .into_response(),
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),
             Self::Database(error) => persistence_status(&error).into_response(),
         }

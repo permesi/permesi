@@ -6,6 +6,7 @@
 //! never reuse production validators. Bearer material is retained only in private memory.
 
 use super::*;
+use crate::client::replace_client_scopes;
 use base64::engine::general_purpose::STANDARD;
 use rsa::{BoxedUint, Pkcs1v15Sign, PublicKey};
 
@@ -602,15 +603,8 @@ async fn without_nonce(
         .labels
         .insert(0, "Sign in and identify your account".to_owned());
     request.url = request.changed("scope", Some(&request.scopes.join(" ")));
-    let _: Vec<String> = context
-        .manager
-        .json(
-            Method::PUT,
-            &format!("{}/clients/{client}/scopes", fixture.app()?.path),
-            Some(json!({"scopes":request.scopes})),
-            StatusCode::OK,
-        )
-        .await?;
+    let path = format!("{}/clients/{client}/scopes", fixture.app()?.path);
+    replace_client_scopes(context.manager, &path, &request.scopes).await?;
     let code = issue_for(context, &request, redirect).await?;
     let body = response(
         context
