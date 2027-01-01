@@ -1315,3 +1315,45 @@ async fn signup_resend_and_link_do_not_wait_for_an_active_account() -> Result<()
     operator.rollback().await?;
     Ok(())
 }
+
+/// Somebody can become an operator after the cleanup looked for abandoned signups. That account stays.
+#[tokio::test]
+async fn cleanup_keeps_an_abandoned_signup_that_just_became_an_operator() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let user: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO users (email,status,opaque_registration_record,created_at)
+         VALUES ('late@example.com','pending_verification','\\x01',NOW()-INTERVAL '31 days') RETURNING id",
+    )
+    .fetch_one(&db.pool)
+    .await?;
+    sqlx::raw_sql(super::SLOW_OPERATORS)
+        .execute(&db.pool)
+        .await?;
+    let mut turn = db.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(114)")
+        .execute(&mut *turn)
+        .await?;
+    let cleanup = sqlx::query("SELECT cleanup_expired_tokens()");
+    let (cleaned, added) = tokio::join!(cleanup.execute(&db.pool), async {
+        let waiting = "SELECT EXISTS(SELECT FROM pg_locks
+            WHERE locktype='advisory' AND objid=114 AND NOT granted)";
+        while !sqlx::query_scalar::<_, bool>(waiting)
+            .fetch_one(&db.pool)
+            .await?
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        sqlx::query("INSERT INTO operators_stored (user_id) VALUES ($1)")
+            .bind(user)
+            .execute(&db.pool)
+            .await?;
+        anyhow::Ok(turn.rollback().await?)
+    });
+    added?;
+    cleaned?;
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&db.pool)
+        .await?;
+    assert_eq!(kept, 1);
+    Ok(())
+}

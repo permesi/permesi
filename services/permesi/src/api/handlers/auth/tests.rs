@@ -113,6 +113,16 @@ fn identifiers<'a>(client: &'a [u8], server: &'a [u8]) -> Identifiers<'a> {
     }
 }
 
+/// Makes every look for operators wait for the advisory lock 114, so that a test can change accounts
+/// between the moment a statement began and the moment it answers.
+const SLOW_OPERATORS: &str = "
+    ALTER TABLE platform_operators RENAME TO operators_stored;
+    CREATE FUNCTION wait_for_the_test() RETURNS BOOLEAN LANGUAGE plpgsql AS
+        'BEGIN PERFORM pg_advisory_xact_lock_shared(114); RETURN TRUE; END';
+    CREATE VIEW platform_operators AS
+        SELECT stored.* FROM (SELECT wait_for_the_test() AS waited OFFSET 0) AS turn
+        LEFT JOIN operators_stored AS stored ON waited WHERE user_id IS NOT NULL";
+
 struct TestDb {
     _postgres: PostgresContainer,
     pool: PgPool,

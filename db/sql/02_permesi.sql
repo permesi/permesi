@@ -2289,9 +2289,11 @@ BEGIN
             AND NOT EXISTS (SELECT 1 FROM platform_operators o WHERE o.user_id = users.id)
         ORDER BY created_at LIMIT 10000 FOR UPDATE SKIP LOCKED
     LOOP
-        -- A new statement sees a link that was sent while the row was being locked.
-        DELETE FROM users WHERE id = abandoned AND NOT EXISTS
-            (SELECT 1 FROM email_verification_tokens t WHERE t.user_id = abandoned);
+        -- A new statement sees what changed while the row was being locked, such as a link that was sent.
+        DELETE FROM users WHERE id = abandoned
+            AND status = 'pending_verification' AND email_verified_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM email_verification_tokens t WHERE t.user_id = abandoned)
+            AND NOT EXISTS (SELECT 1 FROM platform_operators o WHERE o.user_id = abandoned);
     END LOOP;
     -- Whoever changes an account locks it before its sessions, and this does not. So it skips what
     -- somebody holds, which the next run gets, and comes last, so that it holds these rows only for a

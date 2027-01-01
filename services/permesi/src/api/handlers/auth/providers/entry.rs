@@ -239,6 +239,10 @@ async fn lock_accounts(connection: &mut PgConnection, accounts: &[Uuid]) -> Resu
 
 /// Whether no account has this address. An unconfirmed signup is deleted. The caller locked it before
 /// any session or setting; one that appeared since is taken only if nobody else holds it.
+///
+/// Only the account that was looked at and then locked is deleted, and only while it still has this
+/// address, waits for its confirmation and is no operator. If anything of that changed meanwhile, the
+/// address may belong to somebody who just confirmed it, so the person has to try again.
 async fn free(connection: &mut PgConnection, email: &str) -> Result<bool, Failure> {
     let storage = |error: sqlx::Error| unavailable("delete an unconfirmed account", &error);
     let Some((user, unconfirmed)) = holder(connection, email).await? else {
@@ -247,23 +251,28 @@ async fn free(connection: &mut PgConnection, email: &str) -> Result<bool, Failur
     if !unconfirmed {
         return Ok(false);
     }
-    sqlx::query("SELECT FROM users WHERE id=$1 FOR UPDATE NOWAIT")
-        .bind(user)
-        .execute(&mut *connection)
-        .await
-        .map_err(storage)?;
-    // Its owner may have confirmed it a moment before.
-    match holder(connection, email).await? {
-        None => Ok(true),
-        Some((_, false)) => Ok(false),
-        Some((user, true)) => {
-            sqlx::query("DELETE FROM users WHERE id=$1")
-                .bind(user)
-                .execute(connection)
-                .await
-                .map_err(storage)?;
-            Ok(true)
-        }
+    let locked: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM users WHERE id=$1 FOR UPDATE NOWAIT")
+            .bind(user)
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(storage)?;
+    if locked.is_none() {
+        return Err(unavailable("lock an unconfirmed account", &"it is gone"));
+    }
+    let deleted = sqlx::query(
+        "DELETE FROM users WHERE id=$1 AND email=$2 AND status='pending_verification'
+             AND NOT EXISTS (SELECT FROM platform_operators WHERE user_id=users.id)",
+    )
+    .bind(user)
+    .bind(email)
+    .execute(connection)
+    .await
+    .map_err(storage)?;
+    if deleted.rows_affected() == 1 {
+        Ok(true)
+    } else {
+        Err(unavailable("delete an unconfirmed account", &"it changed"))
     }
 }
 

@@ -463,3 +463,80 @@ async fn provider_start_waits_for_the_provider_before_it_deletes_round_trips() -
     );
     Ok(())
 }
+
+/// The account with the new address changes right after the sign-in saw an unconfirmed signup there:
+/// another one takes its place and is being confirmed, or it is confirmed itself. Whoever confirmed
+/// the address keeps the account and the address.
+#[tokio::test]
+async fn provider_sign_in_never_deletes_an_account_that_was_just_confirmed() -> Result<()> {
+    for replaced in [true, false] {
+        let lab = Lab::new().await?;
+        lab.run("UPDATE identity_providers SET new_people='anyone'")
+            .await?;
+        let (alice, _) = lab.enters(ALICE, &gmail("alice@gmail.com")).await?;
+        let old = insert_session(lab.pool(), lab.f.user).await?;
+        sqlx::raw_sql(super::super::SLOW_OPERATORS)
+            .execute(lab.pool())
+            .await?;
+        let mut busy = lab.pool().begin().await?;
+        sqlx::query("SELECT FROM users WHERE id=$1 FOR UPDATE")
+            .bind(alice)
+            .execute(&mut *busy)
+            .await?;
+        let mut turn = lab.pool().begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(114)")
+            .execute(&mut *turn)
+            .await?;
+        let signup = "INSERT INTO users (email,status,opaque_registration_record)
+            VALUES ('new@gmail.com','pending_verification','\\x01') RETURNING id";
+        let landing = lab.lands_over(&old, ALICE, "new@gmail.com");
+        tokio::pin!(landing);
+        let meanwhile = async {
+            lab.waiting(1).await?;
+            let mut keeps: Uuid = sqlx::query_scalar(signup).fetch_one(lab.pool()).await?;
+            busy.rollback().await?;
+            // The sign-in saw this signup and waits for its turn.
+            while lab.count("SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND objid=114 AND NOT granted").await? == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            if replaced {
+                lab.run("DELETE FROM users WHERE email='new@gmail.com'")
+                    .await?;
+                keeps = sqlx::query_scalar(signup).fetch_one(lab.pool()).await?;
+            }
+            let mut link = lab.pool().begin().await?;
+            sqlx::query("UPDATE users SET status='active',email_verified_at=NOW() WHERE id=$1")
+                .bind(keeps)
+                .execute(&mut *link)
+                .await?;
+            if !replaced {
+                link.commit().await?;
+                turn.rollback().await?;
+                return anyhow::Ok((keeps, None));
+            }
+            turn.rollback().await?;
+            Ok((keeps, Some(link)))
+        };
+        let (keeps, link) = tokio::select! {
+            landing = &mut landing => anyhow::bail!("too early at {}", landing?.location),
+            meanwhile = meanwhile => meanwhile?,
+        };
+        let landing = if let Some(link) = link {
+            // Either the sign-in gives up without a wait, or it waits for the one being confirmed.
+            tokio::select! {
+                landing = &mut landing => { link.commit().await?; landing? }
+                waiting = lab.waiting(1) => { waiting?; link.commit().await?; landing.await? }
+            }
+        } else {
+            landing.await?
+        };
+        let kept: Option<(Uuid, String)> =
+            sqlx::query_as("SELECT id,status::text FROM users WHERE email='new@gmail.com'")
+                .fetch_optional(lab.pool())
+                .await?;
+        assert_eq!(kept, Some((keeps, "active".to_owned())), "{replaced}");
+        landing.refused("/login", "unavailable");
+        assert!(lab.exists(&old).await?);
+    }
+    Ok(())
+}
