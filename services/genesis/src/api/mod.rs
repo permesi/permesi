@@ -81,7 +81,7 @@ pub struct Settings {
 /// Returns an error if database connectivity fails, OpenBao initialization fails,
 /// or the TLS server fails to start.
 pub async fn new(
-    port: u16,
+    listen: tls::ListenAddr,
     socket_path: Option<String>,
     database: service_utils::database::ConnectionTarget,
     pool_config: PoolConfig,
@@ -163,7 +163,7 @@ pub async fn new(
 
     let served = match socket_path {
         Some(path) => serve_socket(app, path, rx, http.drain_timeout()).await,
-        None => serve_tls(app, port, rx, http, proxies).await,
+        None => serve_tls(app, listen, rx, http, proxies).await,
     };
     stop.cancel();
     if let Some(reader) = reader {
@@ -322,7 +322,7 @@ async fn serve_socket(
 
 /// Serve the API over TLS using OpenBao-issued certificates.
 ///
-/// The listener prefers a dual-stack IPv6 socket so one bind can accept both
+/// Without `--listen-addr` the listener prefers a dual-stack IPv6 socket so one bind can accept both
 /// IPv6 and IPv4 traffic. Hosts without usable IPv6 support fall back to an
 /// IPv4 wildcard listener.
 ///
@@ -336,14 +336,14 @@ async fn serve_socket(
 /// fail-closed shutdown signal is received.
 async fn serve_tls(
     app: Router,
-    port: u16,
+    listen: tls::ListenAddr,
     mut shutdown_rx: mpsc::UnboundedReceiver<openbao::renew::ShutdownSignal>,
     http: HttpLimits,
     proxies: Arc<peer::RequestMetadataPolicy>,
 ) -> Result<()> {
     let rustls_config = tls::load_server_config()?;
     let tls_config = axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(rustls_config));
-    let (listener, listen_addr) = tls::bind_dual_stack_listener(port)?;
+    let (listener, listen_addr) = listen.bind()?;
     let handle = axum_server::Handle::new();
 
     let shutdown_reason = Arc::new(Mutex::new(None));

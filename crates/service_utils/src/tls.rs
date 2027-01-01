@@ -22,7 +22,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use std::{
     fs::File,
     io::{self, BufReader, ErrorKind},
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, TcpListener},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, TcpListener},
     path::{Path, PathBuf},
     sync::{Arc, OnceLock, RwLock},
 };
@@ -108,6 +108,60 @@ pub fn load_reqwest_ca() -> Result<Vec<Certificate>> {
         return load_reqwest_ca_from(path);
     }
     Ok(Vec::new())
+}
+
+/// Where the HTTPS listener binds: one address of this host, or all of them when none is named.
+///
+/// It decides only who can connect. Which peers may name the client is a separate setting,
+/// so a listener on loopback does not make its proxy trusted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListenAddr {
+    ip: Option<IpAddr>,
+    port: u16,
+}
+
+impl ListenAddr {
+    /// Checks the address of the command line.
+    ///
+    /// # Errors
+    /// Returns an error for a multicast or broadcast address, where no connection can arrive.
+    pub fn new(ip: Option<IpAddr>, port: u16) -> Result<Self> {
+        let unusable =
+            ip.is_some_and(|ip| ip.is_multicast() || ip == IpAddr::V4(Ipv4Addr::BROADCAST));
+        anyhow::ensure!(
+            !unusable,
+            "--listen-addr needs an address of this host, such as 127.0.0.1"
+        );
+        Ok(Self { ip, port })
+    }
+
+    /// Binds the listener and returns the address to show. A named address has no fallback:
+    /// listening anywhere else would be wider than what the operator asked for.
+    ///
+    /// # Errors
+    /// Returns an error if the address is not available on this host or the port is taken.
+    pub fn bind(self) -> Result<(TcpListener, String)> {
+        let Some(ip) = self.ip else {
+            return bind_dual_stack_listener(self.port);
+        };
+        let addr = SocketAddr::new(ip, self.port);
+        let listener = if addr.is_ipv6() {
+            bind_ipv6_dual_stack_listener(addr)?
+        } else {
+            bind_ipv4_listener(addr)?
+        };
+        let display = display_listener_addr(&listener)?;
+        Ok((listener, display))
+    }
+}
+
+impl std::fmt::Display for ListenAddr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.ip {
+            Some(ip) => SocketAddr::new(ip, self.port).fmt(f),
+            None => self.port.fmt(f),
+        }
+    }
 }
 
 /// Bind the HTTPS listener on all interfaces, preferring a dual-stack IPv6 socket.
@@ -208,10 +262,7 @@ fn display_listener_addr(listener: &TcpListener) -> Result<String> {
     let local_addr = listener
         .local_addr()
         .context("Failed to read bound listener address")?;
-    Ok(match local_addr {
-        SocketAddr::V4(addr) => format!("0.0.0.0:{}", addr.port()),
-        SocketAddr::V6(addr) => format!("[::]:{}", addr.port()),
-    })
+    Ok(local_addr.to_string())
 }
 
 fn ipv6_unavailable(err: &anyhow::Error) -> bool {
@@ -722,6 +773,39 @@ mod tests {
         let port = first.local_addr()?.port();
         assert!(bind_dual_stack_listener(port).is_err());
         drop(first);
+        Ok(())
+    }
+
+    #[test]
+    fn listen_addr_binds_only_the_named_address() -> Result<()> {
+        // 127.0.0.2 is a loopback address too, so a wildcard listener would answer there.
+        let (listener, display) = ListenAddr::new(Some(Ipv4Addr::LOCALHOST.into()), 0)?.bind()?;
+        let port = listener.local_addr()?.port();
+        assert_eq!(display, format!("127.0.0.1:{port}"));
+        assert!(std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok());
+        assert!(std::net::TcpStream::connect((Ipv4Addr::new(127, 0, 0, 2), port)).is_err());
+
+        let (everywhere, _) = ListenAddr::new(None, 0)?.bind()?;
+        let port = everywhere.local_addr()?.port();
+        assert!(everywhere.local_addr()?.ip().is_unspecified());
+        assert!(std::net::TcpStream::connect((Ipv4Addr::new(127, 0, 0, 2), port)).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn listen_addr_has_no_fallback_and_refuses_unusable_addresses() -> Result<()> {
+        // TEST-NET-1 is on no host.
+        assert!(
+            ListenAddr::new(Some("192.0.2.1".parse()?), 0)?
+                .bind()
+                .is_err()
+        );
+        for refused in ["224.0.0.1", "ff02::1", "255.255.255.255"] {
+            assert!(
+                ListenAddr::new(Some(refused.parse()?), 443).is_err(),
+                "{refused}"
+            );
+        }
         Ok(())
     }
 

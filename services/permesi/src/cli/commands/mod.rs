@@ -480,16 +480,24 @@ pub fn new() -> Command {
                 .long("socket-path")
                 .help("Bind to Unix domain socket instead of TCP port")
                 .env("PERMESI_SOCKET_PATH")
-                .conflicts_with_all(["port", tls::ARG_TLS_PEM_BUNDLE]),
+                .conflicts_with_all(["port", "listen-addr", tls::ARG_TLS_PEM_BUNDLE]),
         )
         .arg(
             Arg::new("port")
                 .short('p')
                 .long("port")
-                .help("Port to listen on (prefers [::], falls back to 0.0.0.0)")
+                .help("Port to listen on, on every address unless --listen-addr names one")
                 .default_value("8080")
                 .env("PERMESI_PORT")
                 .value_parser(clap::value_parser!(u16)),
+        )
+        .arg(
+            Arg::new("listen-addr")
+                .long("listen-addr")
+                .env("PERMESI_LISTEN_ADDR")
+                .value_name("IP")
+                .value_parser(clap::value_parser!(std::net::IpAddr))
+                .help("Listen only on this address of the host, such as 127.0.0.1 behind a proxy on the same server (every address when unset)"),
         )
         .arg(
             Arg::new("dsn")

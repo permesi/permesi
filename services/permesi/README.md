@@ -29,7 +29,10 @@ Admission tokens use RFC3339 `iat` / `exp` claims.
 
 Local dev note: when running the workspace frontend (Trunk on `:8081` behind HAProxy), use `--port 8001` to avoid collisions.
 
-When serving over TCP/TLS (that is, without `--socket-path`), `permesi` first binds `[::]:PORT`
+Behind a proxy on the same server, `--listen-addr 127.0.0.1` (`PERMESI_LISTEN_ADDR`) keeps the service on loopback; see
+[Listen address](../../SETUP.md#listen-address).
+
+When serving over TCP/TLS without `--socket-path` and `--listen-addr`, `permesi` first binds `[::]:PORT`
 with dual-stack enabled so one listener can accept both IPv6 and IPv4 traffic. If the host does
 not provide a usable IPv6 stack, it falls back to `0.0.0.0:PORT`.
 

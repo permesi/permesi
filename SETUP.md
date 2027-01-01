@@ -921,6 +921,25 @@ every replica to offer it; the console hides "Forgot password?" while it is off,
 Permesi logs the setting at startup (level `info`). See
 [incident containment](docs/registration-security.md#incident-containment).
 
+### Listen address
+
+Permesi and Genesis listen on every address of the server. If their proxy runs on the same server, let them
+listen on loopback only:
+
+```sh
+GENESIS_LISTEN_ADDR=127.0.0.1
+PERMESI_LISTEN_ADDR=127.0.0.1
+```
+
+Nobody can then reach them around the proxy, whatever the firewall says. Point the proxy at `127.0.0.1` and the
+ports of both services. In the setting of the trusted proxies (`PERMESI_AUTH_TRUSTED_PROXIES`, `GENESIS_TRUSTED_PROXIES`) the
+proxy is `127.0.0.1/32` too. If the proxy runs on another server, name the address of the private network, and let the
+firewall admit only the proxy.
+
+The setting takes one IP address, without a port and not a name. A service whose address is missing on the server does
+not start, and never listens on more addresses instead. Leave it unset in containers and on Kubernetes, where
+requests and health checks arrive at the address of the pod. Metrics have [their own address](docs/metrics.md).
+
 ### Log format
 
 Both services log in a multi-line, coloured format meant for a terminal. For a log

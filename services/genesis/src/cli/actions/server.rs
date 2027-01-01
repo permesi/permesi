@@ -11,7 +11,7 @@ pub struct Args {
     pub metadata: api::peer::RequestMetadataPolicy,
     pub public_limits: service_utils::work_limit::Limits,
 
-    pub port: u16,
+    pub listen: service_utils::tls::ListenAddr,
     pub socket_path: Option<String>,
     pub dsn: String,
     /// The checked connection the pool makes; `dsn` is kept only to be shown.
@@ -35,7 +35,7 @@ pub struct Args {
 impl std::fmt::Debug for Args {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Args")
-            .field("port", &self.port)
+            .field("listen", &format_args!("{}", self.listen))
             .field("socket_path", &self.socket_path)
             .field("openbao_mode", &self.openbao_target.mode())
             .field("tls", &self.tls_pem_bundle.is_some())
@@ -110,7 +110,7 @@ pub async fn execute(args: Args) -> Result<()> {
     );
 
     api::new(
-        args.port,
+        args.listen,
         args.socket_path,
         database,
         args.db_pool,
@@ -152,7 +152,7 @@ fn log_startup_args(args: &Args) {
     let listen_addr = if let Some(sock) = &args.socket_path {
         format!("unix:{sock}")
     } else {
-        format!("tcp:{}", args.port)
+        format!("tcp:{}", args.listen)
     };
     let entries = [
         ("listen", listen_addr),
@@ -262,7 +262,7 @@ mod tests {
                 false,
             )?,
             public_limits: service_utils::work_limit::Limits::new(20, 20, 5)?,
-            port: 8080,
+            listen: service_utils::tls::ListenAddr::new(None, 8080)?,
             socket_path: None,
             dsn: "postgres://dsn-user:dsn-password@db.internal:5432/genesis?password=dsn-query-password"
                 .to_string(),
@@ -316,7 +316,7 @@ mod tests {
         for secret in CREDENTIALS.into_iter().chain(["dsn-user", "db.internal"]) {
             assert!(!shown.contains(secret), "{secret}");
         }
-        assert!(shown.contains("port: 8080") && shown.contains(".."));
+        assert!(shown.contains("listen: 8080") && shown.contains(".."));
         Ok(())
     }
 

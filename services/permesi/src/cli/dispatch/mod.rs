@@ -620,9 +620,16 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
     }
 }
 
+/// The address and port of the HTTPS listener, checked again after clap.
+fn listen_addr(matches: &clap::ArgMatches) -> Result<service_utils::tls::ListenAddr> {
+    service_utils::tls::ListenAddr::new(
+        matches.get_one::<std::net::IpAddr>("listen-addr").copied(),
+        matches.get_one::<u16>("port").copied().unwrap_or(8080),
+    )
+}
+
 /// Collects and revalidates the server's settings.
 fn server(matches: &clap::ArgMatches) -> Result<Action> {
-    let port = matches.get_one::<u16>("port").copied().unwrap_or(8080);
     let dsn = matches
         .get_one::<String>("dsn")
         .cloned()
@@ -669,7 +676,7 @@ fn server(matches: &clap::ArgMatches) -> Result<Action> {
         providers: crate::api::handlers::auth::providers::Settings::from_matches(matches)?,
         email_delivery,
         metrics_addr: metrics_addr(matches)?,
-        port,
+        listen: listen_addr(matches)?,
         socket_path: matches.get_one::<String>("socket-path").cloned(),
         dsn,
         database,
@@ -982,6 +989,45 @@ mod tests {
             let refusal = start(old).err().map(|error| error.to_string());
             assert!(refusal.is_some_and(|text| text.contains("PERMESI_METRICS_ADDR")));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn listen_address_is_optional_and_checked() -> Result<()> {
+        let command = smtp_fixture_command().mut_args(|arg| arg.env(None::<&str>));
+        let start = |extra: &[&str]| -> Result<String> {
+            let base = [
+                "permesi",
+                "--frontend-base-url=https://permesi.dev",
+                "--opaque-server-id=auth.permesi.dev",
+                "--oidc-issuer=https://auth.permesi.dev",
+                "--admission-issuer=https://genesis.permesi.dev",
+                "--dsn=postgres://localhost/app",
+                "--openbao-url=/tmp/permesi-dispatch-only-agent.sock",
+            ];
+            let matches = command
+                .clone()
+                .try_get_matches_from(base.iter().chain(extra))?;
+            let Action::Server(args) = handler(&matches)? else {
+                anyhow::bail!("not a server action");
+            };
+            Ok(args.listen.to_string())
+        };
+        let tcp = ["--tls-pem-bundle=bundle", "--port=8001", "--listen-addr"];
+        assert_eq!(start(&tcp[..2])?, "8001");
+        for (address, shown) in [("127.0.0.1", "127.0.0.1:8001"), ("::1", "[::1]:8001")] {
+            assert_eq!(start(&[&tcp[..], &[address]].concat())?, shown);
+        }
+        for refused in ["", "localhost", "127.0.0.1:8001", "224.0.0.1"] {
+            assert!(
+                start(&[&tcp[..], &[refused]].concat()).is_err(),
+                "{refused}"
+            );
+        }
+        assert!(
+            start(&["--socket-path=/tmp/x.sock", "--listen-addr=127.0.0.1"]).is_err(),
+            "a Unix socket has no address"
+        );
         Ok(())
     }
 

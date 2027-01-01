@@ -119,6 +119,30 @@ fn with_client_metadata_args(command: Command) -> Command {
         )
 }
 
+/// Where the service listens: a Unix socket, or a port on every address or on one.
+fn listen_args() -> [Arg; 3] {
+    [
+        Arg::new("socket-path")
+            .long("socket-path")
+            .help("Bind to Unix domain socket instead of TCP port")
+            .env("GENESIS_SOCKET_PATH")
+            .conflicts_with_all(["port", "listen-addr", "tls-pem-bundle"]),
+        Arg::new("port")
+            .short('p')
+            .long("port")
+            .help("Port to listen on, on every address unless --listen-addr names one")
+            .default_value("8080")
+            .env("GENESIS_PORT")
+            .value_parser(clap::value_parser!(u16)),
+        Arg::new("listen-addr")
+            .long("listen-addr")
+            .env("GENESIS_LISTEN_ADDR")
+            .value_name("IP")
+            .value_parser(clap::value_parser!(std::net::IpAddr))
+            .help("Listen only on this address of the host, such as 127.0.0.1 behind a proxy on the same server (every address when unset)"),
+    ]
+}
+
 #[must_use]
 pub fn new() -> Command {
     let styles = Styles::styled()
@@ -137,22 +161,7 @@ pub fn new() -> Command {
         .long_version(long_version)
         .color(ColorChoice::Auto)
         .styles(styles)
-        .arg(
-            Arg::new("socket-path")
-                .long("socket-path")
-                .help("Bind to Unix domain socket instead of TCP port")
-                .env("GENESIS_SOCKET_PATH")
-                .conflicts_with_all(["port", "tls-pem-bundle"]),
-        )
-        .arg(
-            Arg::new("port")
-                .short('p')
-                .long("port")
-                .help("Port to listen on (prefers [::], falls back to 0.0.0.0)")
-                .default_value("8080")
-                .env("GENESIS_PORT")
-                .value_parser(clap::value_parser!(u16)),
-        )
+        .args(listen_args())
         .arg(
             Arg::new("dsn")
                 .short('d')

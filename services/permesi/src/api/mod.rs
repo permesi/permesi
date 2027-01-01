@@ -180,7 +180,7 @@ async fn open_database(
 /// # Errors
 /// Return error if failed to start the server
 pub async fn new(
-    port: u16,
+    listen: tls::ListenAddr,
     socket_path: Option<String>,
     database: service_utils::database::ConnectionTarget,
     globals: &GlobalArgs,
@@ -289,7 +289,7 @@ pub async fn new(
     )?;
 
     let operations = state.auth.config().operations().clone();
-    let iam = serve_iam(app, socket_path, port, rx, config.http, operations);
+    let iam = serve_iam(app, socket_path, listen, rx, config.http, operations);
     serve_with_workers(
         metrics::Listener::new(config.metrics_addr, &pool, &email_metrics, requests),
         iam,
@@ -398,14 +398,14 @@ async fn serve_with_workers(
 async fn serve_iam(
     app: Router,
     socket_path: Option<String>,
-    port: u16,
+    listen: tls::ListenAddr,
     rx: mpsc::UnboundedReceiver<openbao::renew::ShutdownSignal>,
     http: service_utils::http_limits::HttpLimits,
     operations: auth::operations::OperationsConfig,
 ) -> Result<()> {
     match socket_path {
         Some(path) => serve_socket(app, path, rx, http.drain_timeout()).await,
-        None => serve_tls(app, port, rx, http, operations).await,
+        None => serve_tls(app, listen, rx, http, operations).await,
     }
 }
 
@@ -884,7 +884,7 @@ async fn serve_socket(
 
 /// Serve the API over TLS using OpenBao-issued certificates.
 ///
-/// The listener prefers a dual-stack IPv6 socket so one bind can accept both
+/// Without `--listen-addr` the listener prefers a dual-stack IPv6 socket so one bind can accept both
 /// IPv6 and IPv4 traffic. Hosts without usable IPv6 support fall back to an
 /// IPv4 wildcard listener.
 ///
@@ -898,14 +898,14 @@ async fn serve_socket(
 /// fail-closed shutdown signal is received.
 async fn serve_tls(
     app: Router,
-    port: u16,
+    listen: tls::ListenAddr,
     mut shutdown_rx: mpsc::UnboundedReceiver<openbao::renew::ShutdownSignal>,
     http: service_utils::http_limits::HttpLimits,
     operations: auth::operations::OperationsConfig,
 ) -> Result<()> {
     let rustls_config = tls::load_server_config()?;
     let tls_config = axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(rustls_config));
-    let (listener, listen_addr) = tls::bind_dual_stack_listener(port)?;
+    let (listener, listen_addr) = listen.bind()?;
     let handle = axum_server::Handle::new();
 
     let shutdown_reason = Arc::new(Mutex::new(None));

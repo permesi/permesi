@@ -89,6 +89,7 @@ for browser and health checks.
 CLI args (also available via env vars):
 
 - `GENESIS_PORT` (default: `8080`)
+- `GENESIS_LISTEN_ADDR` (optional) listen only on this IP address, see [Listen address](../../SETUP.md#listen-address)
 - `GENESIS_DSN` (required) base DSN; username/password are overwritten with OpenBao DB creds (e.g. `postgres://localhost:5432/genesis`)
 - `GENESIS_OPENBAO_URL` (required) OpenBao base URL (`https://openbao.tld:8200`) or unix socket path (`/run/openbao/proxy.sock` or `unix:///run/openbao/proxy.sock`)
 - `GENESIS_OPENBAO_NAMESPACE` (optional) OpenBao namespace of a [second instance](../../docs/second-instance.md); only with an Agent socket
@@ -123,7 +124,7 @@ The pool is shared by request handlers and background work. A request that canno
 
 Local dev note: when running the workspace frontend (Trunk on `:8081` behind HAProxy), use `--port 8000` to avoid collisions.
 
-When serving over TCP/TLS (that is, without `--socket-path`), `genesis` first binds `[::]:PORT`
+When serving over TCP/TLS without `--socket-path` and `--listen-addr`, `genesis` first binds `[::]:PORT`
 with dual-stack enabled so one listener can accept both IPv6 and IPv4 traffic. If the host does
 not provide a usable IPv6 stack, it falls back to `0.0.0.0:PORT`.
 

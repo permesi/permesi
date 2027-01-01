@@ -208,7 +208,10 @@ fn require_encrypted_openbao(
 /// # Errors
 /// Returns an error if required arguments are missing or inconsistent.
 pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
-    let port = matches.get_one::<u16>("port").copied().unwrap_or(8080);
+    let listen = service_utils::tls::ListenAddr::new(
+        matches.get_one::<std::net::IpAddr>("listen-addr").copied(),
+        matches.get_one::<u16>("port").copied().unwrap_or(8080),
+    )?;
     let dsn = matches
         .get_one::<String>("dsn")
         .cloned()
@@ -265,7 +268,7 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
         metadata: request_metadata(matches)?,
         public_limits: work_limits(matches, "public")?,
 
-        port,
+        listen,
         socket_path,
         dsn,
         database,
@@ -656,6 +659,39 @@ mod tests {
         assert_eq!(start(&["--metrics-addr=0.0.0.0:9899"]), Ok(true));
         assert!(start(&["--metrics-addr=127.0.0.1:0"]).is_err());
         assert!(start(&["--metrics-addr=localhost:9899"]).is_err());
+    }
+
+    #[test]
+    fn listen_address_is_optional_and_checked() {
+        let start = |extra: &[&str]| {
+            let base = [
+                "genesis",
+                "--openbao-url=/run/genesis/agent.sock",
+                "--admission-issuer=https://genesis.permesi.dev",
+                "--dsn=postgres://localhost/app",
+                "--port=8000",
+            ];
+            crate::cli::commands::new()
+                .mut_args(|arg| arg.env(None::<&str>))
+                .try_get_matches_from(base.iter().chain(extra))
+                .map_err(|error| error.to_string())
+                .and_then(|matches| handler(&matches).map_err(|error| error.to_string()))
+                .map(|Action::Server(args)| args.listen.to_string())
+        };
+        let bundle = "--tls-pem-bundle=bundle";
+        assert_eq!(start(&[bundle]), Ok("8000".to_owned()));
+        for (address, shown) in [("127.0.0.1", "127.0.0.1:8000"), ("::1", "[::1]:8000")] {
+            assert_eq!(
+                start(&[bundle, "--listen-addr", address]),
+                Ok(shown.to_owned())
+            );
+        }
+        for refused in ["", "localhost", "127.0.0.1:8000", "224.0.0.1"] {
+            assert!(
+                start(&[bundle, "--listen-addr", refused]).is_err(),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

@@ -20,7 +20,7 @@ pub struct Args {
     pub email_delivery: api::email::DeliveryConfig,
     pub(crate) metrics_addr: Option<service_utils::metrics_listener::MetricsAddr>,
     pub auth_operations: crate::api::handlers::auth::operations::OperationsConfig,
-    pub port: u16,
+    pub listen: service_utils::tls::ListenAddr,
     pub socket_path: Option<String>,
     pub dsn: String,
     /// The checked connection the pool makes; `dsn` is kept only to be shown.
@@ -81,7 +81,7 @@ pub struct Args {
 impl std::fmt::Debug for Args {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Args")
-            .field("port", &self.port)
+            .field("listen", &format_args!("{}", self.listen))
             .field("socket_path", &self.socket_path)
             .field("openbao_mode", &self.openbao_target.mode())
             .field("tls", &self.tls_pem_bundle.is_some())
@@ -164,7 +164,7 @@ pub async fn execute(args: Args) -> Result<()> {
     let app_config = build_app_config(&args, openbao_addr);
 
     api::new(
-        args.port,
+        args.listen,
         args.socket_path,
         database,
         &globals,
@@ -291,7 +291,7 @@ fn log_startup_args(args: &Args, issuer: &str, audience: &str, openbao_addr: &st
     let listen_addr = if let Some(sock) = &args.socket_path {
         format!("unix:{sock}")
     } else {
-        format!("tcp:{}", args.port)
+        format!("tcp:{}", args.listen)
     };
 
     let mut entries = vec![
@@ -559,7 +559,7 @@ mod tests {
         ] {
             assert!(!shown.contains(secret), "{secret}");
         }
-        assert!(shown.contains("port: 8080") && shown.contains(".."));
+        assert!(shown.contains("listen: 8080") && shown.contains(".."));
         Ok(())
     }
 
@@ -616,7 +616,7 @@ mod tests {
             providers: crate::api::handlers::auth::providers::Settings::defaults(),
             email_delivery: api::email::fixtures::delivery(1)?,
             metrics_addr: None,
-            port: 8080,
+            listen: service_utils::tls::ListenAddr::new(None, 8080)?,
             socket_path: None,
             dsn: "postgres://user:pass@localhost:5432/db".to_string(),
             database: service_utils::database::ConnectionTarget::parse(
