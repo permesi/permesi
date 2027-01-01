@@ -1245,3 +1245,73 @@ async fn signup_and_verification_log_nothing_the_visitor_sent() -> Result<()> {
     }
     Ok(())
 }
+
+/// The link takes the switch of an operator before the account, as a signup does.
+#[tokio::test]
+async fn link_waits_for_the_signup_switch_before_it_locks_the_account() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let email = "operator@example.com";
+    let (app, zero) = limited_router(&db.pool, false)?;
+    let signup = finish_signup(&app, &zero()?, email, "192.0.2.1").await?;
+    let cookie = binding_cookie(&signup)?;
+    let token = crate::api::email::fixtures::captured_token(&db.pool, email).await?;
+    let mut operator = db.pool.begin().await?;
+    super::super::email_registration::lock(&mut operator).await?;
+    let admission = zero()?;
+    let (opened, free) = tokio::join!(
+        open_verification_link(&app, &token, &admission, Some(&cookie)),
+        async {
+            let waiting = "SELECT EXISTS(SELECT FROM pg_stat_activity
+                WHERE datname=current_database() AND wait_event_type='Lock')";
+            while !sqlx::query_scalar::<_, bool>(waiting)
+                .fetch_one(&db.pool)
+                .await?
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            let free = sqlx::query("SELECT FROM users FOR NO KEY UPDATE NOWAIT")
+                .execute(&mut *operator)
+                .await;
+            operator.rollback().await?;
+            anyhow::Ok(free)
+        }
+    );
+    free??;
+    assert_eq!(opened?.status(), StatusCode::NO_CONTENT);
+    Ok(())
+}
+
+/// An operator who changes the signup holds their own account and waits for signups under way. Those
+/// must not wait for that account, whatever address they name.
+#[tokio::test]
+async fn signup_resend_and_link_do_not_wait_for_an_active_account() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL is required")?;
+    let email = "operator@example.com";
+    let (app, zero) = limited_router(&db.pool, false)?;
+    let signup = finish_signup(&app, &zero()?, email, "192.0.2.1").await?;
+    let cookie = binding_cookie(&signup)?;
+    let token = crate::api::email::fixtures::captured_token(&db.pool, email).await?;
+    sqlx::query("UPDATE users SET status='active',email_verified_at=NOW()")
+        .execute(&db.pool)
+        .await?;
+    let mut operator = db.pool.begin().await?;
+    sqlx::query("SELECT FROM users FOR NO KEY UPDATE")
+        .execute(&mut *operator)
+        .await?;
+    let config = auth_config();
+    let record = opaque_test_record()?;
+    let again =
+        insert_user_and_verification(&db.pool, email, &record, &config, Admission::fresh()).await;
+    let resent = enqueue_resend_verification(&db.pool, email, &config, Admission::fresh()).await;
+    let opened = open_verification_link(&app, &token, &zero()?, Some(&cookie)).await?;
+    assert_eq!(
+        (
+            matches!(again, Ok(SignupOutcome::Conflict)),
+            matches!(resent, Ok(ResendOutcome::Noop)),
+            opened.status()
+        ),
+        (true, true, StatusCode::BAD_REQUEST)
+    );
+    operator.rollback().await?;
+    Ok(())
+}

@@ -490,21 +490,26 @@ async fn replace_pending_registration(
     opaque_record: &[u8],
     cooldown_seconds: i64,
 ) -> Result<Existing> {
-    let row = sqlx::query(
-        "SELECT id, status::text AS status FROM users WHERE email=$1 FOR NO KEY UPDATE",
+    // Only a pending account: an operator who changes the signup holds their own and waits for this.
+    let pending: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM users WHERE email=$1 AND status='pending_verification' FOR NO KEY UPDATE",
     )
     .bind(email)
     .fetch_optional(&mut **tx)
     .await
     .context("failed to lock user for signup")?;
-    let Some(row) = row else {
-        return Ok(Existing::Gone);
+    let Some(user_id) = pending else {
+        let taken: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM users WHERE email=$1)")
+            .bind(email)
+            .fetch_one(&mut **tx)
+            .await
+            .context("failed to look up user for signup")?;
+        return Ok(if taken {
+            Existing::Taken
+        } else {
+            Existing::Gone
+        });
     };
-    let status: String = row.get("status");
-    if status != "pending_verification" {
-        return Ok(Existing::Taken);
-    }
-    let user_id: Uuid = row.get("id");
     sqlx::query(
         "UPDATE users SET opaque_registration_record=$2 WHERE id=$1 AND status='pending_verification'",
     )
@@ -1299,7 +1304,8 @@ pub(super) async fn consume_verification_token(
         return Ok(VerificationOutcome::Invalid);
     };
     let row = sqlx::query(
-        "SELECT status::text AS status, opaque_registration_record FROM users WHERE id=$1 FOR NO KEY UPDATE",
+        "SELECT opaque_registration_record FROM users
+         WHERE id=$1 AND status='pending_verification' FOR NO KEY UPDATE",
     )
     .bind(user)
     .fetch_optional(&mut **tx)
@@ -1307,10 +1313,6 @@ pub(super) async fn consume_verification_token(
     let Some(row) = row else {
         return Ok(VerificationOutcome::Invalid);
     };
-    let status: String = row.get("status");
-    if status != "pending_verification" {
-        return Ok(VerificationOutcome::Invalid);
-    }
     let live: Option<i32> = sqlx::query_scalar("SELECT 1 FROM email_verification_tokens WHERE token_hash=$1 AND user_id=$2 AND consumed_at IS NULL AND expires_at>clock_timestamp()")
         .bind(token_hash).bind(user).fetch_optional(&mut **tx).await?;
     if live.is_none() {
@@ -1392,9 +1394,9 @@ pub(super) async fn enqueue_resend_verification(
         .await?;
 
         let query = r"
-        SELECT id, email, status::text AS status
+        SELECT id, email
         FROM users
-        WHERE email = $1
+        WHERE email = $1 AND status = 'pending_verification'
         FOR NO KEY UPDATE
     ";
         let span = tracing::info_span!(
@@ -1414,12 +1416,6 @@ pub(super) async fn enqueue_resend_verification(
             tx.commit().await.context("commit resend noop")?;
             return Ok(ResendOutcome::Noop);
         };
-
-        let status: String = row.get("status");
-        if status != "pending_verification" {
-            tx.commit().await.context("commit resend noop")?;
-            return Ok(ResendOutcome::Noop);
-        }
 
         let user_id: Uuid = row.get("id");
         if resend_cooldown_active(&mut tx, user_id, config.resend_cooldown_seconds()).await? {

@@ -105,6 +105,8 @@ pub async fn verify_email(
             let mut tx =
                 super::operations::begin(&pool, auth_state.config().registration().timeout_ms)
                     .await?;
+            // Before the account, as a signup does.
+            let enabled = super::email_registration::enabled_until_commit(&mut tx).await?;
             let cancelled = match consume_verification_token(
                 &mut tx,
                 &token_hash,
@@ -122,7 +124,7 @@ pub async fn verify_email(
             // confirmation. Only the holder of a live link in the right browser learns it, and
             // without the commit the link works again after reopening.
             if !email.is_some_and(|email| auth_state.config().registration().permits(&email))
-                || !super::email_registration::enabled_until_commit(&mut tx).await?
+                || !enabled
             {
                 return Ok(StatusCode::FORBIDDEN);
             }
