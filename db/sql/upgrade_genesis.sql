@@ -16,6 +16,8 @@
 \set ON_ERROR_STOP on
 \set ECHO none
 SET search_path = public, pg_temp;
+-- The checks below compare the text of definitions.
+SET quote_all_identifiers = off;
 SET client_min_messages = warning;
 
 BEGIN;

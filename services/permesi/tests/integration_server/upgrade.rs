@@ -467,6 +467,13 @@ async fn upgrade_both(release: Release) -> Result<()> {
             without_table(&mut admin, &table, refused(&postgres, &missing)).await?;
         }
     }
+    // It changes how PostgreSQL writes definitions, which the scripts compare.
+    sqlx::raw_sql(
+        "ALTER ROLE openbao_permesi SET quote_all_identifiers = on;
+         ALTER ROLE openbao_genesis SET quote_all_identifiers = on",
+    )
+    .execute(&mut admin)
+    .await?;
     let before = rows::Stored::now(&mut admin).await?;
     let past = history(&mut admin).await?;
     let (status, messages) = postgres.upgrade_permesi(OWNER, owner_password).await?;
@@ -483,6 +490,12 @@ async fn upgrade_both(release: Release) -> Result<()> {
     let after: String = sqlx::query_scalar(CONTENT).fetch_one(&mut admin).await?;
     assert_eq!(after, before, "the upgrade changed stored data of Genesis");
     history_goes_on(&mut admin, &past, genesis_target()?).await?;
+    sqlx::raw_sql(
+        "ALTER ROLE openbao_permesi RESET quote_all_identifiers;
+         ALTER ROLE openbao_genesis RESET quote_all_identifiers",
+    )
+    .execute(&mut admin)
+    .await?;
     same_cluster(&mut admin).await?;
     assert_eq!(definitions(&mut admin).await?, installed().await?.genesis);
     Ok(())
@@ -505,6 +518,7 @@ async fn upgrade_and_serve(release: Release) -> Result<()> {
     let port = port::free()?;
     let base = format!("https://{API_HOST}:{port}");
     let postgres = used(network.name(), release, &base).await?;
+    restore_ends_what_works_once(&postgres).await?;
     let owner_password = postgres.bootstrap_owner_passwords().0.to_owned();
     let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
 
@@ -518,7 +532,6 @@ async fn upgrade_and_serve(release: Release) -> Result<()> {
         postgres.upgrade_permesi(OWNER, &owner_password)
     )?;
     let again = postgres.upgrade_permesi(OWNER, &owner_password).await?;
-    restore_ends_what_works_once(&postgres).await?;
     for (status, messages) in [first, second, again] {
         ensure!(status == 0, "the upgrade failed: {messages}");
     }
@@ -1200,6 +1213,7 @@ async fn genesis_upgrade_keeps_a_used_database_and_refuses_an_unknown_one() -> R
     history_goes_on(&mut admin, &past, genesis_target()?).await?;
     assert_eq!(definitions(&mut admin).await?, installed().await?.genesis);
 
+    genesis_receipt_fits_every_client(&postgres, &mut admin).await?;
     // A recorded revision is no proof that everything is there. What an operator added may stay.
     genesis_drift_is_refused(&postgres, &mut admin).await?;
     sqlx::raw_sql(OF_THE_OPERATOR_IN_GENESIS)
@@ -1238,6 +1252,40 @@ async fn upgrade_genesis(
     postgres
         .run_script("upgrade_genesis.sql", database, user, password)
         .await
+}
+
+/// The receipt of the check needs no certain number or name, with and without a client to use.
+async fn genesis_receipt_fits_every_client(
+    postgres: &PostgresContainer,
+    admin: &mut PgConnection,
+) -> Result<()> {
+    sqlx::raw_sql(
+        "ALTER TABLE clients ADD CONSTRAINT one_name UNIQUE (name);
+         INSERT INTO clients (id, name, is_reserved) OVERRIDING SYSTEM VALUE
+             VALUES (-32768, 'verification', false), (-1, 'other', false)",
+    )
+    .execute(&mut *admin)
+    .await?;
+    let (_, owner_password) = postgres.bootstrap_owner_passwords();
+    for reserved in [false, true] {
+        sqlx::query("UPDATE clients SET is_reserved = $1")
+            .bind(reserved)
+            .execute(&mut *admin)
+            .await?;
+        let before: String = sqlx::query_scalar(CONTENT).fetch_one(&mut *admin).await?;
+        let (status, messages) =
+            upgrade_genesis(postgres, "genesis", GENESIS_OWNER, owner_password).await?;
+        ensure!(status == 0, "reserved {reserved}: {messages}");
+        let after: String = sqlx::query_scalar(CONTENT).fetch_one(&mut *admin).await?;
+        assert_eq!(after, before);
+    }
+    sqlx::raw_sql(
+        "ALTER TABLE clients DROP CONSTRAINT one_name; DELETE FROM clients WHERE id < 0;
+         UPDATE clients SET is_reserved = false",
+    )
+    .execute(admin)
+    .await?;
+    Ok(())
 }
 
 /// Something is missing or different, which mostly the schema file would hide. The last one is seen

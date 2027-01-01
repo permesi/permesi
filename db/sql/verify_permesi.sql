@@ -4,6 +4,8 @@
 
 BEGIN;
 SAVEPOINT verification;
+-- Some checks compare the text of definitions.
+SET LOCAL quote_all_identifiers = off;
 
 -- The runtime role of this database's instance; see instance.sql.
 CREATE OR REPLACE FUNCTION pg_temp.runtime_role() RETURNS name LANGUAGE sql STABLE AS $$

@@ -4,6 +4,10 @@
 -- It reads the revision, and stores one receipt with the rights of the service, which it undoes. With
 -- `catalog_only` set it looks at system catalogs only.
 
+-- The checks compare the text of definitions.
+SET search_path = pg_catalog, pg_temp;
+SET quote_all_identifiers = off;
+
 \if :{?catalog_only}
 \else
 DO $$ BEGIN
@@ -62,7 +66,8 @@ END $$;
 \if :{?catalog_only}
 \else
 -- What Genesis does for every token, with no more rights than it has. The exception undoes the rows
--- and the role. The client has a number of its own, so that the sequence doesn't move.
+-- and the role. Without a client that may ask for tokens it makes one, with a free number, so that
+-- the sequence doesn't move.
 DO $$
 DECLARE
     runtime TEXT := COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)genesis$'),'')
@@ -70,8 +75,13 @@ DECLARE
     client UUID;
     receipt UUID;
 BEGIN
-    INSERT INTO public.clients (id, name, is_reserved) OVERRIDING SYSTEM VALUE
-        SELECT LEAST(min(id), 0) - 1, 'verification', false FROM public.clients RETURNING uuid INTO client;
+    SELECT uuid INTO client FROM public.clients WHERE NOT is_reserved AND uuid IS NOT NULL ORDER BY id LIMIT 1;
+    IF client IS NULL THEN
+        INSERT INTO public.clients (id, name, is_reserved) OVERRIDING SYSTEM VALUE
+            SELECT free, 'verification-'||uuidv4(), false FROM generate_series(-32768, 32767) AS free
+            WHERE NOT EXISTS (SELECT FROM public.clients WHERE id = free) LIMIT 1
+            RETURNING uuid INTO client;
+    END IF;
     EXECUTE pg_catalog.format('SET LOCAL ROLE %I', runtime);
     INSERT INTO public.tokens (client_id, ip_address, country, user_agent)
         SELECT id, '192.0.2.1', 'ZZ', 'verification' FROM public.clients WHERE uuid = client AND NOT is_reserved
