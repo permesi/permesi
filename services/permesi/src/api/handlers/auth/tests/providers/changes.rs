@@ -266,3 +266,53 @@ async fn provider_sign_in_without_its_second_factor_leaves_the_old_session_alone
     assert_eq!(lab.count(remembered).await?, 2);
     Ok(())
 }
+
+/// The same through the route: it holds the operator's session and then needs the provider, while
+/// somebody signs in over that session.
+#[tokio::test]
+async fn application_rule_route_and_a_sign_in_over_its_session_both_succeed() -> Result<()> {
+    let lab = Lab::new().await?;
+    lab.run("UPDATE identity_providers SET new_people='anyone'")
+        .await?;
+    let rules = format!(
+        "/v1/applications/{}/rules",
+        lab.application("App", "assigned").await?
+    );
+    lab.enters(ALICE, &gmail("alice@gmail.com")).await?;
+    let trip = lab.leave(LOGIN).await?;
+    let mut said = claims(&trip, ALICE)?;
+    if let (Some(said), Some(about)) = (said.as_object_mut(), gmail("alice@gmail.com").as_object())
+    {
+        said.extend(about.clone());
+    }
+    lab.google_says(token(&said)).await;
+    // Another request reads with the same session. It keeps the sign-in waiting, but not the route.
+    let mut busy = lab.pool().begin().await?;
+    sqlx::query("SELECT FROM user_sessions WHERE session_hash=$1 FOR SHARE")
+        .bind(hash_session_token(&lab.f.token))
+        .execute(&mut *busy)
+        .await?;
+    let query = trip.query()?;
+    let (landing, added) = tokio::join!(lab.land(Some(&trip.cookie), &query), async {
+        lab.waiting(1).await?;
+        let wanted = json!({"provider":"google","value":"carol@gmail.com"});
+        let mut adding = std::pin::pin!(lab.send("POST", &rules, Some(wanted)));
+        tokio::select! {
+            added = &mut adding => {
+                busy.rollback().await?;
+                added
+            }
+            waiting = lab.waiting(2) => {
+                waiting?;
+                busy.rollback().await?;
+                adding.await
+            }
+        }
+    });
+    let (status, body) = added?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(landing?.location, DONE);
+    assert!(!lab.exists(&lab.f.token).await?);
+    assert_eq!(lab.count("SELECT count(*) FROM entry_rules").await?, 1);
+    Ok(())
+}
