@@ -136,6 +136,9 @@ pub(super) async fn create(
     if !policy.accepts_from_provider(&address.email) {
         return Ok(Created::RefusedDomain);
     }
+    if let Some((unconfirmed, true)) = holder(connection, &address.email).await? {
+        lock_accounts(connection, &[unconfirmed]).await?;
+    }
     if !free(connection, &address.email).await? {
         return Ok(Created::Exists);
     }
@@ -205,19 +208,52 @@ pub(super) async fn create(
     Ok(Created::Account(user))
 }
 
-/// Whether no account has this address. An unconfirmed signup is deleted, but never an operator.
-async fn free(connection: &mut PgConnection, email: &str) -> Result<bool, Failure> {
-    let storage = |error: sqlx::Error| unavailable("look for an account", &error);
-    let found: Option<(Uuid, bool)> = sqlx::query_as(
+/// The account that has this address, and whether it is only a signup that nobody confirmed, which
+/// gives way. An operator never does. It locks nothing: an account that stays is no business of this
+/// sign-in, and its owner may be changing it.
+async fn holder(
+    connection: &mut PgConnection,
+    email: &str,
+) -> Result<Option<(Uuid, bool)>, Failure> {
+    sqlx::query_as(
         "SELECT id,status='pending_verification' AND NOT EXISTS
              (SELECT FROM platform_operators WHERE user_id=users.id)
-         FROM users WHERE email=$1 FOR UPDATE",
+         FROM users WHERE email=$1",
     )
     .bind(email)
-    .fetch_optional(&mut *connection)
+    .fetch_optional(connection)
     .await
-    .map_err(storage)?;
-    match found {
+    .map_err(|error| unavailable("look for an account", &error))
+}
+
+/// Locks accounts that this sign-in may change the address of or delete, in the order of
+/// [`super::super::authority_guard`].
+async fn lock_accounts(connection: &mut PgConnection, accounts: &[Uuid]) -> Result<(), Failure> {
+    sqlx::query("SELECT FROM users WHERE id=ANY($1) ORDER BY id FOR UPDATE")
+        .bind(accounts)
+        .execute(connection)
+        .await
+        .map(|_| ())
+        .map_err(|error| unavailable("lock an account", &error))
+}
+
+/// Whether no account has this address. An unconfirmed signup is deleted. The caller locked it before
+/// any session or setting; one that appeared since is taken only if nobody else holds it.
+async fn free(connection: &mut PgConnection, email: &str) -> Result<bool, Failure> {
+    let storage = |error: sqlx::Error| unavailable("delete an unconfirmed account", &error);
+    let Some((user, unconfirmed)) = holder(connection, email).await? else {
+        return Ok(true);
+    };
+    if !unconfirmed {
+        return Ok(false);
+    }
+    sqlx::query("SELECT FROM users WHERE id=$1 FOR UPDATE NOWAIT")
+        .bind(user)
+        .execute(&mut *connection)
+        .await
+        .map_err(storage)?;
+    // Its owner may have confirmed it a moment before.
+    match holder(connection, email).await? {
         None => Ok(true),
         Some((_, false)) => Ok(false),
         Some((user, true)) => {
@@ -306,7 +342,39 @@ pub(super) async fn nothing_signs_in(
         .await?)
 }
 
-/// Stores what the provider confirms now. The caller holds the lock of the account.
+/// Locks the accounts that [`confirm`] will change, if this account gets a new address: itself, and an
+/// unconfirmed signup that has the address. Call it before anything else is locked.
+pub(super) async fn prepare(
+    connection: &mut PgConnection,
+    provider: Provider,
+    subject: &str,
+    user: Uuid,
+    address: &Address,
+) -> Result<(), Failure> {
+    let follows: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM users u JOIN user_origins o ON o.user_id=u.id
+             WHERE u.id=$1 AND o.provider=$2 AND o.subject=$3
+                 AND u.email<>$4::citext AND u.opaque_registration_record IS NULL)",
+    )
+    .bind(user)
+    .bind(provider.id())
+    .bind(subject)
+    .bind(&address.email)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| unavailable("look for a new address", &error))?;
+    if !follows {
+        return Ok(());
+    }
+    let mut accounts = vec![user];
+    if let Some((unconfirmed, true)) = holder(connection, &address.email).await? {
+        accounts.push(unconfirmed);
+    }
+    lock_accounts(connection, &accounts).await
+}
+
+/// Stores what the provider confirms now. The caller holds the lock of the account and called
+/// [`prepare`] before it locked anything.
 ///
 /// The address of the account follows while it has no password. With one it stays, because it is a
 /// part of the password's proof. Returns whether the address can be used here.

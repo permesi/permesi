@@ -715,6 +715,9 @@ impl Visit<'_> {
         attributed: &mut Option<Uuid>,
     ) -> Result<SignIn, Failure> {
         let storage = |error: &dyn std::fmt::Display| unavailable("sign in", error);
+        if let Ok(address) = &person.address {
+            entry::prepare(tx, self.provider, &person.subject, owner, address).await?;
+        }
         // The cutoff is `-infinity` for most accounts, which only PostgreSQL can compare.
         let usable: Option<bool> = sqlx::query_scalar(
             "SELECT status='active' AND authentication_not_before<$2

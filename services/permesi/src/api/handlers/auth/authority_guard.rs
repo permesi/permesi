@@ -13,7 +13,8 @@
 //! 1. Accounts, in the order of their IDs, and as strongly as the transaction will ever need. A new
 //!    sign-in locks only its own one. It ends at most one session of somebody else, without their
 //!    account: it waits for nobody after it, except a moment for the record of that in their history,
-//!    which is written after the commit if that account is busy.
+//!    which is written after the commit if that account is busy. A new address at the provider can also
+//!    delete the unconfirmed signup that has it; an account that stays is only read.
 //! 2. Full sessions. A deletion locks all of its account right after the account, before anything that
 //!    is deleted with them.
 //! 3. Limited sessions, those for an enrollment first.
@@ -24,10 +25,9 @@
 //!
 //! Completing a limited session is the exception: it holds that one and then ends the full session
 //! that it replaces. Whoever needs both needs its account first, another sign-in of the browser doesn't
-//! keep a limited session locked, and a sign-in leaves full sessions alone that expired. Only the cleanup
-//! can meet it, if it has just ended that full session and the limited one expires at this moment;
-//! the sign-in then gives up at its deadline. Ending a single session locks no account; its activity
-//! record gives up after a moment.
+//! keep a limited session locked, and a sign-in leaves full sessions alone that expired. Ending a single
+//! session locks no account; its activity record gives up after a moment. The cleanup locks no account
+//! for the sessions and exchanges that expired, so it skips those that somebody holds.
 
 use super::{
     activity::Owed,

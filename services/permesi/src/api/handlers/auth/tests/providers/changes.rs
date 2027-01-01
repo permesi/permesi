@@ -316,3 +316,122 @@ async fn application_rule_route_and_a_sign_in_over_its_session_both_succeed() ->
     assert_eq!(lab.count("SELECT count(*) FROM entry_rules").await?, 1);
     Ok(())
 }
+
+impl Lab {
+    /// `subject` signs in, with this address by now, in a browser that shows the session `old`.
+    async fn lands_over(&self, old: &str, subject: &str, address: &str) -> Result<Landing> {
+        let trip = self.leave(LOGIN).await?;
+        let mut said = claims(&trip, subject)?;
+        if let (Some(said), Some(about)) = (said.as_object_mut(), gmail(address).as_object()) {
+            said.extend(about.clone());
+        }
+        self.google_says(token(&said)).await;
+        self.land_as(old, Some(&trip.cookie), &trip.query()?).await
+    }
+}
+
+/// The new address belongs to somebody else, who is deleting that account right now. The sign-in would
+/// hold a session of theirs and wait for the account.
+#[tokio::test]
+async fn provider_sign_in_does_not_wait_for_the_account_that_has_its_new_address() -> Result<()> {
+    let lab = Lab::new().await?;
+    lab.run("UPDATE identity_providers SET new_people='anyone'")
+        .await?;
+    lab.enters(ALICE, &gmail("alice@gmail.com")).await?;
+    let owner = insert_active_user(lab.pool(), "owner@gmail.com").await?;
+    let old = insert_session(lab.pool(), owner).await?;
+    let mut deletion = lab.pool().begin().await?;
+    sqlx::query("SELECT FROM users WHERE id=$1 FOR UPDATE")
+        .bind(owner)
+        .execute(&mut *deletion)
+        .await?;
+    lab.lands_over(&old, ALICE, "owner@gmail.com")
+        .await?
+        .refused("/login", "not_connected");
+    deletion.rollback().await?;
+    assert!(lab.exists(&old).await?);
+    Ok(())
+}
+
+/// An unconfirmed signup gives way to the new address. It has the lower ID here, so whoever holds it
+/// can still get the other account and every session.
+#[tokio::test]
+async fn provider_sign_in_locks_an_unconfirmed_signup_before_a_session() -> Result<()> {
+    let lab = Lab::new().await?;
+    lab.run("UPDATE identity_providers SET new_people='anyone'")
+        .await?;
+    let (alice, _) = lab.enters(ALICE, &gmail("alice@gmail.com")).await?;
+    lab.run("INSERT INTO users (id,email,status,opaque_registration_record) VALUES ('00000000-0000-0000-0000-000000000000','new@gmail.com','pending_verification','\\x01')")
+        .await?;
+    let old = insert_session(lab.pool(), lab.f.user).await?;
+    let mut busy = lab.pool().begin().await?;
+    sqlx::query("SELECT FROM users WHERE email='new@gmail.com' FOR UPDATE")
+        .execute(&mut *busy)
+        .await?;
+    let (landing, free) = tokio::join!(lab.lands_over(&old, ALICE, "new@gmail.com"), async {
+        lab.waiting(1).await?;
+        for table in ["users", "user_sessions"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT FROM {table} FOR UPDATE NOWAIT"
+            )))
+            .execute(&mut *busy)
+            .await
+            .context(table)?;
+        }
+        anyhow::Ok(busy.rollback().await?)
+    });
+    free?;
+    assert_eq!(landing?.location, DONE);
+    assert!(!lab.exists(&old).await?);
+    let owner: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email='new@gmail.com'")
+        .fetch_one(lab.pool())
+        .await?;
+    assert_eq!(owner, alice);
+    Ok(())
+}
+
+/// A signup for the new address that appears after the accounts are locked came too late for its turn:
+/// the sign-in holds a session by then, so it gives up at once instead of waiting.
+#[tokio::test]
+async fn provider_sign_in_does_not_wait_for_a_signup_that_appears_late() -> Result<()> {
+    let lab = Lab::new().await?;
+    lab.run("UPDATE identity_providers SET new_people='anyone'")
+        .await?;
+    let (alice, _) = lab.enters(ALICE, &gmail("alice@gmail.com")).await?;
+    let old = insert_session(lab.pool(), lab.f.user).await?;
+    let mut busy = lab.pool().begin().await?;
+    sqlx::query("SELECT FROM users WHERE id=$1 FOR UPDATE")
+        .bind(alice)
+        .execute(&mut *busy)
+        .await?;
+    let mut signup = lab.pool().begin().await?;
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *signup)
+        .await?;
+    let waits = "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))";
+    let (landing, waited) = tokio::join!(lab.lands_over(&old, ALICE, "new@gmail.com"), async {
+        lab.waiting(1).await?;
+        lab.run("INSERT INTO users (email,status,opaque_registration_record) VALUES ('new@gmail.com','pending_verification','\\x01')")
+            .await?;
+        sqlx::query("SELECT FROM users WHERE email='new@gmail.com' FOR UPDATE")
+            .execute(&mut *signup)
+            .await?;
+        busy.rollback().await?;
+        for _ in 0..60 {
+            if sqlx::query_scalar::<_, bool>(waits)
+                .bind(holder)
+                .fetch_one(lab.pool())
+                .await?
+            {
+                return Ok(true);
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        anyhow::Ok(false)
+    });
+    landing?.refused("/login", "unavailable");
+    assert!(!waited?);
+    signup.rollback().await?;
+    assert!(lab.exists(&old).await?);
+    Ok(())
+}
