@@ -34,6 +34,10 @@ What changed
 - A sign-in to an application could fail with 503 when the same person signed in with a password at that moment. A NUL
   character in `redirect_uri` is answered with 400 instead of 503.
 - Genesis refuses an empty `--tls-pem-bundle` at the start and names the setting.
+- **The example files for the OpenBao Agent start with OpenBao 2.7.4.** If you copied `contrib/openbao-agent/*.hcl`, write
+  `reload = true` without quotes, and remove the line `cache {}`: with it, the Agent can hand out a database login that was
+  already revoked. The Helm charts are not affected. [#36](https://github.com/permesi/permesi/issues/36)
+- A [note on OpenBao Proxy](openbao/proxy-transition.md) says when to change from the Agent, and how to try it.
 - The [results of the OpenID Connect conformance suite](docs/oidc-conformance.md) show what Permesi passes and what not.
 
 ## [0.7.7] - 2027-01-01
