@@ -865,35 +865,46 @@ The setup above uses the root token of OpenBao. It may do everything and never e
 done: the module is applied, the owner passwords are rotated, the records and the bootstrap certificates exist, and
 both services have started once.
 
-First make a way to get a new one, because you need it again for every later `tofu apply`. Since 2.5.3 OpenBao does not
-let anybody without a login ask for a root token. The login below can do only that, and alone it does not get far: the
-unseal keys are needed too, or the recovery keys if OpenBao unseals itself. Keep its password apart from them. In Bash:
+You need a root token again for every later `tofu apply`, and since 2.5.3 OpenBao does not let anybody without a login
+ask for one. So first show that you can get a new one, and only then revoke the old one.
 
-```bash
-bao policy write root-request - <<'EOF'
-path "sys/generate-root-token/attempt" { capabilities = ["create", "read", "update", "delete"] }
-path "sys/generate-root-token/update" { capabilities = ["create", "update"] }
-EOF
-bao auth enable userpass
-read -rsp 'New password: ' password
-printf %s "$password" | bao write auth/userpass/users/root-request password=- token_policies=root-request \
-  token_no_default_policy=true token_ttl=15m token_max_ttl=15m
-unset password
-```
+1. **Choose the login that may ask.** If an administrator of OpenBao already has a login of their own that does not
+   depend on this root token, give that login the policy below and skip the rest of this step. Otherwise make one that
+   can do nothing else. In Bash:
 
-Get a root token this way once, before you revoke the old one:
+   ```bash
+   bao policy write root-request - <<'EOF'
+   path "sys/generate-root-token/attempt" { capabilities = ["create", "read", "update", "delete"] }
+   path "sys/generate-root-token/update" { capabilities = ["create", "update"] }
+   EOF
+   bao auth enable userpass
+   read -rsp 'New password: ' password
+   printf %s "$password" | bao write auth/userpass/users/root-request password=- token_policies=root-request \
+     token_no_default_policy=true token_ttl=15m token_max_ttl=15m
+   unset password
+   ```
 
-```bash
-read -rsp 'Password: ' password
-BAO_TOKEN=$(printf %s "$password" | bao write -field=token auth/userpass/login/root-request password=-)
-export BAO_TOKEN; unset password
-bao operator generate-root -init      # prints a one-time password (OTP)
-bao operator generate-root            # asks for a key; repeat until it prints the encoded token
-bao operator generate-root -decode="<encoded token>" -otp="<OTP>"
-```
+   It does not get far alone: the unseal keys are needed too, or the recovery keys if OpenBao unseals itself. Whoever
+   has the password must not be able to read the keys, and the password must not be lost with them.
 
-The last command prints the new root token. Use it when you need one, and end every root token with
-`BAO_TOKEN="<root token>" bao token revoke -self` afterwards, the first one too. This also ends the tokens that were
+2. **Get a new root token with the people who hold the keys.** As many of them as OpenBao asks for take part, each
+   with the key from where it is really kept. In a new shell without the old token:
+
+   ```bash
+   read -rsp 'Password: ' password
+   BAO_TOKEN=$(printf %s "$password" | bao write -field=token auth/userpass/login/root-request password=-)
+   export BAO_TOKEN; unset password
+   bao operator generate-root -init      # prints a one-time password (OTP) and how many keys it needs
+   bao operator generate-root            # asks for one key; each holder runs it, until it prints the encoded token
+   bao operator generate-root -decode="<encoded token>" -otp="<OTP>"
+   ```
+
+   The last command prints the new root token. Check it: `BAO_TOKEN="<new root token>" bao token lookup` shows the policy
+   `root`. If it does not get that far, for example because a key is missing, stop here and keep the old token.
+
+3. **Revoke both,** the new one and then the first one, each with `BAO_TOKEN="<root token>" bao token revoke -self`.
+
+Later, step 2 gives you a root token when you need one. Revoke it afterwards. This also ends the tokens that were
 made with it, unless they were made with `-orphan`. The Agents and services log in by themselves and keep running.
 Delete what is left of the root token in files, in the saved output of `bao operator init` and in the shell history.
 
