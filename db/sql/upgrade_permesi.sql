@@ -8,6 +8,11 @@
 -- For a further instance use its database and owner, <instance>_permesi and
 -- openbao_<instance>_permesi. Only that instance's runtime role gets access.
 --
+-- Two options, each with -v before -f:
+--   trial=on          does everything, says what changed and how long it took, and undoes it. While
+--                     Permesi is connected it only makes the checks that come first.
+--   time_limit=30min  ends the upgrade and undoes it after this time, 10min by default, 0 for none.
+--
 -- It accepts the schema of every release since 0.7.0, also when releases are skipped, and refuses
 -- anything else before it changes something. A database of 0.6 cannot be upgraded: 0.7.0 starts with
 -- a new, empty one. Schema and revision are committed together, after the result was checked; a
@@ -23,11 +28,9 @@ SET client_min_messages = warning;
 \ir act_as_owner.sql
 \ir required_tables.sql
 
-BEGIN;
--- Something else that still uses the tables must not keep this waiting for ever.
-SET LOCAL lock_timeout = '10s';
+\ir upgrade_steps.sql
 -- The bootstrap takes the same lock.
-SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('permesi-schema-bootstrap')::bigint) \g /dev/null
+SELECT pg_temp.take_turn('permesi-schema-bootstrap') \g /dev/null
 DO $$
 DECLARE
     -- The revision that 02_permesi.sql in this directory brings.
@@ -66,7 +69,10 @@ BEGIN
             -- OpenBao keeps a connection of its own, in some installations with a separate manager.
             AND login.rolname NOT IN (current_user, 'openbao_'||prefix||'permesi', 'openbao_'||prefix||'permesi_manager')
             AND pg_catalog.pg_has_role(login.oid, runtime, 'MEMBER')) THEN
-        RAISE EXCEPTION 'Permesi is still connected to this database: stop every replica first';
+        IF NOT current_setting('permesi_upgrade.trial')::boolean THEN
+            RAISE EXCEPTION 'Permesi is still connected to this database: stop every replica first';
+        END IF;
+        PERFORM set_config('permesi_upgrade.connected', 'on', true);
     END IF;
 
     IF to_regclass('public.schema_revisions') IS NOT NULL THEN
@@ -98,12 +104,34 @@ BEGIN
             RAISE EXCEPTION 'The rows % of identity_providers use the reserved beginning oidc_: give them another ID as docs/upgrade-by-version.md describes, nothing was changed', reserved;
         END IF;
     END IF;
+    PERFORM set_config('permesi_upgrade.found', COALESCE(found::text, 'none'), true);
 END $$;
+SELECT COALESCE(NULLIF(current_setting('permesi_upgrade.connected', true), ''), 'off') AS connected \gset
+\if :connected
+    ROLLBACK;
+    \echo The first checks found no problem, and nothing was changed. Permesi is connected, so the upgrade
+    \echo itself was not tried: whether your data fits the new rules, and how long it takes, is not known.
+    \echo Try it on a restored copy, or here once Permesi is stopped.
+    \quit
+\endif
+SELECT pg_temp.take_tables() \g /dev/null
+\if :trial
+    SELECT pg_temp.keep_sequences() \g /dev/null
+\endif
 \ir 02_permesi.sql
 
 -- Checks the result and undoes what the checks wrote. It says BEGIN again, which only warns.
 SET LOCAL client_min_messages = error;
 \set verify_inside 1
 \ir verify_permesi.sql
+\if :trial
+    -- What a COMMIT would still check.
+    SET CONSTRAINTS ALL IMMEDIATE;
+    SELECT pg_temp.report() AS report \gset
+    ROLLBACK;
+    \echo :report
+    \echo This was a trial: nothing was changed.
+    \quit
+\endif
 COMMIT;
 \echo The Permesi database is up to date.

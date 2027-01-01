@@ -322,24 +322,41 @@ impl PostgresContainer {
         user: &str,
         password: &str,
     ) -> Result<(i64, String)> {
+        let (status, _output, messages) = self
+            .run_script_with(&[], file, database, user, password)
+            .await?;
+        Ok((status, messages))
+    }
+
+    /// Like [`Self::run_script`], with `psql` variables such as `trial=on`. Returns the exit
+    /// code, the output and the messages.
+    ///
+    /// # Errors
+    /// Fails like [`Self::upgrade_permesi`].
+    pub async fn run_script_with(
+        &self,
+        variables: &[&str],
+        file: &str,
+        database: &str,
+        user: &str,
+        password: &str,
+    ) -> Result<(i64, String, String)> {
         let connection = format!("host=127.0.0.1 dbname={database} user={user}");
-        let command = ExecCommand::new([
-            "psql",
-            "-X",
-            "-w",
-            &connection,
-            "-f",
-            &format!("/tmp/permesi-bootstrap/{file}"),
-        ])
-        .with_env_vars([("PGPASSWORD", password)]);
+        let file = format!("/tmp/permesi-bootstrap/{file}");
+        let mut arguments = vec!["psql", "-X", "-w", &connection];
+        for variable in variables {
+            arguments.extend(["-v", variable]);
+        }
+        arguments.extend(["-f", &file]);
+        let command = ExecCommand::new(arguments).with_env_vars([("PGPASSWORD", password)]);
         let mut execution = self.container.exec(command).await?;
-        let _stdout = execution.stdout_to_vec().await?;
+        let output = String::from_utf8(execution.stdout_to_vec().await?)?;
         let messages = String::from_utf8(execution.stderr_to_vec().await?)?;
         let status = execution
             .exit_code()
             .await?
             .context("The script has no exit code")?;
-        Ok((status, messages))
+        Ok((status, output, messages))
     }
 
     /// Returns the synthetic bootstrap passwords for Permesi, then Genesis.
@@ -613,6 +630,10 @@ pub(crate) fn fixture_request(
         (
             "upgrade_permesi.sql",
             include_str!("../../../db/sql/upgrade_permesi.sql"),
+        ),
+        (
+            "upgrade_steps.sql",
+            include_str!("../../../db/sql/upgrade_steps.sql"),
         ),
         (
             "verify_genesis.sql",

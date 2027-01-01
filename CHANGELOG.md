@@ -9,6 +9,10 @@ Releases before 0.7.0 are described on the [releases page](https://github.com/pe
   and connect again until they reach a server that takes changes. Meanwhile `/ready` answers `503`, and the log says
   `PostgreSQL takes no changes`. Neither service starts on a standby anymore.
   [PostgreSQL with Patroni](docs/patroni.md#what-ready-shows) has the details.
+- **Try an upgrade of the database before you do it.** With `-v trial=on` both scripts do everything, say what changes
+  and how long it takes, and undo it. See [SETUP](SETUP.md#try-the-upgrade-first).
+- If something else uses the tables, the upgrade now says which process, before it starts to work.
+- The upgrade ends after 10 minutes and undoes everything. `-v time_limit=30min` sets another limit.
 
 ## [0.7.8] - 2027-01-01
 

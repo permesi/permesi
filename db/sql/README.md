@@ -20,6 +20,8 @@
   it can store to a file beside that list. The upgrade tests and CI take the releases from there.
 - `upgrade_genesis.sql` — the same for Genesis, whose revision is in `01_genesis.sql` (twice), in
   `preflight.sql`, this file, `verify_genesis.sql` and `SCHEMA_REVISION` of that service. A test compares them too.
+- `upgrade_steps.sql` — part of both upgrades: the options `trial` and `time_limit`, the locks, and the message that
+  names who holds one.
 - `separate_owner.sql` — optional and once: gives the Permesi tables to a role without a login, so that
   OpenBao can issue a short-lived login for an upgrade. `act_as_owner.sql` makes the bootstrap and the
   upgrade act as that role where it exists.

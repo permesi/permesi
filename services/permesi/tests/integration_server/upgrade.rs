@@ -5,6 +5,8 @@
 
 #[path = "upgrade/account.rs"]
 mod account;
+#[path = "upgrade/options.rs"]
+mod options;
 #[path = "upgrade/releases.rs"]
 mod releases;
 #[path = "upgrade/rows.rs"]
@@ -1442,13 +1444,13 @@ async fn refusals_change_nothing(
         .execute(&mut *admin)
         .await?;
 
-    // Fails in the middle of the schema file.
+    // Somebody still uses a table.
     let mut busy = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
     let mut held = busy.begin().await?;
     sqlx::query("LOCK TABLE oauth_grants IN ACCESS SHARE MODE")
         .execute(&mut *held)
         .await?;
-    refused(postgres, "lock timeout").await?;
+    refused(postgres, "The table oauth_grants is in use by process").await?;
     held.rollback().await?;
 
     // Only the check of the finished schema notices this.

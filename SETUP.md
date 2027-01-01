@@ -287,6 +287,8 @@ To upgrade:
      -f db/sql/upgrade_genesis.sql
    ```
 
+   First [try it without changing anything](#try-the-upgrade-first): add `-v trial=on` to each command.
+
    A [second instance](docs/second-instance.md) uses its own databases and owners, here and in the
    queries above. They end with `The Permesi database is up to date.` and `The Genesis database is up to
    date.`, and exit code 0.
@@ -324,7 +326,36 @@ says it. For every other failure the message says what to do:
 | `The database … has schema revision …, newer than …`, from `00_init.sql` | use the SQL files of the release that runs on this database, or a later one |
 | `Run the upgrade as the role that owns the Permesi tables` | connect as `openbao_permesi`, or with the login that OpenBao issues for the upgrade |
 | `Run the upgrade as the role that owns the Genesis tables` | connect as `openbao_genesis` |
-| `canceling statement due to lock timeout` | something else uses the tables, such as a backup; repeat afterwards |
+| `The table … is in use by process …` | something else uses this table, such as a backup. The message says who. Wait for it, or end it with `SELECT pg_terminate_backend(<process>)` as the administrator, and repeat |
+| `Another upgrade works on this database: process …` | wait until the other upgrade or `00_init.sql` is done |
+| `terminating connection due to transaction timeout` | it took longer than the [time limit](#time-limit). What `psql` adds about a server that terminated abnormally means only this connection |
+
+#### Try the upgrade first
+
+With `-v trial=on` each script does the whole upgrade, checks the result and undoes it. It says from which
+revision to which it goes, which tables and columns are new, and how long it took:
+
+```sh
+psql -X -w "host=<host> port=<port> dbname=permesi user=openbao_permesi sslmode=verify-full" \
+  -v trial=on -f db/sql/upgrade_permesi.sql
+```
+
+- **Days before**, on the [restored backup](docs/backup-recovery.md#on-new-servers): that tries your real data and
+  disturbs nobody.
+- **On the real database while the services run**, it makes only the first checks, such as for lost tables, and says so.
+  It locks nothing that the services use. It recognizes a service by its open connections, so don't start one while a
+  trial runs.
+- **On the real database after you stopped them**, it tries everything. Until it ends, nobody else can use the tables.
+
+With 1 million users and as many sessions, sign-ins and consents, and 3 million tokens, the upgrade from 0.7.0
+took 2 to 4 seconds on our test server, and a dump of that database one minute. So the backup decides how long the
+services are down. Yours depends on your disks.
+
+#### Time limit
+
+The upgrade ends and undoes everything after 10 minutes, because a login from OpenBao lasts 15. For a very large
+database add, for example, `-v time_limit=30min`; `0` means no limit. Then use a login that lasts longer, such as
+the [one on the server](#log-in-as-the-owner).
 
 **Put your own tables into a schema or a database of their own.** The service can read every table in the schema
 `public` of the Permesi database that belongs to the same owner, also one that you added. The upgrade and

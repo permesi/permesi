@@ -8,6 +8,11 @@
 -- For a further instance use its database and owner, <instance>_genesis and
 -- openbao_<instance>_genesis. Only that instance's runtime role gets access.
 --
+-- Two options, each with -v before -f:
+--   trial=on          does everything, says what changed and how long it took, and undoes it. While
+--                     Genesis is connected it only makes the checks that come first.
+--   time_limit=30min  ends the upgrade and undoes it after this time, 10min by default, 0 for none.
+--
 -- It accepts the schema of every release since 0.7.0, also when releases are skipped. 0.7.0 and
 -- 0.7.1 record no revision. It refuses anything else, and tables that lack something, before it
 -- changes something. Schema and revision are committed together, after the result was checked; a
@@ -20,11 +25,9 @@ SET search_path = public, pg_temp;
 SET quote_all_identifiers = off;
 SET client_min_messages = warning;
 
-BEGIN;
--- Something else that still uses the tables must not keep this waiting for ever.
-SET LOCAL lock_timeout = '10s';
+\ir upgrade_steps.sql
 -- The bootstrap takes the same lock.
-SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('genesis-schema-bootstrap')::bigint) \g /dev/null
+SELECT pg_temp.take_turn('genesis-schema-bootstrap') \g /dev/null
 DO $$
 DECLARE
     -- The revision that 01_genesis.sql in this directory brings.
@@ -55,7 +58,10 @@ BEGIN
         JOIN pg_catalog.pg_roles AS login ON login.oid = session.usesysid
         WHERE session.datname = current_database() AND login.rolname <> current_user AND NOT login.rolsuper
             AND pg_catalog.pg_has_role(login.oid, runtime, 'MEMBER')) THEN
-        RAISE EXCEPTION 'Genesis is still connected to this database: stop every replica first';
+        IF NOT current_setting('permesi_upgrade.trial')::boolean THEN
+            RAISE EXCEPTION 'Genesis is still connected to this database: stop every replica first';
+        END IF;
+        PERFORM set_config('permesi_upgrade.connected', 'on', true);
     END IF;
 
     IF to_regclass('public.schema_revisions') IS NOT NULL THEN
@@ -100,8 +106,30 @@ BEGIN
     IF pg_get_partkeydef('public.tokens'::regclass) <> 'RANGE (created_at)' THEN
         RAISE EXCEPTION 'The table tokens of this database is not divided by created_at as the one of Genesis. Restore the backup, nothing was changed';
     END IF;
+    PERFORM set_config('permesi_upgrade.found', COALESCE(found::text, 'none'), true);
 END $$;
+SELECT COALESCE(NULLIF(current_setting('permesi_upgrade.connected', true), ''), 'off') AS connected \gset
+\if :connected
+    ROLLBACK;
+    \echo The first checks found no problem, and nothing was changed. Genesis is connected, so the upgrade
+    \echo itself was not tried: whether your data fits the new rules, and how long it takes, is not known.
+    \echo Try it on a restored copy, or here once Genesis is stopped.
+    \quit
+\endif
+SELECT pg_temp.take_tables() \g /dev/null
+\if :trial
+    SELECT pg_temp.keep_sequences() \g /dev/null
+\endif
 \ir 01_genesis.sql
 \ir verify_genesis.sql
+\if :trial
+    -- What a COMMIT would still check.
+    SET CONSTRAINTS ALL IMMEDIATE;
+    SELECT pg_temp.report() AS report \gset
+    ROLLBACK;
+    \echo :report
+    \echo This was a trial: nothing was changed.
+    \quit
+\endif
 COMMIT;
 \echo The Genesis database is up to date.
