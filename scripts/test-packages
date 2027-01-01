@@ -101,8 +101,12 @@ run deb docker.io/library/debian:12 : & jobs+=($!)
 run deb docker.io/library/ubuntu:24.04 : & jobs+=($!)
 run rpm docker.io/library/fedora:latest 'dnf install -q -y systemd util-linux' & jobs+=($!)
 # Rocky Linux stands for Red Hat Enterprise Linux of the same version.
-run rpm docker.io/library/rockylinux:9 'dnf install -q -y systemd' & jobs+=($!)
-run rpm docker.io/rockylinux/rockylinux:10 'dnf install -q -y systemd util-linux' & jobs+=($!)
+# If the service that lists its mirrors is down, take its own server.
+rocky='{ dnf install -q -y systemd util-linux || {
+  sed -i -e "s/^mirrorlist=/#&/" -e "s|^#baseurl=http:|baseurl=https:|" /etc/yum.repos.d/rocky*.repo
+  dnf install -q -y systemd util-linux; }; }'
+run rpm docker.io/library/rockylinux:9 "$rocky" & jobs+=($!)
+run rpm docker.io/rockylinux/rockylinux:10 "$rocky" & jobs+=($!)
 failed=0
 for job in "${jobs[@]}"; do wait "$job" || failed=1; done
 exit "$failed"
