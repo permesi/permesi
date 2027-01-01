@@ -17,6 +17,7 @@ more than that. Find the version you come from and do what every matching line s
 | 0.7.0 to 0.7.7 | before step 6 | If you copied `contrib/openbao-agent/*.hcl`: write `reload = true` without quotes and remove `cache {}`. The corrected examples start with OpenBao 2.7.4. The Helm charts are not affected. |
 | 0.7.0 to 0.7.7 | step 6 | A client may prove itself in one way only: its secret with Basic, or none for a public client. A secret in the form is refused with `invalid_client`. |
 | 0.7.0 to 0.7.7 | step 6 | A script that changes the permissions of a client has to say [which ones it read](#a-script-that-changes-permissions). |
+| 0.7.0 to 0.7.8 | step 6 | An application may [ask for a new sign-in](step-up.md) only once every replica is new. Sessions from before the upgrade have no known time, so it asks each person once more. |
 | 0.7.0 to 0.7.8 | step 6 | The packages bring stricter units for both services. They see neither `/home` nor `/root` and write only below `/run/<service>`. If you have a drop-in or pass paths as arguments, read [the units for systemd](../SETUP.md#the-units-for-systemd) first. |
 | 0.7.0 to 0.7.8 | after step 7 | Agents from `contrib/openbao-agent` keep running as they are. When it suits you, [give each a user of its own](../openbao/contrib/opentofu/README.md#move-an-agent-to-a-user-of-its-own), then let its certificate [renew itself](../openbao/contrib/opentofu/README.md#renew-the-bootstrap-certificate). |
 
