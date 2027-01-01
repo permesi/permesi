@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Rehearse an upgrade and a disaster recovery with real images, databases and a browser.
 
-Usage: rehearse-upgrade-and-restore.py <permesi image> <genesis image> <web image>
+Usage: rehearse-upgrade-and-restore.py <permesi image> <genesis image> <web image> [<release>]
 
-1. Install the previous release from its published images, with its SQL and OpenTofu module.
+1. Install a release from its published images, with its SQL and OpenTofu module: the newest one that
+   the upgrade tests list, or the one named.
    Sign up in Chromium, confirm the mailed link, sign in and create a passkey.
    0.7.0 starts on an empty database, so while the previous release is older than that, the given
    images are installed instead and step 2 applies the shipped scripts a second time.
@@ -36,8 +37,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 REPO = Path(__file__).resolve().parents[1]
-UPGRADE_TEST = REPO / "services/permesi/tests/integration_server/upgrade.rs"
-PREVIOUS = re.search(r'PREVIOUS_RELEASE: &str = "([0-9.]+)"', UPGRADE_TEST.read_text())[1]
+RELEASES = REPO / "services/permesi/tests/integration_server/upgrade/releases.txt"
+PREVIOUS = sys.argv[4] if len(sys.argv) > 4 else re.findall(r"^([0-9.]+) [0-9]+$", RELEASES.read_text(), re.M)[-1]
 # Whether that release can be upgraded: there is no way from 0.6 to applications.
 UPGRADABLE = tuple(map(int, PREVIOUS.split("."))) >= (0, 7, 0)
 POD = f"permesi-test-rehearsal-{secrets.token_hex(4)}"
@@ -503,10 +504,10 @@ server {{
 
 def main():
     """Check the arguments, rehearse and clean up."""
-    if len(sys.argv) != 4:
+    if len(sys.argv) not in (4, 5):
         raise SystemExit(__doc__.split("\n\n")[1])
     work = Path(tempfile.mkdtemp(prefix="rehearsal.", dir=os.environ.get("REHEARSAL_TMPDIR")))
-    rehearsal = Rehearsal(work, dict(zip(("permesi", "genesis", "web"), sys.argv[1:], strict=True)))
+    rehearsal = Rehearsal(work, dict(zip(("permesi", "genesis", "web"), sys.argv[1:4], strict=True)))
     try:
         rehearsal.rehearse()
     except BaseException:

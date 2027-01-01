@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Fetches the tags of the releases that the upgrade tests install, as their list names them.
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+list="${root}/services/permesi/tests/integration_server/upgrade/releases.txt"
+mapfile -t tags < <(sed -nE 's#^([0-9]+\.[0-9]+\.[0-9]+) .*#refs/tags/\1:refs/tags/\1#p' "$list")
+((${#tags[@]} > 0)) || { echo "${list} names no release" >&2; exit 1; }
+git -C "$root" fetch --depth 1 origin "${tags[@]}"

@@ -8,10 +8,13 @@
 -- For a further instance use its database and owner, <instance>_permesi and
 -- openbao_<instance>_permesi. Only that instance's runtime role gets access.
 --
--- It accepts the schemas of 0.7.6 and 0.7.7 and refuses anything else before it changes something. A database
--- of 0.6 cannot be upgraded: 0.7.0 starts with a new, empty one. Schema and revision are committed
--- together, after the result was checked; a failure leaves the old schema in place. Running it
--- again, or twice at once, is safe.
+-- It accepts the schema of every release since 0.7.0, also when releases are skipped, and refuses
+-- anything else before it changes something. A database of 0.6 cannot be upgraded: 0.7.0 starts with
+-- a new, empty one. Schema and revision are committed together, after the result was checked; a
+-- failure leaves the old schema in place. Running it again, or twice at once, is safe.
+--
+-- A step that was released is never changed afterwards, only followed by a new one: databases that
+-- took it and databases that skip it have to end up the same.
 
 \set ON_ERROR_STOP on
 \set ECHO none
@@ -28,6 +31,9 @@ DO $$
 DECLARE
     -- The revision that 02_permesi.sql in this directory brings.
     target CONSTANT INTEGER := 11;
+    -- The oldest revision it upgrades, that of 0.7.0. The tests try every release since then. If it
+    -- is ever raised, the older ones of 0.7 need a message that names the release to go through.
+    oldest CONSTANT INTEGER := 3;
     found INTEGER;
     prefix TEXT := COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)permesi$'),'');
     runtime TEXT := prefix||'permesi_runtime';
@@ -62,11 +68,14 @@ BEGIN
     IF to_regclass('public.schema_revisions') IS NOT NULL THEN
         SELECT max(revision) INTO found FROM schema_revisions;
     END IF;
-    IF COALESCE(found, 0) < 3 THEN
+    IF found IS NULL AND to_regclass('public.application_users') IS NOT NULL THEN
+        RAISE EXCEPTION 'The schema of this database is unknown: it has the tables of Permesi but no revision';
+    END IF;
+    IF COALESCE(found, 0) < oldest THEN
         RAISE EXCEPTION 'This database belongs to Permesi 0.6 or older: 0.7.0 starts with a new, empty database';
     END IF;
-    IF found NOT IN (9, 10, target) THEN
-        RAISE EXCEPTION 'Schema revision % cannot be upgraded to %: use the release that follows it first', found, target;
+    IF found > target THEN
+        RAISE EXCEPTION 'Schema revision % is newer than this script, which brings %: use the SQL of the release that made it', found, target;
     END IF;
 END $$;
 \ir 02_permesi.sql

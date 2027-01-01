@@ -14,7 +14,11 @@ use uuid::Uuid;
 pub(super) fn admission_key() -> ed25519_dalek::SigningKey {
     ed25519_dalek::SigningKey::from_bytes(&[72u8; 32])
 }
-fn issue_zero_token(signing_key: &ed25519_dalek::SigningKey, kid: &str) -> Result<String> {
+pub(super) fn issue_zero_token(
+    signing_key: &ed25519_dalek::SigningKey,
+    kid: &str,
+    purpose: admission_token::AdmissionPurpose,
+) -> Result<String> {
     use admission_token::{
         AdmissionTokenClaims, AdmissionTokenFooter, build_token, encode_signing_input,
         rfc3339_from_unix,
@@ -29,7 +33,7 @@ fn issue_zero_token(signing_key: &ed25519_dalek::SigningKey, kid: &str) -> Resul
         exp: rfc3339_from_unix(now_unix + 120)?,
         jti: Uuid::new_v4().to_string(),
         sub: None,
-        purpose: Some(admission_token::AdmissionPurpose::Signup),
+        purpose: Some(purpose),
         action: "admission".to_string(),
     };
     let footer = AdmissionTokenFooter {
@@ -96,7 +100,10 @@ async fn committed_verification_survives_unavailable_relay_and_restart() -> Resu
             .kid;
     let resp = client
         .post(format!("{base}/v1/auth/resend-verification"))
-        .header("X-Permesi-Zero-Token", issue_zero_token(&key, &kid)?)
+        .header(
+            "X-Permesi-Zero-Token",
+            issue_zero_token(&key, &kid, admission_token::AdmissionPurpose::Signup)?,
+        )
         .json(&serde_json::json!({"email":recipient}))
         .send()
         .await?;

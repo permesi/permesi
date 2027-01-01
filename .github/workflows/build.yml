@@ -349,8 +349,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y socat
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          release="$(sed -nE 's/.*PREVIOUS_RELEASE: &str = "([0-9.]+)".*/\1/p' services/permesi/tests/integration_server/upgrade.rs)"
-          git fetch --depth 1 origin "refs/tags/${release:?}:refs/tags/${release}"
+          scripts/fetch-upgrade-releases
           candidate=localhost/permesi-candidate
           python3 -B scripts/rehearse-upgrade-and-restore.py \
             "$candidate/permesi:$GITHUB_SHA" "$candidate/genesis:$GITHUB_SHA" "$candidate/web:$GITHUB_SHA"

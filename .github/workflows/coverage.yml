@@ -49,16 +49,9 @@ jobs:
       - name: Build same-candidate mail fixture prerequisites
         run: python3 scripts/email-qualification.py prepare --github-env
 
-      # The upgrade test installs the schemas of earlier releases, from their tags or a commit.
+      # The upgrade test installs the schemas of earlier releases from their tags.
       - name: Fetch the releases of the upgrade test
-        run: |
-          for name in PREVIOUS BETWEEN GENESIS REFUSED; do
-            release="$(sed -n "s/^const ${name}_RELEASE: &str = \"\(.*\)\";$/\1/p" services/permesi/tests/integration_server/upgrade.rs)"
-            case "${release:?}" in
-              *.*) release="refs/tags/${release}:refs/tags/${release}" ;;
-            esac
-            git fetch --depth 1 origin "$release"
-          done
+        run: scripts/fetch-upgrade-releases
 
       - name: Run llvm-cov
         # The explicit shell makes a failing cargo run fail the step despite the log copy.

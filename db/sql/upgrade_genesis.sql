@@ -8,10 +8,10 @@
 -- For a further instance use its database and owner, <instance>_genesis and
 -- openbao_<instance>_genesis. Only that instance's runtime role gets access.
 --
--- It accepts the schema of 0.7.1, which records no revision and is recognized by its tables, and
--- refuses anything else before it changes something. Schema and revision are committed together,
--- after the result was checked; a failure leaves the old schema in place. Running it again, or twice
--- at once, is safe.
+-- It accepts the schema of every release since 0.7.0, also when releases are skipped. 0.7.0 and
+-- 0.7.1 record no revision and are recognized by their tables. It refuses anything else before it
+-- changes something. Schema and revision are committed together, after the result was checked; a
+-- failure leaves the old schema in place. Running it again, or twice at once, is safe.
 
 \set ON_ERROR_STOP on
 \set ECHO none
@@ -57,8 +57,11 @@ BEGIN
 
     IF to_regclass('public.schema_revisions') IS NOT NULL THEN
         SELECT max(revision) INTO found FROM schema_revisions;
-        IF found IS DISTINCT FROM target THEN
-            RAISE EXCEPTION 'Schema revision % cannot be upgraded to %: use the release that follows it first', COALESCE(found::text, 'none'), target;
+        IF found > target THEN
+            RAISE EXCEPTION 'Schema revision % is newer than this script, which brings %: use the SQL of the release that made it', found, target;
+        END IF;
+        IF found IS NULL THEN
+            RAISE EXCEPTION 'The schema of this database is unknown: it has the tables of Genesis but no revision';
         END IF;
     ELSE
         SELECT string_agg(format('%s.%s %s', c.relname, a.attname, format_type(a.atttypid, a.atttypmod)), ', '
@@ -70,7 +73,7 @@ BEGIN
             'tokens.id uuid, tokens.client_id smallint, tokens.created_at timestamp with time zone, '
             'tokens.ip_address inet, tokens.country character(2), tokens.user_agent text, tokens.metadata jsonb'
             OR (SELECT relkind FROM pg_catalog.pg_class WHERE oid = 'public.tokens'::regclass) <> 'p' THEN
-            RAISE EXCEPTION 'The schema of this database is unknown: only the one of Genesis 0.7.1 can be upgraded';
+            RAISE EXCEPTION 'The schema of this database is unknown: it is not the one of Genesis 0.7.0 or 0.7.1';
         END IF;
     END IF;
 END $$;

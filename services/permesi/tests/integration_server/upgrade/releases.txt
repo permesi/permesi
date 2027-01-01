@@ -1,0 +1,13 @@
+# The releases whose databases the upgrade tests install, oldest first, each with the schema revision
+# of Permesi that it creates. scripts/fetch-upgrade-releases fetches their tags for CI. Add a release
+# here once it is out. What only it and later ones can store belongs into a file <release>.sql beside
+# this one. A release marked "refused" cannot be upgraded; the tests check that it stays as it is.
+0.6.13 refused
+0.7.0 3
+0.7.1 4
+0.7.2 5
+0.7.3 6
+0.7.4 7
+0.7.5 8
+0.7.6 9
+0.7.7 10

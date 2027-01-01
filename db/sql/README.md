@@ -7,11 +7,13 @@
 - `00_init.sql` — creates databases, roles, grants, and loads service schemas.
 - `01_genesis.sql` — Genesis schema (includes `partitioning.sql`).
 - `02_permesi.sql` — Permesi schema, retained-history constraints and canonical runtime privilege policy.
-- `upgrade_permesi.sql` — offline upgrade from the previous release, but not from 0.6; see
+- `upgrade_permesi.sql` — offline upgrade from every release since 0.7.0, but not from 0.6; see
   [SETUP.md](../../SETUP.md#upgrading-the-database). The first schema change after a release raises
-  the revision in `02_permesi.sql` (twice), in this file and in `SCHEMA_REVISION`, lets this file
-  accept the revision before it, and moves `PREVIOUS_RELEASE` in the upgrade test. Its `BETWEEN_RELEASE` is a
-  second release that the same file upgrades.
+  the revision in `02_permesi.sql` (twice), this file and `SCHEMA_REVISION`; a test compares them.
+  A step that was released is never changed afterwards, only followed by a new one.
+  After a release, add it to
+  [`releases.txt`](../../services/permesi/tests/integration_server/upgrade/releases.txt), and the rows that only
+  it can store to a file beside that list. The upgrade tests and CI take the releases from there.
 - `upgrade_genesis.sql` — the same for Genesis, whose revision is in `01_genesis.sql` (twice), in this
   file, in `verify_genesis.sql` and in `SCHEMA_REVISION` of that service.
 - `separate_owner.sql` — optional and once: gives the Permesi tables to a role without a login, so that
