@@ -11,7 +11,7 @@ StartLimitBurst=5
 [Service]
 Type=oneshot
 # The owner of the key. The group opens /etc/%i and the socket of the Agent.
-User=openbao
+User=openbao-agent-%i
 Group=%i
 EnvironmentFile=/etc/openbao/%i-renew.env
 ExecStart=/usr/local/sbin/openbao-bootstrap-renew renew %i

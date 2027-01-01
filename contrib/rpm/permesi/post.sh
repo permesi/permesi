@@ -8,6 +8,13 @@ fi
 if ! getent passwd permesi >/dev/null; then
   useradd --system --gid permesi --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin permesi
 fi
+# Its OpenBao Agent, if one runs here, has a user of its own. The service must not read that key.
+if ! getent group openbao-agent-permesi >/dev/null; then
+  groupadd --system openbao-agent-permesi
+fi
+if ! getent passwd openbao-agent-permesi >/dev/null; then
+  useradd --system --gid openbao-agent-permesi --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin openbao-agent-permesi
+fi
 
 # The service reads its CA files here, and nobody else needs to.
 mkdir -p /etc/permesi

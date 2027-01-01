@@ -363,7 +363,7 @@ def bootstrap_renewal(bao, tofu, env, ca, work_root):
         # The example as it is shipped, with the places of this fixture.
         text = (REPO / f"contrib/openbao-agent/{svc}.hcl").read_text()
         for old, value in (("https://openbao.example.invalid:8200", bao.addr), (f"/etc/{svc}/bootstrap", str(dirs[svc])),
-                           (f"/run/{svc}", str(dirs[svc])), ('socket_user  = "openbao"', f'socket_user  = "{os.getuid()}"'),
+                           (f"/run/{svc}", str(dirs[svc])), (f'socket_user  = "openbao-agent-{svc}"', f'socket_user  = "{os.getuid()}"'),
                            (f'socket_group = "{svc}"', f'socket_group = "{os.getgid()}"')):
             if old not in text:
                 raise SystemExit(f"{svc}.hcl has no {old}")

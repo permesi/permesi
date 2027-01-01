@@ -363,21 +363,21 @@ uses **cert auth only**. Proxy owns the socket; Agent renders the TLS bundle.
 2. Split your local `/etc/openbao/NAME.hcl` as follows. In both files keep
    `vault` with verified HTTPS and `auto_auth` with the service's bootstrap
    cert, key, CA and `NAME-agent` role. Keep `reload = true`. Remove any file
-   sink. Let `openbao` read both configs and traverse `/etc/openbao`. Keep
-   `/etc/NAME/bootstrap` private to `openbao` (`0700`, key `0600`).
+   sink. Let `openbao-agent-NAME` read both configs and traverse `/etc/openbao`. Keep
+   `/etc/NAME/bootstrap` private to it (`0700`, key `0600`).
 
    | File | Other blocks to keep |
    | --- | --- |
    | `NAME.hcl` | Only `template`: issue `pki-int/issue/NAME-runtime` into `/run/NAME/tls.bundle.pem`, mode `0640` |
-   | `NAME-proxy.hcl` | `api_proxy { use_auto_auth_token = true }` and the unchanged `listener "unix"` for `/run/NAME/agent.sock` (`openbao:NAME`, `0660`); no `cache` |
+   | `NAME-proxy.hcl` | `api_proxy { use_auto_auth_token = true }` and the unchanged `listener "unix"` for `/run/NAME/agent.sock` (`openbao-agent-NAME:NAME`, `0660`); no `cache` |
 
    Only the local socket uses cleartext. Anyone who can connect can act with
-   the helper's policy. Restrict the group to that service. The shared
-   `openbao` user remains trusted across both services.
+   the helper's policy. Restrict the group to that service. Both helpers of a
+   service run as the same user, because both log in with its key.
 3. Copy `openbao-agent-NAME.service` to `openbao-proxy-NAME.service` in
    `/etc/systemd/system/`. In the copy change the description and set
    `ExecStart=/usr/bin/bao proxy -config=/etc/openbao/NAME-proxy.hcl`.
-   Keep `User=openbao`, `Group=NAME`, `RuntimeDirectory=NAME` and
+   Keep `User=openbao-agent-NAME`, `Group=NAME`, `RuntimeDirectory=NAME` and
    `RuntimeDirectoryMode=0750`. Add `RuntimeDirectoryPreserve=yes` and
    change `UMask` to `0007` in **both** `[Service]` sections so stopping one helper
    does not remove the other's files. Add `/etc/systemd/system/NAME.service.d/proxy.conf`:

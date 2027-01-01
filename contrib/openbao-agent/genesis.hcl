@@ -31,7 +31,7 @@ listener "unix" {
   # set, and an unprivileged Agent can only assign its own user and a group it
   # belongs to (the unit below runs it with Group=genesis).
   socket_mode  = "0660"
-  socket_user  = "openbao"
+  socket_user  = "openbao-agent-genesis"
   socket_group = "genesis"
 
   tls_disable = true

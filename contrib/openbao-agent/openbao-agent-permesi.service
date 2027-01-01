@@ -6,7 +6,9 @@ After=network-online.target openbao.service
 StartLimitIntervalSec=0
 
 [Service]
-User=openbao
+# A user for this Agent alone. Neither the other Agent nor an OpenBao server here can read its key,
+# and it cannot read theirs. The package creates it.
+User=openbao-agent-permesi
 Group=permesi
 ExecStart=/usr/bin/bao agent -config=/etc/openbao/permesi.hcl
 Restart=always

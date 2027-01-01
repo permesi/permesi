@@ -8,6 +8,13 @@ fi
 if ! getent passwd genesis >/dev/null; then
   useradd --system --gid genesis --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin genesis
 fi
+# Its OpenBao Agent, if one runs here, has a user of its own. The service must not read that key.
+if ! getent group openbao-agent-genesis >/dev/null; then
+  groupadd --system openbao-agent-genesis
+fi
+if ! getent passwd openbao-agent-genesis >/dev/null; then
+  useradd --system --gid openbao-agent-genesis --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin openbao-agent-genesis
+fi
 
 # The service reads its CA files here, and nobody else needs to.
 mkdir -p /etc/genesis

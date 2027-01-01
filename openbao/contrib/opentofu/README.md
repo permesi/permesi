@@ -224,7 +224,8 @@ After an Agent restart or a new login, the service normally
 [replaces its database credentials while running](../../README.md#agent-tokens-and-database-leases).
 
 Issue the first bootstrap certificate on the server itself, as root in Bash, once for each service. The
-package of the service and OpenBao are installed, so its user and the user `openbao` exist. Set
+package of the service and the program `bao` are installed. The package has also made the user of the Agent,
+`openbao-agent-permesi` or `openbao-agent-genesis`. Set
 `BAO_ADDR`, `BAO_CACERT` with the CA of OpenBao's own HTTPS address, and `BAO_TOKEN` with the token of an operator who may
 use `pki-int/sign/<service>-bootstrap`. The key is made here and is neither shown nor sent: OpenBao signs a request for it.
 
@@ -232,13 +233,13 @@ use `pki-int/sign/<service>-bootstrap`. The key is made here and is neither show
 (
   set -eu -o pipefail; umask 077
   service=permesi name=auth.example.com
-  dir=/etc/$service/bootstrap
-  install -d -o openbao -g openbao -m 0700 "$dir"
-  install -o openbao -g openbao -m 0600 "$BAO_CACERT" "$dir/ca_cert.pem"
+  agent=openbao-agent-$service dir=/etc/$service/bootstrap
+  install -d -o "$agent" -g "$agent" -m 0700 "$dir"
+  install -o "$agent" -g "$agent" -m 0600 "$BAO_CACERT" "$dir/ca_cert.pem"
   openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$dir/key.new"
   openssl req -new -key "$dir/key.new" -subj "/CN=$name" -addext "subjectAltName=DNS:$name" |
     bao write -field=certificate "pki-int/sign/$service-bootstrap" csr=- ttl=720h > "$dir/cert.new"
-  chown openbao:openbao "$dir/key.new" "$dir/cert.new"
+  chown "$agent:$agent" "$dir/key.new" "$dir/cert.new"
   mv "$dir/key.new" "$dir/key_file.pem"
   mv "$dir/cert.new" "$dir/cert_file.pem"
 )
@@ -247,11 +248,12 @@ use `pki-int/sign/<service>-bootstrap`. The key is made here and is neither show
 For Genesis use `service=genesis` and its own name. Do not use `bao write pki-int/issue/...` for this: it makes the key
 in OpenBao and prints it. `ca_cert.pem` is not the CA that signs the bootstrap certificate.
 
-**Owner and mode.** `/etc/<service>/bootstrap` belongs to `openbao` with the mode `0700`, its files to `openbao` with
-`0600`. The service must not be able to read them, because the key is the login of its Agent. `/etc/<service>` itself
-stays `root:<service>` with `0750`, as the packages create it; the Agent gets through it with the group of its unit. Both
-Agents run as the user `openbao`, so each can read the key of the other, and the data of an OpenBao server that runs
-under that user on the same computer.
+**Owner and mode.** Each Agent has a system user of its own, `openbao-agent-<service>`. `/etc/<service>/bootstrap`
+belongs to it with the mode `0700`, and so do its files with `0600`. Nobody else may read them, because the key is the
+login of the Agent: not the service, not the other Agent, and not the user `openbao`, under which an OpenBao server on
+the same computer runs. `/etc/<service>` itself stays `root:<service>` with `0750`, as the packages create it; the Agent
+gets through it with the group of its unit. If your Agents still run as `openbao`, see
+[Move an Agent to a user of its own](#move-an-agent-to-a-user-of-its-own).
 
 [`contrib/openbao-agent`](../../../contrib/openbao-agent) holds a minimal OpenBao Agent config for each service, to authenticate via cert auth and render runtime TLS certificates. The packages install them under `/usr/share/doc/<service>`. Copy them to `/etc/openbao/permesi.hcl` and `/etc/openbao/genesis.hcl`, then change the OpenBao address and the `common_name`. They hold no secret: leave them `root:root` with the mode `0644`, because the Agent reads them with the group of its service. Run the agent as a long-lived service (for example, `bao agent -config=/etc/openbao/agent.hcl`) so it can renew tokens and rotate certificates before TTLs expire.
 
@@ -263,9 +265,10 @@ leases, and Agent can otherwise return a login already revoked on the server.
 The systemd units for these Agents are in the same places. Copy them to `/etc/systemd/system`, under the names that
 the service units require: `openbao-agent-permesi.service` and `openbao-agent-genesis.service`. The packages of
 Permesi and Genesis create the system users `permesi` and `genesis`; when you install from an archive instead, run
-`useradd --system --shell /usr/sbin/nologin permesi`, and the same for `genesis`. The user `openbao` comes with OpenBao.
+`useradd --system --shell /usr/sbin/nologin permesi` and
+`useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin openbao-agent-permesi`, and both again for `genesis`.
 
-Each Agent unit owns its service's runtime directory and runs as the `openbao`
+Each Agent unit owns its service's runtime directory and runs as its own
 user with the service's group. The owner and group can connect to the socket
 (`0660`) and read the TLS bundle (`0640`). Keep unrelated users out of that
 group. The service units in `contrib/systemd` do not declare `RuntimeDirectory`. They
@@ -277,6 +280,49 @@ matched pair before expiry, by hand or as in [Renew the bootstrap
 certificate](#renew-the-bootstrap-certificate). With `reload = true`, the cert method rereads
 the pair at the next login, not on every request. Restart the helper to use it
 immediately. See also the [optional split setup](../../README.md#optional-proxy-on-a-systemd-server).
+
+#### Move an Agent to a user of its own
+
+The examples up to 0.7.8 run both Agents as `openbao`, which is also the user of an OpenBao server. Each Agent can then
+read the key of the other. An update of the packages creates the new users and changes nothing else: your units, Agent
+files and keys stay as they are and keep working. Move the Agents when it suits you, and before you turn on the renewal
+below.
+
+Move one Agent, check its service, then move the other. The service is away for a few seconds. As root in Bash:
+
+```bash
+(
+  set -eu
+  service=permesi
+  agent=openbao-agent-$service unit=/etc/systemd/system/openbao-agent-$service.service file=/etc/openbao/$service.hcl
+  id "$agent" >/dev/null
+  cp -p "$unit" "$unit.before"; cp -p "$file" "$file.before"
+  sed -i "s/^User=openbao$/User=$agent/" "$unit"
+  sed -i -E "s/^( *socket_user *= *)\"openbao\"/\1\"$agent\"/" "$file"
+  grep -q "^User=$agent$" "$unit"; grep -q "socket_user.*\"$agent\"" "$file"
+  setpriv --reuid "$agent" --regid "$service" --clear-groups test -r "$file"
+  systemctl daemon-reload
+  systemctl stop "openbao-agent-$service.service"
+  chown -R "$agent:$agent" "/etc/$service/bootstrap"
+  systemctl start "$service.service"
+)
+```
+
+If it stops before the service is stopped, nothing has moved: correct what it names, for example a file of the Agent that
+only `openbao` may read, which needs `root:root` with `0644`. Then check that the service answers and that the socket and the
+bundle belong to the new user and the group of the service:
+
+```bash
+systemctl is-active openbao-agent-permesi.service permesi.service
+ls -l /run/permesi /etc/permesi/bootstrap
+journalctl -u permesi.service -n 20
+```
+
+While you are at it, add `max_backoff = "30s"` to the block `method "cert"` if the file does not
+have it, and restart the Agent. Without it an Agent can wait five minutes more when OpenBao comes back after a longer time.
+
+To go back, stop the Agent, put both `.before` files in place, give `/etc/<service>/bootstrap` back to `openbao:openbao`,
+run `systemctl daemon-reload` and start the service. Delete the `.before` files when both services work.
 
 #### Renew the bootstrap certificate
 
