@@ -434,6 +434,44 @@ can renew a copy for as long as the login exists, and so can somebody who stays 
 theft follow [Revoke the credentials of one service at once](../../README.md#revoke-the-credentials-of-one-service-at-once),
 which ends those too.
 
+#### Replace the intermediate CA before it ends
+
+The intermediate CA signs the bootstrap and the runtime certificates. It lasts three years (`pki_intermediate_ttl`), and OpenBao
+signs nothing that would outlast it. The renewal therefore fails from 30 days before its end, and the runtime certificates
+3 days before. Replace it half a year ahead. This shows its end:
+
+```bash
+bao read -field=certificate pki-int/cert/ca | openssl x509 -noout -enddate
+```
+
+The steps below give the CA a new certificate for the key it has. Certificates from before stay valid, and no Agent and
+no service restarts. Clients go on trusting the root CA, which lasts ten years.
+
+1. Let the module sign it again. The plan replaces the two resources of the signed certificate and the certificate
+   logins, two or up to four with the renewal, and nothing else. The logins are gone for a moment; an Agent that needs one
+   just then tries again:
+
+   ```bash
+   tofu apply -replace=vault_pki_secret_backend_root_sign_intermediate.permesi_int
+   ```
+
+2. OpenBao keeps signing with the old certificate until you choose the new one. List the certificates that have a key
+   here, with the longest last, and take its ID. The root CA is in the same mount without a key, and must not be chosen:
+
+   ```bash
+   for id in $(bao list -format=json pki-int/issuers | tr -d '[]", '); do
+     [[ -n $(bao read -field=key_id "pki-int/issuer/$id") ]] || continue
+     echo "$(bao read -field=certificate "pki-int/issuer/$id" | openssl x509 -noout -enddate -dateopt iso_8601) $id"
+   done | sort
+   bao write pki-int/config/issuers default="<the last ID>"
+   ```
+
+3. Check the new end with the command above, and renew a bootstrap certificate by hand as in
+   [Renew the bootstrap certificate](#renew-the-bootstrap-certificate). `tofu plan` shows no changes.
+
+If the key of the CA may be known to somebody else, these steps are not enough: that needs a new key and a new pair for
+every Agent.
+
 ### 5. Provision the mail key ring and relay credentials
 
 Permesi won't start without the KV v2 record `email-outbox`, and it reads the record `smtp` only when `PERMESI_SMTP_CREDENTIAL_SOURCE=openbao`. The optional record `avatar-s3` follows the same rules when `PERMESI_AVATAR_S3_CREDENTIAL_SOURCE=openbao`; see [avatar bucket credentials](../../../docs/public-identity.md#bucket-credentials-in-openbao). The optional record `turnstile` is read only when `PERMESI_TURNSTILE_SITE_KEY` is set; see [human check](../../../docs/human-check.md). OpenTofu creates none of these records. The module manages the read policy, not the contents, and a `vault_kv_secret_v2` resource would copy key material into state and saved plans. Don't add one. The bootstrap order is in [SETUP](../../../SETUP.md#c2-provision-the-mail-records), which runs this step after the OPAQUE seed.

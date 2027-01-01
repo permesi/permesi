@@ -535,6 +535,35 @@ def bootstrap_renewal(bao, tofu, env, ca, work_root):
     check("the check passes for a fresh certificate and warns below the given number of days",
           r.returncode == 0 and ended.returncode == 1 and "ends on" in ended.stderr, ended.stderr[-200:])
 
+    # The guide for the end of the intermediate CA, with the Agent's pair from before.
+    readme = (MODULE / "README.md").read_text()
+    section = readme[readme.index("#### Replace the intermediate CA"):readme.index("### 5. Provision the mail")]
+    blocks = [textwrap.dedent(b.split("```")[0]) for b in section.split("```bash\n")[1:]]
+    operator = dict({k: v for k, v in os.environ.items() if not k.startswith(("VAULT_", "BAO_"))},
+                    BAO_ADDR=bao.addr, BAO_CACERT=str(ca), BAO_TOKEN=ROOT)
+    shell = lambda text: subprocess.run(["bash", "-euo", "pipefail", "-c", text], text=True, capture_output=True, env=operator)
+    end_of_ca, apply, choose = blocks
+    before_end, old_pair = shell(end_of_ca).stdout, pair()
+    r = tofu(*apply.split()[1:], "-auto-approve", "-input=false")
+    check("the module signs the intermediate CA again", r.returncode == 0 and "6 added, 0 changed, 6 destroyed" in r.stdout, r.stdout[-300:])
+    check("the old bootstrap certificate still logs in", bool(renew_token("permesi", "permesi-renew")) and pair() == old_pair)
+    listing, default = choose.split("bao write")
+    r = shell(listing)
+    last = r.stdout.split()[-1]
+    check("the guide lists the two certificates with a key", r.returncode == 0 and len(r.stdout.splitlines()) == 2, r.stdout + r.stderr[-200:])
+    r = shell("bao write" + default.replace("<the last ID>", last))
+    check("OpenBao signs with the new one", r.returncode == 0 and before_end.startswith("notAfter") and shell(end_of_ca).stdout != before_end, r.stderr[-200:])
+    r = script_run("renew-now")
+    check("the next renewal works and the new pair logs in", r.returncode == 0 and bool(renew_token("permesi", "permesi-renew")), r.stderr[-200:])
+    chain = bao.call("POST", "pki-int/issue/permesi-runtime", body={"common_name": names["permesi"]})[1]["data"]
+    (work_root / "leaf.pem").write_text("\n".join([chain["certificate"], *chain["ca_chain"]]))
+    (work_root / "root.pem").write_text(bao.call("GET", "pki-root/cert/ca")[1]["data"]["certificate"])
+    r = subprocess.run(["openssl", "verify", "-CAfile", str(work_root / "root.pem"), "-untrusted", str(work_root / "leaf.pem"),
+                        str(work_root / "leaf.pem")], text=True, capture_output=True)
+    check("a client that trusts the root CA accepts the next runtime certificate", r.returncode == 0, r.stderr[-200:])
+    r = tofu("plan", "-detailed-exitcode", "-input=false")
+    check("the plan is empty afterwards", r.returncode == 0, r.stdout[-300:])
+
     # The guide for a stolen key: it may have renewed itself, so every certificate of the name ends.
     guide = (REPO / "openbao/README.md").read_text()
     loop = guide[guide.index("   name=auth.example.com\n"):]
