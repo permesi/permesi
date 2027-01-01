@@ -2,6 +2,40 @@
 
 Releases before 0.7.0 are described on the [releases page](https://github.com/permesi/permesi/releases).
 
+## Unreleased
+
+**Apply the SQL before starting the new Permesi.** Stop every replica and run `db/sql/upgrade_permesi.sql` as
+`openbao_permesi` on the database of 0.7.7 or 0.7.6. Permesi needs revision 11 to start. Genesis needs no SQL.
+See [Upgrading the database](SETUP.md#upgrading-the-database).
+
+Update Genesis, Permesi and the web app together. No new option has to be set.
+
+What changed
+
+- **Sign-in for programs and services.** An application can have machines: programs that get a token for themselves, with
+  their own ID and secret and without a person. An operator chooses the permissions of each one in the console, and can
+  stop it, or change its secret without an interruption. Permesi uses the client credentials grant of OAuth 2.0, so any
+  program that supports it can use it. The [guide](docs/machine-identities.md) shows it with vmagent and Envoy Gateway,
+  and how a server gets the secret from OpenBao.
+- **If you let machines into an API that also serves people**, check `principal_kind` in the token, as the guide shows.
+- New settings, each with a default. Give all replicas the same: `PERMESI_MAX_MACHINES_PER_APPLICATION` (5000),
+  `PERMESI_OAUTH_MACHINE_TOKEN_TTL_SECONDS` (300), `PERMESI_OAUTH_MACHINE_TOKEN_RATE_ATTEMPTS` (60),
+  `PERMESI_OAUTH_MACHINE_TOKEN_RATE_IP_ATTEMPTS` (1200) and `PERMESI_OIDC_SIGNING_KEY_DELAY_SECONDS` (900).
+- A new signing key is published 15 minutes before it signs, because gateways keep the published keys for a while. If you
+  change that time and run `openbao/prune_transit_versions.sh`, set `OPENBAO_TRANSIT_SIGNING_DELAY_SECONDS` there as well.
+- **A client proves itself in exactly one way.** A public client whose library also sends a `client_assertion`, and a
+  client that sends its secret with Basic together with an assertion, worked until now and are refused. A secret in the
+  form is answered with `invalid_client`.
+- **If a script changes the permissions of a client** (`PUT .../clients/{id}/scopes`), it now has to send the ones it read
+  in `expected_scopes`. Otherwise the answer is 409 `scopes_changed`, so that two operators can't undo each other's change.
+- If somebody opens a wrong sign-in address, the browser shows a page that says what to compare. The page "Authorization
+  unavailable" now arrives as a page too. The application gets the name of the refused parameter in `error_description`.
+- `/authorize` ignores the parameter `claims`, as OpenID Connect asks, instead of refusing the request.
+- A sign-in to an application could fail with 503 when the same person signed in with a password at that moment. A NUL
+  character in `redirect_uri` is answered with 400 instead of 503.
+- Genesis refuses an empty `--tls-pem-bundle` at the start and names the setting.
+- The [results of the OpenID Connect conformance suite](docs/oidc-conformance.md) show what Permesi passes and what not.
+
 ## [0.7.7] - 2027-01-01
 
 **Apply the SQL before starting the new Permesi.** Stop every replica and run `db/sql/upgrade_permesi.sql` as
