@@ -10,7 +10,8 @@
 - `upgrade_permesi.sql` — offline upgrade from the previous release, but not from 0.6; see
   [SETUP.md](../../SETUP.md#upgrading-the-database). The first schema change after a release raises
   the revision in `02_permesi.sql` (twice), in this file and in `SCHEMA_REVISION`, lets this file
-  accept the revision before it, and moves `PREVIOUS_RELEASE` in the upgrade test.
+  accept the revision before it, and moves `PREVIOUS_RELEASE` in the upgrade test. Its `BETWEEN_RELEASE` is a
+  second release that the same file upgrades.
 - `upgrade_genesis.sql` — the same for Genesis, whose revision is in `01_genesis.sql` (twice), in this
   file, in `verify_genesis.sql` and in `SCHEMA_REVISION` of that service.
 - `separate_owner.sql` — optional and once: gives the Permesi tables to a role without a login, so that
@@ -137,7 +138,7 @@ It also adds `end_lost_entry(start, portion)`, which ends what a limited number 
 service calls it for one portion after the other, and `end_lost_entry()` for the cleanup does all at once.
 
 Revision 11 adds `oauth_clients.auth_method`, the one way a client may authenticate. Existing clients get
-the way they use. 0.7.6 does not know the column; when it adds a client, a trigger fills it from the
+the way they use. Releases up to 0.7.7 do not know the column; when one adds a client, a trigger fills it from the
 kind. Another trigger refuses a secret for a client that does not authenticate with one. The service
 cannot change the method.
 
@@ -148,7 +149,7 @@ scopes that its own application defines. Triggers keep an end from being undone 
 secrets at most. The service can delete rows only of `application_machine_scopes` and writes
 `application_machine_use` through `record_application_machine_use`, which keeps 50 networks for each
 machine. The daily cleanup removes tokens a day after their end, networks after 30 days and ended
-secrets after 90. 0.7.6 ignores all of these tables.
+secrets after 90. Releases up to 0.7.7 ignore all of these tables.
 
 Revision 9 prepares `identity_providers` for servers that operators add; the service can't add one
 yet. Their `provider` starts with `oidc_`, and they need every new column except `userinfo_endpoint`.

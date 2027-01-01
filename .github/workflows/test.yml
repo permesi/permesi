@@ -238,9 +238,12 @@ jobs:
       - name: Fetch the releases of the upgrade test
         if: matrix.group == 'permesi'
         run: |
-          for name in PREVIOUS GENESIS REFUSED; do
+          for name in PREVIOUS BETWEEN GENESIS REFUSED; do
             release="$(sed -n "s/^const ${name}_RELEASE: &str = \"\(.*\)\";$/\1/p" services/permesi/tests/integration_server/upgrade.rs)"
-            git fetch --depth 1 origin "refs/tags/${release:?}:refs/tags/${release}"
+            case "${release:?}" in
+              *.*) release="refs/tags/${release}:refs/tags/${release}" ;;
+            esac
+            git fetch --depth 1 origin "$release"
           done
 
       - name: Build all-feature test executables
@@ -492,12 +495,15 @@ jobs:
       - name: Alert rules and dashboard
         run: python3 scripts/check-metrics-files.py
 
-      # The upgrade test installs the schemas of two releases from their tags.
+      # The upgrade test installs the schemas of earlier releases, from their tags or a commit.
       - name: Fetch the releases of the upgrade test
         run: |
-          for name in PREVIOUS GENESIS REFUSED; do
+          for name in PREVIOUS BETWEEN GENESIS REFUSED; do
             release="$(sed -n "s/^const ${name}_RELEASE: &str = \"\(.*\)\";$/\1/p" services/permesi/tests/integration_server/upgrade.rs)"
-            git fetch --depth 1 origin "refs/tags/${release:?}:refs/tags/${release}"
+            case "${release:?}" in
+              *.*) release="refs/tags/${release}:refs/tags/${release}" ;;
+            esac
+            git fetch --depth 1 origin "$release"
           done
 
       - name: integration

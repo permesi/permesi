@@ -16,6 +16,9 @@ use test_support::{
 
 /// The release that this version upgrades. CI fetches the tags of all releases named here.
 const PREVIOUS_RELEASE: &str = "0.7.6";
+/// The release after it, which this version upgrades as well. Its tag goes here once it exists; until
+/// then it is the commit with its schema, which CI fetches in the same way.
+const BETWEEN_RELEASE: &str = "ff0a55e8bc9d08cf658269c9173890669febf443";
 /// The last release whose Genesis database this version still changes. Later ones have its schema.
 const GENESIS_RELEASE: &str = "0.7.1";
 /// The last release with organizations, whose databases are refused.
@@ -113,7 +116,7 @@ fn from_tag(release: &str, arguments: &[&str]) -> Result<String> {
         .output()?;
     ensure!(
         shown.status.success(),
-        "the tag {release} is missing: git fetch --depth 1 origin tag {release}"
+        "{release} is missing: git fetch --depth 1 origin {release}, with the word tag before a tag"
     );
     Ok(String::from_utf8(shown.stdout)?)
 }
@@ -190,8 +193,17 @@ async fn a_database_of_0_6_is_refused_and_left_unchanged() -> Result<()> {
 
 #[tokio::test]
 async fn upgrade_keeps_a_used_database_and_it_serves() -> Result<()> {
+    upgrade_from(PREVIOUS_RELEASE, 9).await
+}
+
+#[tokio::test]
+async fn upgrade_from_the_release_between_keeps_a_used_database_and_it_serves() -> Result<()> {
+    upgrade_from(BETWEEN_RELEASE, 10).await
+}
+
+async fn upgrade_from(release: &str, revision: i32) -> Result<()> {
     let network = TestNetwork::new("permesi-upgrade");
-    let previous = PostgresConfig::new().with_files(scripts_of(PREVIOUS_RELEASE)?);
+    let previous = PostgresConfig::new().with_files(scripts_of(release)?);
     let (postgres, new) = tokio::try_join!(
         started(network.name(), previous),
         started(network.name(), PostgresConfig::new())
@@ -208,6 +220,10 @@ async fn upgrade_keeps_a_used_database_and_it_serves() -> Result<()> {
         .await?;
     assert!(installed.len() > 1000, "the comparison sees the schema");
     drop((fresh, new));
+    let found: i32 = sqlx::query_scalar("SELECT max(revision) FROM schema_revisions")
+        .fetch_one(&mut admin)
+        .await?;
+    assert_eq!(found, revision);
     sqlx::raw_sql(USED).execute(&mut admin).await?;
     let before: String = sqlx::query_scalar(CONTENT).fetch_one(&mut admin).await?;
 
