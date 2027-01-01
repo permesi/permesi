@@ -14,7 +14,9 @@ StartLimitBurst=5
 User=openbao-agent-permesi
 Group=permesi
 # Finish a renewal of the certificate that was interrupted, if this server renews it.
-ExecStartPre=-/bin/sh -c 'test ! -x /usr/local/sbin/openbao-bootstrap-renew || exec /usr/local/sbin/openbao-bootstrap-renew repair permesi'
+# When that is not possible the Agent starts all the same and keeps trying, so the log has to say it.
+ExecStartPre=-/bin/sh -c 'test ! -x /usr/local/sbin/openbao-bootstrap-renew || /usr/local/sbin/openbao-bootstrap-renew repair permesi || \
+  echo "THE AGENT CANNOT LOG IN with its bootstrap certificate until somebody corrects what the line above says" >&2'
 ExecStart=/usr/bin/bao agent -config=/etc/openbao/permesi.hcl
 Restart=always
 RestartSec=2s

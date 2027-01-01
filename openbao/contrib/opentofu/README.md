@@ -296,7 +296,6 @@ Move one Agent, check its service, then move the other. The service is away for 
   service=permesi
   agent=openbao-agent-$service unit=/etc/systemd/system/openbao-agent-$service.service file=/etc/openbao/$service.hcl
   id "$agent" >/dev/null
-  cp -p "$unit" "$unit.before"; cp -p "$file" "$file.before"
   sed -i "s/^User=openbao$/User=$agent/" "$unit"
   sed -i -E "s/^( *socket_user *= *)\"openbao\"/\1\"$agent\"/" "$file"
   grep -q "^User=$agent$" "$unit"; grep -q "socket_user.*\"$agent\"" "$file"
@@ -304,12 +303,15 @@ Move one Agent, check its service, then move the other. The service is away for 
   systemctl daemon-reload
   systemctl stop "openbao-agent-$service.service"
   chown -R "$agent:$agent" "/etc/$service/bootstrap"
+  rm -f /etc/systemd/system/openbao-bootstrap-*@"$service".service.d/user.conf
+  systemctl daemon-reload
   systemctl start "$service.service"
 )
 ```
 
-If it stops before the service is stopped, nothing has moved: correct what it names, for example a file of the Agent that
-only `openbao` may read, which needs `root:root` with `0644`. Then check that the service answers and that the socket and the
+If it stops before the service is stopped, the Agent still runs as before, but its unit or its file may be changed
+already. Correct what it names, for example a file of the Agent that only `openbao` may read, which needs `root:root`
+with `0644`, and run it again, or go back as below. Then check that the service answers and that the socket and the
 bundle belong to the new user and the group of the service:
 
 ```bash
@@ -318,11 +320,35 @@ ls -l /run/permesi /etc/permesi/bootstrap
 journalctl -u permesi.service -n 20
 ```
 
-While you are at it, add `max_backoff = "30s"` to the block `method "cert"` if the file does not
-have it, and restart the Agent. Without it an Agent can wait five minutes more when OpenBao comes back after a longer time.
+While you are at it, compare your file with the example of this version, and restart the Agent after a change:
 
-To go back, stop the Agent, put both `.before` files in place, give `/etc/<service>/bootstrap` back to `openbao:openbao`,
-run `systemctl daemon-reload` and start the service. Delete the `.before` files when both services work.
+- `max_backoff = "30s"` belongs in the block `method "cert"`. Without it an Agent can wait five minutes more when
+  OpenBao comes back after a longer time.
+- The block `sink "file"` in the file for Genesis is not needed. Remove it: it writes the token of the Agent to
+  `/run/genesis/openbao-token`, where the service can read it.
+
+**To go back,** run this for the service. It takes the renewal and its check along, if you have turned them on already:
+
+```bash
+(
+  set -eu
+  service=permesi
+  agent=openbao-agent-$service unit=/etc/systemd/system/openbao-agent-$service.service file=/etc/openbao/$service.hcl
+  sed -i "s/^User=$agent$/User=openbao/" "$unit"
+  sed -i -E "s/^( *socket_user *= *)\"$agent\"/\1\"openbao\"/" "$file"
+  for job in renew check; do
+    install -d "/etc/systemd/system/openbao-bootstrap-$job@$service.service.d"
+    printf '[Service]\nUser=openbao\n' > "/etc/systemd/system/openbao-bootstrap-$job@$service.service.d/user.conf"
+  done
+  systemctl daemon-reload
+  systemctl stop "openbao-agent-$service.service"
+  chown -R openbao:openbao "/etc/$service/bootstrap"
+  systemctl start "$service.service"
+)
+```
+
+Check the service as above. With the renewal turned on, also renew once by hand and run the check, both as in step 5 of the
+next section. If one of them fails, the certificate would end without a word: correct it before you leave the server.
 
 #### Renew the bootstrap certificate
 
@@ -335,8 +361,17 @@ Keep the order: OpenTofu cannot see how the Agent on your server is set up, so t
 checked first. Each Agent has its own user already, see above.
 
 1. **The Agent keeps its certificate to itself.** The block `vault` in `/etc/openbao/<service>.hcl` must not have
-   `client_cert` and `client_key`. Remove both lines if an older example put them there, and restart the Agent; the ones
-   in `auto_auth` stay. The certificate is for the login of the Agent and for its renewal, not for requests of the service.
+   `client_cert` and `client_key`. Older examples put them there. The ones in `auto_auth` stay: the certificate is for the
+   login of the Agent and for its renewal, not for requests of the service. Take the unit of this version too, because it
+   finishes an interrupted replacement when the Agent starts. It replaces your copy, so put changes of your own into a
+   drop-in first. For Permesi; its service restarts with the Agent:
+
+   ```bash
+   sudo sed -i '/^vault {/,/^}/{/client_cert\|client_key/d}' /etc/openbao/permesi.hcl
+   sudo install -m 0644 /usr/share/doc/permesi/openbao-agent-permesi.service /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl restart openbao-agent-permesi.service
+   ```
 
 2. **Install the script and check this.** The files are in `contrib/openbao-agent`, and the packages have them in
    `/usr/share/doc/<service>`. Here for Permesi:
@@ -377,15 +412,25 @@ checked first. Each Agent has its own user already, see above.
 
    Each variable adds a certificate login, `permesi-renew` or `genesis-renew`. It accepts the same certificate as the
    Agent's login, only from these addresses, and its token signs one certificate for the names of its service. Set the
-   variable of a service only after its step 2, and keep it set for every later apply.
+   variable of a service only after its step 2, and keep it set for every later apply. Then apply the module of this
+   version in the directory with your state, with all your other variables and the apply block of this version's
+   [SETUP.md](../../../SETUP.md#running-opentofu); an older copy of the block refuses these variables. It asks for the
+   owner passwords although they are not sent again. If you have rotated them since, any text will do, except for a
+   state from before the write-only passwords, see [State encryption](#state-encryption). The plan adds three resources
+   for each service and changes none.
 
 5. **Renew once by hand,** which shows that all of it works, then turn on both timers:
 
    ```bash
    echo 'BAO_ADDR=https://openbao.example.com:8200' | sudo tee /etc/openbao/permesi-renew.env
    sudo env BAO_ADDR=https://openbao.example.com:8200 /usr/local/sbin/openbao-bootstrap-renew renew-now permesi
+   sudo systemctl start openbao-bootstrap-check@permesi.service
    sudo systemctl enable --now openbao-bootstrap-renew@permesi.timer openbao-bootstrap-check@permesi.timer
    ```
+
+   Use the name from OpenBao's own certificate, also when OpenBao runs on this server.
+   `invalid certificate or no client certificate supplied` means that step 4 is missing for this service, or that OpenBao
+   sees another address than the one you gave.
 
 The Agent needs no restart. It reads the new pair at its next login, at most 24 hours later. If the server stops in the
 middle of a replacement, the next start of the Agent finishes it. The one exception is an OpenBao
