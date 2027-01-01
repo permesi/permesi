@@ -12,7 +12,7 @@ mod servers;
 pub(crate) use servers::{AddServerPage, EditServerPage};
 
 use crate::{
-    app_lib::{AppError, guide_url},
+    app_lib::AppError,
     components::{
         Alert, AlertKind, Icon, IconName, Spinner, StatusBadge, StatusTone, icon_size,
         ui::ProviderIcon,
@@ -30,11 +30,12 @@ use crate::{
 use leptos::prelude::*;
 use leptos_router::components::A;
 
-const GUIDE: &str = "docs/sign-in-providers.md";
 const ROW: &str = "flex min-h-[72px] w-full min-w-0 cursor-pointer items-start gap-4 rounded-xl px-3 py-4 text-left transition-colors hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-blue-600 dark:hover:bg-gray-800 dark:focus-visible:outline-blue-400";
 
 #[component]
 pub(crate) fn SignInProvidersPage() -> impl IntoView {
+    let hostname = window().location().hostname().unwrap_or_default();
+    let guide = provider_guide_url(&hostname);
     let list = LocalResource::new(|| async { providers::settings().await });
     // One at a time: a second open form would hide what belongs to what.
     let open = RwSignal::new(None::<String>);
@@ -44,7 +45,7 @@ pub(crate) fn SignInProvidersPage() -> impl IntoView {
                 <h1 class="text-2xl font-semibold">"Sign-in providers"</h1>
                 <p class="mt-1 text-gray-600 dark:text-gray-300">
                     "Let people sign in with an account they already have. They connect it to their account here, or come in without one where you allow it. "
-                    <a href=guide_url(GUIDE) target="_blank" rel="noopener noreferrer" class=LINK>"Read the guide"</a>
+                    <a href=guide target="_blank" rel="noopener noreferrer" class=LINK>"Read the guide"</a>
                 </p>
             </header>
             {move || match list.get() {
@@ -64,6 +65,13 @@ pub(crate) fn SignInProvidersPage() -> impl IntoView {
                 None => view! { <Spinner /> }.into_any(),
             }}
         </div>
+    }
+}
+
+fn provider_guide_url(hostname: &str) -> &'static str {
+    match hostname {
+        "permesi.dev" => "https://www.permesi.dev/docs/sign-in-providers/",
+        _ => "https://www.permesi.com/docs/sign-in-providers/",
     }
 }
 
