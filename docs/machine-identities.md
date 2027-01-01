@@ -71,8 +71,9 @@ machine_limit`) until enough are deleted.
 
 ## Many agents behind one address
 
-One address gets 1,200 token requests a minute for all its machines, and every replica answers at most 128 a second. An
-agent asks about every four minutes, so 4,000 behind one address still fit. Somebody at that address who has no secret can
+Every replica gives one address 16 token requests a second for all its machines, or 32 at once after a pause, and answers at
+most 128 a second for all addresses. All replicas together give one address at most 1,200 a minute. An agent asks about
+every four minutes, so 3,500 behind one address fit with one replica, and 4,500 with two or more. Somebody at that address who has no secret can
 use up its share, and many addresses together those of the replica: agents then wait and keep their metrics. People have shares of their own, so 1,000 agents that come
 back at once hardly slow them down. Thousands of requests a second do, even when all are refused; see
 [Load](load.md#with-machines). If strangers can reach `/token`, put a limit in front of Permesi.

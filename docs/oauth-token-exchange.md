@@ -184,7 +184,8 @@ Each step protects the next:
 
 1. The form is read, and its grant chooses the budgets. A secret in the form is refused from memory, up to
    128 a second for each replica and an eighth of that for one network.
-2. The network has 1,200 requests a minute, apart from those of people behind the same address. Each replica
+2. The network has 16 requests a second at each replica, or 32 at once after a pause, and 1,200 a minute at all of them
+   together, apart from those of people behind the same address. Each replica
    answers four machines at a time and at most 128 a second.
 3. The ID of the secret finds its record, and its SHA-256 is compared in constant time. The secret has 256
    random bits, so a slow hash would protect nothing.
