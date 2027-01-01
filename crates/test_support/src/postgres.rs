@@ -553,6 +553,80 @@ impl PostgresContainer {
     }
 }
 
+/// The SQL files of this version, which every fixture gets.
+const SCRIPTS: [(&str, &str); 19] = [
+    ("00_init.sql", include_str!("../../../db/sql/00_init.sql")),
+    (
+        "01_genesis.sql",
+        include_str!("../../../db/sql/01_genesis.sql"),
+    ),
+    (
+        "02_permesi.sql",
+        include_str!("../../../db/sql/02_permesi.sql"),
+    ),
+    (
+        "bootstrap_ownership.sql",
+        include_str!("../../../db/sql/bootstrap_ownership.sql"),
+    ),
+    ("instance.sql", include_str!("../../../db/sql/instance.sql")),
+    (
+        "act_as_owner.sql",
+        include_str!("../../../db/sql/act_as_owner.sql"),
+    ),
+    (
+        "after_restore.sql",
+        include_str!("../../../db/sql/after_restore.sql"),
+    ),
+    (
+        "separate_owner.sql",
+        include_str!("../../../db/sql/separate_owner.sql"),
+    ),
+    (
+        "cleanup_role.sql",
+        include_str!("../../../db/sql/cleanup_role.sql"),
+    ),
+    (
+        "partitioning.sql",
+        include_str!("../../../db/sql/partitioning.sql"),
+    ),
+    (
+        "preflight.sql",
+        include_str!("../../../db/sql/preflight.sql"),
+    ),
+    (
+        "required_tables.sql",
+        include_str!("../../../db/sql/required_tables.sql"),
+    ),
+    (
+        "verify_permesi.sql",
+        include_str!("../../../db/sql/verify_permesi.sql"),
+    ),
+    (
+        "upgrade_permesi.sql",
+        include_str!("../../../db/sql/upgrade_permesi.sql"),
+    ),
+    (
+        "try_upgrade_genesis.sql",
+        include_str!("../../../db/sql/try_upgrade_genesis.sql"),
+    ),
+    (
+        "try_upgrade_permesi.sql",
+        include_str!("../../../db/sql/try_upgrade_permesi.sql"),
+    ),
+    (
+        "upgrade_steps.sql",
+        include_str!("../../../db/sql/upgrade_steps.sql"),
+    ),
+    (
+        "verify_genesis.sql",
+        include_str!("../../../db/sql/verify_genesis.sql"),
+    ),
+    (
+        "upgrade_genesis.sql",
+        include_str!("../../../db/sql/upgrade_genesis.sql"),
+    ),
+];
+
 /// Builds the exact request used by the live fixture, including loopback publication.
 pub(crate) fn fixture_request(
     config: &PostgresConfig,
@@ -580,80 +654,8 @@ pub(crate) fn fixture_request(
     } else {
         image
     };
-    let files = [
-        ("00_init.sql", include_str!("../../../db/sql/00_init.sql")),
-        (
-            "01_genesis.sql",
-            include_str!("../../../db/sql/01_genesis.sql"),
-        ),
-        (
-            "02_permesi.sql",
-            include_str!("../../../db/sql/02_permesi.sql"),
-        ),
-        (
-            "bootstrap_ownership.sql",
-            include_str!("../../../db/sql/bootstrap_ownership.sql"),
-        ),
-        ("instance.sql", include_str!("../../../db/sql/instance.sql")),
-        (
-            "act_as_owner.sql",
-            include_str!("../../../db/sql/act_as_owner.sql"),
-        ),
-        (
-            "after_restore.sql",
-            include_str!("../../../db/sql/after_restore.sql"),
-        ),
-        (
-            "separate_owner.sql",
-            include_str!("../../../db/sql/separate_owner.sql"),
-        ),
-        (
-            "cleanup_role.sql",
-            include_str!("../../../db/sql/cleanup_role.sql"),
-        ),
-        (
-            "partitioning.sql",
-            include_str!("../../../db/sql/partitioning.sql"),
-        ),
-        (
-            "preflight.sql",
-            include_str!("../../../db/sql/preflight.sql"),
-        ),
-        (
-            "required_tables.sql",
-            include_str!("../../../db/sql/required_tables.sql"),
-        ),
-        (
-            "verify_permesi.sql",
-            include_str!("../../../db/sql/verify_permesi.sql"),
-        ),
-        (
-            "upgrade_permesi.sql",
-            include_str!("../../../db/sql/upgrade_permesi.sql"),
-        ),
-        (
-            "try_upgrade_genesis.sql",
-            include_str!("../../../db/sql/try_upgrade_genesis.sql"),
-        ),
-        (
-            "try_upgrade_permesi.sql",
-            include_str!("../../../db/sql/try_upgrade_permesi.sql"),
-        ),
-        (
-            "upgrade_steps.sql",
-            include_str!("../../../db/sql/upgrade_steps.sql"),
-        ),
-        (
-            "verify_genesis.sql",
-            include_str!("../../../db/sql/verify_genesis.sql"),
-        ),
-        (
-            "upgrade_genesis.sql",
-            include_str!("../../../db/sql/upgrade_genesis.sql"),
-        ),
-    ];
     // Transfer files through the image archive API, never through a size-limited exec argument.
-    let image = files.into_iter().fold(image, |req, (name, sql)| {
+    let image = SCRIPTS.into_iter().fold(image, |req, (name, sql)| {
         req.with_copy_to(
             format!("/tmp/permesi-bootstrap/{name}"),
             sql.as_bytes().to_vec(),

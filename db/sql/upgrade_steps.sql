@@ -14,6 +14,12 @@
     \set time_limit 10min
 \endif
 \if :{?offline}
+    \if :{?trial_run}
+    \else
+        DO $$ BEGIN
+            RAISE EXCEPTION 'The option offline belongs to a trial: run try_upgrade_permesi.sql or try_upgrade_genesis.sql, or leave it out for the real upgrade, nothing was changed';
+        END $$;
+    \endif
 \else
     \set offline no
 \endif
@@ -137,7 +143,7 @@ BEGIN
             OR EXISTS (SELECT FROM pg_catalog.pg_depend WHERE classid = 'pg_catalog.pg_attrdef'::regclass
                 AND refclassid = 'pg_catalog.pg_class'::regclass AND refobjid = id));
     IF others IS NOT NULL THEN
-        RAISE EXCEPTION 'The full trial was not started, because it could move sequences that it cannot set back: %. On a restored copy, make % their owner first', others, current_user;
+        RAISE EXCEPTION 'The full trial was not started, because it could move sequences that it cannot set back: %. On a restored copy, make % the owner of them, or of the tables that they belong to, first', others, current_user;
     END IF;
 END $$;
 

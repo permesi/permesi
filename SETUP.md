@@ -328,6 +328,7 @@ says it. For every other failure the message says what to do:
 | `Run the upgrade as the role that owns the Genesis tables` | connect as `openbao_genesis` |
 | `The table … is in use by process …` | something else uses this table, such as a backup. The message says who. Wait for it, or end it with `SELECT pg_terminate_backend(<process>)` as the administrator, and repeat |
 | `The full trial was not started, because it could move sequences` | see [Try the upgrade first](#try-the-upgrade-first) |
+| `There is no option trial`, or `The option offline belongs to a trial` | use the [scripts that try the upgrade](#try-the-upgrade-first) |
 | `Another upgrade works on this database: process …` | wait until the other upgrade or `00_init.sql` is done |
 | `terminating connection due to transaction timeout` | it took longer than the [time limit](#time-limit). What `psql` adds about a server that terminated abnormally means only this connection |
 
@@ -349,12 +350,12 @@ psql -X -w "host=<copy> port=<port> dbname=permesi user=openbao_permesi sslmode=
 else can use the tables. Never say it where the service can still run or start.
 
 **The first checks** are what you get without that option, also if you misspell it. They find lost tables and the like,
-change nothing and lock no table against the service. Your data and the new rules are not compared.
+and lock no table against the service. Your data and the new rules are not compared.
 
-No definitions or rows change, but the statistics of PostgreSQL count what a full trial did. It doesn't start
-if the database has sequences of another owner, because it could not set them back. Make the owner of the tables their
-owner too, on the copy. The real upgrade doesn't need that. If you added triggers that reach outside the database, a
-trial runs them as well.
+No definitions or rows change, but the statistics of PostgreSQL count what a full trial did. It doesn't start if the
+database has sequences of another owner, because it could not set them back. On the copy, make `openbao_permesi` the
+owner of those sequences, or of the tables that they belong to. The real upgrade doesn't need that. If you added
+triggers that reach outside the database, a trial runs them as well.
 
 A trial and an upgrade don't prove everything. They try the daily cleanup on empty copies of its tables: not on
 your rows, with your triggers, or with the references between tables. So they don't say either how long the cleanup takes.

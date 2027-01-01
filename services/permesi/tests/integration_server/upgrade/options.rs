@@ -121,6 +121,9 @@ async fn upgrade_trial_reports_and_changes_nothing() -> Result<()> {
             .changes_nothing(&["trial=on"], 3, "There is no option trial")
             .await?;
         database
+            .changes_nothing(&["offline=yes"], 3, "belongs to a trial")
+            .await?;
+        database
             .changes_nothing(&["time_limit=soon"], 3, "transaction_timeout")
             .await?;
         database
@@ -182,18 +185,9 @@ async fn upgrade_trial_makes_only_the_first_checks_by_default() -> Result<()> {
         .await?;
         let _replica = PgConnection::connect(&dsn_of(&postgres, name, &login, "synthetic")).await?;
         database.tries(&[], 0, FIRST_CHECKS).await?;
-        // A program finds this line, and no name can imitate it.
-        let signal = format!("{name}-upgrade: service-connected");
-        for said in [
-            database
-                .tries(&["offline=yes"], 3, "stop every replica first")
-                .await?,
-            database
-                .changes_nothing(&[], 3, "stop every replica first")
-                .await?,
-        ] {
-            ensure!(said.lines().any(|line| line == signal), "{said}");
-        }
+        database
+            .tries(&["offline=yes"], 3, "stop every replica first")
+            .await?;
     }
     Ok(())
 }
@@ -224,31 +218,6 @@ async fn upgrade_keeps_tables_with_odd_names() -> Result<()> {
         .await?;
     database.tries(&["offline=yes"], 0, FULL).await?;
 
-    // What others chose stays on its line, and can't look like the signal for a program.
-    let mut other = PgConnection::connect(&format!(
-        "{}&application_name=x%0Apermesi-upgrade%3A%20service-connected",
-        postgres.admin_dsn_for_db("permesi")
-    ))
-    .await?;
-    let mut held = other.begin().await?;
-    sqlx::raw_sql("LOCK TABLE \"line\npermesi-upgrade: service-connected\" IN ACCESS SHARE MODE")
-        .execute(&mut *held)
-        .await?;
-    let said = database
-        .changes_nothing(
-            &[],
-            3,
-            "The table line\\x0apermesi-upgrade: service-connected is in use by process",
-        )
-        .await?;
-    ensure!(
-        !said
-            .lines()
-            .any(|line| line.starts_with("permesi-upgrade: service-connected")),
-        "{said}"
-    );
-    held.rollback().await?;
-
     let (status, messages) = postgres.upgrade_permesi(OWNER, password).await?;
     ensure!(status == 0, "{messages}");
     let kept: i64 = sqlx::query_scalar(
@@ -257,6 +226,59 @@ async fn upgrade_keeps_tables_with_odd_names() -> Result<()> {
     .fetch_one(&mut database.admin)
     .await?;
     ensure!(kept == 7, "{kept} of the added tables are left");
+    Ok(())
+}
+
+/// A program that repeats the upgrade finds one whole line, which no name can imitate.
+#[tokio::test]
+async fn upgrade_says_in_one_line_that_the_service_is_connected() -> Result<()> {
+    const SIGNAL: &str = "permesi-upgrade: service-connected";
+    let network = TestNetwork::new("permesi-upgrade-signal");
+    let postgres = used(
+        network.name(),
+        releases::newest()?,
+        "https://issuer.example",
+    )
+    .await?;
+    let (password, genesis) = postgres.bootstrap_owner_passwords();
+    let mut database = Database::open(&postgres, "permesi", OWNER, password).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "SET ROLE openbao_permesi; CREATE TABLE \"a\n{SIGNAL}\nb\"(); RESET ROLE"
+    )))
+    .execute(&mut database.admin)
+    .await?;
+    let mut other = PgConnection::connect(&format!(
+        "{}&application_name=x%0A{}%0Ay",
+        postgres.admin_dsn_for_db("permesi"),
+        SIGNAL.replace(' ', "%20")
+    ))
+    .await?;
+    let mut held = other.begin().await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "LOCK TABLE \"a\n{SIGNAL}\nb\" IN ACCESS SHARE MODE"
+    )))
+    .execute(&mut *held)
+    .await?;
+    let said = database.changes_nothing(&[], 3, "is in use by").await?;
+    ensure!(!said.lines().any(|line| line == SIGNAL), "{said}");
+    ensure!(said.contains("\\x0a"), "the names are not escaped: {said}");
+    held.rollback().await?;
+
+    let mut genesis = Database::open(&postgres, "genesis", GENESIS_OWNER, genesis).await?;
+    for database in [&mut database, &mut genesis] {
+        let (name, login) = (database.name, format!("replica_{}", database.name));
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE ROLE {login} LOGIN PASSWORD 'synthetic' IN ROLE {name}_runtime"
+        )))
+        .execute(&mut database.admin)
+        .await?;
+        let _replica = PgConnection::connect(&dsn_of(&postgres, name, &login, "synthetic")).await?;
+        let said = database
+            .changes_nothing(&[], 3, "stop every replica first")
+            .await?;
+        let signal = format!("{name}-upgrade: service-connected");
+        ensure!(said.lines().any(|line| line == signal), "{said}");
+    }
     Ok(())
 }
 
