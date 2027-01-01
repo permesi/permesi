@@ -1392,6 +1392,55 @@ mod tests {
         Ok(())
     }
 
+    /// The pages for a person in a browser arrive as HTML, with the headers that keep them harmless.
+    /// Any other error stays JSON, also one that repeats submitted markup.
+    #[tokio::test]
+    async fn served_router_shows_its_own_error_pages_only() -> Result<()> {
+        use axum::http::StatusCode;
+        use tower::ServiceExt;
+        let get = async |uri: &str| {
+            let request = axum::http::Request::get(uri).body(axum::body::Body::empty())?;
+            Ok::<_, anyhow::Error>(served_app()?.oneshot(request).await?)
+        };
+        for (uri, title) in [
+            (
+                "/authorize?client_id=%3Cb%3Emarker&client_id=x",
+                "Sign-in can't start",
+            ),
+            (
+                "/authorize/resume?request_id=%3Cb%3Emarker",
+                "Authorization unavailable",
+            ),
+        ] {
+            let response = get(uri).await?;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+            for (name, value) in [
+                ("content-type", "text/html; charset=utf-8"),
+                (
+                    "content-security-policy",
+                    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+                ),
+                ("x-frame-options", "DENY"),
+                ("x-content-type-options", "nosniff"),
+                ("referrer-policy", "no-referrer"),
+                ("cache-control", "no-store"),
+            ] {
+                let sent = response.headers().get(name).context(name)?;
+                assert_eq!(sent, value, "{uri} {name}");
+            }
+            assert!(response.headers().contains_key("x-request-id"));
+            let body = axum::body::to_bytes(response.into_body(), 64 * 1024).await?;
+            let body = String::from_utf8(body.to_vec())?;
+            assert!(body.starts_with("<!doctype html>"), "{body}");
+            assert!(body.contains(&format!("<h1>{title}</h1>")), "{body}");
+            assert!(!body.contains("marker"), "{body}");
+        }
+        let refused = get("/v1/applications/%3Cb%3Emarker").await?;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(error_envelope(refused).await?.error.code, "invalid_request");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn served_router_wraps_handler_errors_and_keeps_cors() -> Result<()> {
         use tower::ServiceExt;

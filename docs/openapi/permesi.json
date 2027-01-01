@@ -520,12 +520,15 @@
             "description": "Validated redirect with code or access_denied"
           },
           "400": {
-            "description": "Invalid consent form or binding",
+            "description": "Invalid consent form, or a page that explains an expired or mismatched request",
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
+                  "type": "string"
                 }
+              },
+              "application/json": {
+                "schema": {}
               }
             }
           },
@@ -591,11 +594,11 @@
             "description": "Client or login redirect"
           },
           "400": {
-            "description": "Invalid, expired or browser-mismatched request",
+            "description": "Page that explains an invalid, expired or browser-mismatched request",
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
+                  "type": "string"
                 }
               }
             }
@@ -15593,7 +15596,7 @@
       },
       "ErrorEnvelope": {
         "type": "object",
-        "description": "Body of every error response.",
+        "description": "Body of every error response that is not a page for a person in a browser.",
         "required": [
           "error"
         ],

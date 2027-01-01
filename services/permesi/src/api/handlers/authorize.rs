@@ -24,7 +24,7 @@ use crate::oauth::{
     redirect_uri::RedirectUri,
 };
 use axum::{
-    Form, Json,
+    Extension, Form, Json,
     extract::{
         Query, State,
         rejection::{FormRejection, QueryRejection},
@@ -39,6 +39,7 @@ use axum::{
     response::{Html, IntoResponse, Response},
 };
 use serde::Deserialize;
+use service_utils::api_error::ErrorPage;
 use sqlx::PgPool;
 use std::{fmt::Write as _, sync::Arc};
 use uuid::Uuid;
@@ -218,7 +219,7 @@ pub(crate) struct ResumeInput {
     pub request_id: Uuid,
 }
 
-#[utoipa::path(get,path="/authorize/resume",params(ResumeInput),responses((status=200,description="Minimal consent page",body=String,content_type="text/html"),(status=303,description="Client or login redirect"),(status=400,description="Invalid, expired or browser-mismatched request"),(status=429,description="Shared OAuth rate limit exceeded"),(status=503,description="The database did not answer in time")),tag="oauth")]
+#[utoipa::path(get,path="/authorize/resume",params(ResumeInput),responses((status=200,description="Minimal consent page",body=String,content_type="text/html"),(status=303,description="Client or login redirect"),(status=400,description="Page that explains an invalid, expired or browser-mismatched request",body=String,content_type="text/html"),(status=429,description="Shared OAuth rate limit exceeded"),(status=503,description="The database did not answer in time")),tag="oauth")]
 /// Resumes stored authority after login/MFA on any replica, requiring the binding cookie.
 pub(crate) async fn resume(
     State(pool): State<PgPool>,
@@ -261,7 +262,7 @@ pub(crate) struct ConsentInput {
     decision: String,
 }
 
-#[utoipa::path(post,path="/authorize/consent",request_body(content=ConsentInput,content_type="application/x-www-form-urlencoded"),responses((status=303,description="Validated redirect with code or access_denied"),(status=400,description="Invalid consent form or binding"),(status=429,description="Shared OAuth rate limit exceeded"),(status=503,description="The database did not answer in time")),tag="oauth")]
+#[utoipa::path(post,path="/authorize/consent",request_body(content=ConsentInput,content_type="application/x-www-form-urlencoded"),responses((status=303,description="Validated redirect with code or access_denied"),(status=400,description="Invalid consent form, or a page that explains an expired or mismatched request",content((String="text/html"),(serde_json::Value="application/json"))),(status=429,description="Shared OAuth rate limit exceeded"),(status=503,description="The database did not answer in time")),tag="oauth")]
 /// Requires server-generated CSRF plus bound browser/full session; scope additions are rejected.
 pub(crate) async fn consent(
     State(pool): State<PgPool>,
@@ -597,9 +598,10 @@ fn request_refused() -> Response {
     )
 }
 
-/// Renders fixed text only: nothing that was submitted may appear on the page.
+/// Renders fixed text only: nothing that was submitted may appear on the page. The mark keeps the
+/// router from turning it into the JSON of other errors.
 fn error_page(title: &'static str, reason: &'static str, advice: &'static str) -> Response {
-    secured((StatusCode::BAD_REQUEST, Html(format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title} · Permesi</title><style>body{{font:18px system-ui;max-width:38rem;margin:4rem auto;padding:1rem;color:#0f172a;background:#fff}}.brand{{display:inline-flex;align-items:center;gap:.5rem;font-weight:600;margin-bottom:1.5rem}}@media(prefers-color-scheme:dark){{body{{color:#f8fafc;background:#0f172a}}}}</style></head><body><div class=\"brand\">{BRAND_MARK_SVG}<span>Permesi</span></div><h1>{title}</h1><p>{reason}</p><p>{advice}</p></body></html>"))).into_response())
+    secured((StatusCode::BAD_REQUEST, Extension(ErrorPage), Html(format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title} · Permesi</title><style>body{{font:18px system-ui;max-width:38rem;margin:4rem auto;padding:1rem;color:#0f172a;background:#fff}}.brand{{display:inline-flex;align-items:center;gap:.5rem;font-weight:600;margin-bottom:1.5rem}}@media(prefers-color-scheme:dark){{body{{color:#f8fafc;background:#0f172a}}}}</style></head><body><div class=\"brand\">{BRAND_MARK_SVG}<span>Permesi</span></div><h1>{title}</h1><p>{reason}</p><p>{advice}</p></body></html>"))).into_response())
 }
 
 /// Applies shared IP protection before OAuth transactions or OpenBao/cache work.

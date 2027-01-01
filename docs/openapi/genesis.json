@@ -214,7 +214,7 @@
       },
       "ErrorEnvelope": {
         "type": "object",
-        "description": "Body of every error response.",
+        "description": "Body of every error response that is not a page for a person in a browser.",
         "required": [
           "error"
         ],

@@ -14,7 +14,7 @@
 //! and the message and derives the code from the status, so the wire format is
 //! uniform without converting every handler at once, and handlers added later
 //! are covered automatically. JSON error bodies (the envelope itself, or health
-//! reports) pass through untouched.
+//! reports) pass through untouched, and so does a response marked as an [`ErrorPage`].
 //!
 //! Messages are cut to 256 characters, so a hostile request cannot inflate an
 //! error response by echoing its own input, and they never carry more than the
@@ -24,7 +24,7 @@
 //!
 //! Flow Overview:
 //! 1) A handler, extractor, or fallback produces an error response.
-//! 2) If it is already JSON, [`normalize_errors`] leaves it alone.
+//! 2) If it is already JSON or an [`ErrorPage`], [`normalize_errors`] leaves it alone.
 //! 3) Otherwise the middleware reads at most [`MAX_ERROR_BODY_BYTES`] of the body,
 //!    uses it as the message (or a default for the status), keeps the original
 //!    headers (`Allow`, `Retry-After`, `Set-Cookie`, ...), and emits the envelope.
@@ -46,7 +46,14 @@ pub const MESSAGE_MAX_CHARS: usize = 256;
 /// Largest error body the middleware reads before falling back to a default message.
 pub const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
 
-/// Body of every error response.
+/// Marks a response as a page for a person in a browser, by being in its extensions.
+///
+/// The content type alone is no proof: a library could answer with HTML that repeats what was sent.
+/// Set this only on a page whose whole text is fixed.
+#[derive(Debug, Clone, Copy)]
+pub struct ErrorPage;
+
+/// Body of every error response that is not a page for a person in a browser.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ErrorEnvelope {
     pub error: ErrorBody,
@@ -193,11 +200,15 @@ async fn forbid_sniffing(mut response: Response) -> Response {
     response
 }
 
-/// Rewrite non-JSON error responses into the envelope, keeping status and headers.
+/// Rewrite error responses that are neither JSON nor an [`ErrorPage`] into the envelope, keeping
+/// status and headers.
 pub async fn normalize_errors(request: Request, next: Next) -> Response {
     let response = next.run(request).await;
     let status = response.status();
-    if !(status.is_client_error() || status.is_server_error()) || is_json(response.headers()) {
+    if !(status.is_client_error() || status.is_server_error())
+        || is_json(response.headers())
+        || response.extensions().get::<ErrorPage>().is_some()
+    {
         return response;
     }
 
@@ -296,13 +307,13 @@ fn is_json(headers: &HeaderMap) -> bool {
 #[cfg(test)]
 #[allow(clippy::indexing_slicing)]
 mod tests {
-    use super::{ErrorEnvelope, MESSAGE_MAX_CHARS, with_error_envelope};
+    use super::{ErrorEnvelope, ErrorPage, MESSAGE_MAX_CHARS, with_error_envelope};
     use anyhow::Result;
     use axum::{
         Json, Router,
         body::{self, Body},
         http::{HeaderValue, Request, StatusCode, header},
-        response::IntoResponse,
+        response::{Extension, Html, IntoResponse},
         routing::{get, post},
     };
     use serde::Deserialize;
@@ -337,6 +348,18 @@ mod tests {
         )
     }
 
+    async fn foreign_html() -> impl IntoResponse {
+        (StatusCode::BAD_REQUEST, Html("<b>submitted</b>"))
+    }
+
+    async fn page() -> impl IntoResponse {
+        (
+            StatusCode::BAD_REQUEST,
+            Extension(ErrorPage),
+            Html("<h1>Fixed</h1>"),
+        )
+    }
+
     async fn huge() -> impl IntoResponse {
         (StatusCode::BAD_REQUEST, "x".repeat(10 * MESSAGE_MAX_CHARS))
     }
@@ -352,6 +375,8 @@ mod tests {
                 .route("/bare", get(bare_status))
                 .route("/limited", get(rate_limited))
                 .route("/report", get(json_report))
+                .route("/foreign-html", get(foreign_html))
+                .route("/page", get(page))
                 .route("/huge", get(huge))
                 .route("/json", post(accept)),
         )
@@ -475,6 +500,22 @@ mod tests {
             serde_json::from_slice::<serde_json::Value>(&body)?,
             json!({"status": "unhealthy"})
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_a_marked_page_stays_html() -> Result<()> {
+        let page = call(get_request("/page")?).await?;
+        assert_eq!(page.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            page.headers().get(header::CONTENT_TYPE),
+            Some(&HeaderValue::from_static("text/html; charset=utf-8"))
+        );
+        let body = body::to_bytes(page.into_body(), 1024).await?;
+        assert_eq!(body.as_ref(), b"<h1>Fixed</h1>");
+
+        let foreign = call(get_request("/foreign-html")?).await?;
+        assert_eq!(envelope(foreign).await?.error.message, "<b>submitted</b>");
         Ok(())
     }
 
