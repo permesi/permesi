@@ -70,11 +70,16 @@ async function evaluate(page, expression) {
   return response.result?.value;
 }
 
+// For a look that is repeated. One that meets a page change fails and says nothing about the page.
+async function look(page, expression) {
+  try { return await evaluate(page, expression); } catch { return null; }
+}
+
 async function navigate(page, url, seconds) {
   page.status = null; page.hasLocation = null; page.hadRedirect = false;
   const previous = await evaluate(page, 'performance.timeOrigin');
   await call('Page.navigate', {url}, page.session);
-  await wait(() => evaluate(page, `performance.timeOrigin !== ${JSON.stringify(previous)} && document.readyState === 'complete'`), seconds);
+  await wait(() => look(page, `performance.timeOrigin !== ${JSON.stringify(previous)} && document.readyState === 'complete'`), seconds);
 }
 
 async function newPage(input) {
@@ -125,7 +130,7 @@ async function login(page, input) {
   await wait(() => evaluate(page, `!!document.querySelector('#password')`), input.seconds);
   await fill('#password', input.password);
   await evaluate(page, `(() => { const button=[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Continue with password')); if (!button || button.disabled) throw new Error('login_button'); button.click(); })()`);
-  await wait(() => evaluate(page, `location.pathname.startsWith('/account') || location.pathname.startsWith('/console') || !!document.querySelector('form[action="/authorize/consent"]')`), input.seconds);
+  await wait(() => look(page, `location.pathname.startsWith('/account') || location.pathname.startsWith('/console') || !!document.querySelector('form[action="/authorize/consent"]')`), input.seconds);
   const {cookies} = await call('Network.getCookies', {urls:[page.origin]}, page.session);
   return {cookies: cookies.map(({name,value})=>({name,value}))};
 }
@@ -169,7 +174,7 @@ async function action(input) {
       const field=document.createElement('input'); field.name='scope'; field.value='platform:admin jobs:write'; form.append(field);
       form.querySelector('button[value="allow"]').click();
     })()`);
-    await wait(async()=> (await stage(page))?.stage==='protocol_error',input.seconds);
+    await wait(async()=> (await safeStage(page))?.stage==='protocol_error',input.seconds);
     return {status:page.status};
   }
   if (input.action === 'inspect') {
