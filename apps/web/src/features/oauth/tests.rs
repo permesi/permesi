@@ -450,7 +450,7 @@ fn oauth_response_dtos_match_required_openapi_fields() -> Result<(), Box<dyn std
     let openapi: Value =
         serde_json::from_str(include_str!("../../../../../docs/openapi/permesi.json"))?;
     let client = json!({"id":"internal", "client_id":"public", "application_id":"app", "name":"web", "client_type":"confidential", "created_at":"now", "updated_at":"now", "disabled_at":null});
-    let scope = json!({"id":"scope", "application_id":"app", "name":"openid", "description":"OIDC", "kind":"protocol", "created_at":"now", "updated_at":"now"});
+    let scope = json!({"id":"scope", "application_id":"app", "name":"openid", "description":"OIDC", "kind":"protocol", "created_at":"now", "updated_at":"now", "used_by_clients":true, "used_by_machines":false});
     let _: ClientResponse = serde_json::from_value(client.clone())?;
     let _: ScopeResponse = serde_json::from_value(scope.clone())?;
     for (name, payload) in [("ClientResponse", client), ("ScopeResponse", scope)] {

@@ -587,17 +587,34 @@ async fn touch_client(tx: &mut Transaction<'_, Postgres>, client_id: Uuid) -> Re
     Ok(())
 }
 
+/// Puts the columns of a [`ScopeRecord`] between two parts of a statement about `oauth_scopes`.
+macro_rules! with_scope_columns {
+    ($before:literal, $after:literal) => {
+        concat!(
+            $before,
+            " oauth_scopes.*,
+             EXISTS (SELECT 1 FROM oauth_client_scopes cs JOIN oauth_clients c ON c.id = cs.client_id
+                 WHERE cs.scope_id = oauth_scopes.id AND c.deleted_at IS NULL) AS used_by_clients,
+             EXISTS (SELECT 1 FROM application_machine_scopes ms
+                 JOIN application_machines m ON m.id = ms.machine_id
+                 WHERE ms.scope_id = oauth_scopes.id AND m.deleted_at IS NULL) AS used_by_machines ",
+            $after
+        )
+    };
+}
+
 /// Lists both immutable protocol entries and mutable application scope records.
 pub(crate) async fn list_scopes(
     pool: &PgPool,
     context: &ApplicationContext,
 ) -> Result<Vec<ScopeRecord>, Error> {
-    Ok(
-        sqlx::query_as("SELECT * FROM oauth_scopes WHERE application_id = $1 ORDER BY name")
-            .bind(context.application_id)
-            .fetch_all(pool)
-            .await?,
-    )
+    Ok(sqlx::query_as(with_scope_columns!(
+        "SELECT",
+        "FROM oauth_scopes WHERE application_id = $1 ORDER BY name"
+    ))
+    .bind(context.application_id)
+    .fetch_all(pool)
+    .await?)
 }
 
 /// Validates and bounds scope descriptions without changing the scope name's case.
@@ -633,7 +650,7 @@ pub(crate) async fn create_scope(
     if defined >= MAX_APPLICATION_SCOPES {
         return Err(ValidationError("An application can define at most 100 scopes.").into());
     }
-    let scope: ScopeRecord = sqlx::query_as("INSERT INTO oauth_scopes (application_id, name, description, kind) VALUES ($1, $2, $3, 'application') RETURNING *")
+    let scope: ScopeRecord = sqlx::query_as(with_scope_columns!("INSERT INTO oauth_scopes (application_id, name, description, kind) VALUES ($1, $2, $3, 'application') RETURNING", ""))
         .bind(context.application_id).bind(name.as_str()).bind(description).fetch_one(&mut *tx).await?;
     record_change(
         &mut tx,
@@ -658,7 +675,7 @@ pub(crate) async fn patch_scope(
     validate_description(&description)?;
     let mut tx = service_utils::database::begin(pool).await?;
     authorize(&mut tx, context).await?;
-    let scope: ScopeRecord = sqlx::query_as("UPDATE oauth_scopes SET description = $3 WHERE application_id = $1 AND id = $2 AND kind = 'application' RETURNING *")
+    let scope: ScopeRecord = sqlx::query_as(with_scope_columns!("UPDATE oauth_scopes SET description = $3 WHERE application_id = $1 AND id = $2 AND kind = 'application' RETURNING", ""))
         .bind(context.application_id).bind(scope_id).bind(description).fetch_optional(&mut *tx).await?
         .ok_or(Error::NotFound)?;
     record_change(

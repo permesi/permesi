@@ -185,6 +185,107 @@ async fn machine_creation_refuses_what_a_machine_cannot_have_and_leaves_nothing(
     Ok(())
 }
 
+/// The console warns before the operator chooses, so the list says who can get a scope. Stopped
+/// machines and disabled clients count, deleted ones don't.
+#[tokio::test]
+async fn scope_list_says_whether_clients_and_machines_have_it() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    for name in ["both:read", "one:read", "none:read"] {
+        f.scope(name).await?;
+    }
+    let other = f.scope("edited:read").await?;
+    let client = id(&f.client("website").await?, "client_id")?;
+    let client = format!("/clients/{client}");
+    let allow = json!({"scopes":["both:read","edited:read"]});
+    let (status, _) = f
+        .send("PUT", &format!("{client}/scopes"), Some(allow))
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let body = json!({"name":"agent","scopes":["both:read","one:read"],"shared_with_people":true});
+    let (status, made) = f.call("POST", "/machines", &f.token, Some(body)).await?;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let machine = format!(
+        "/machines/{}",
+        id(made.get("machine").context("machine")?, "id")?
+    );
+
+    let used = async || -> Result<Vec<(String, bool, bool)>> {
+        let (_, list) = f.call("GET", "/scopes", &f.token, None).await?;
+        let flag = |scope: &Value, name: &str| scope.get(name).and_then(Value::as_bool);
+        list.as_array()
+            .context("list")?
+            .iter()
+            .filter(|scope| scope.get("kind") == Some(&json!("application")))
+            .map(|scope| {
+                Ok((
+                    scope
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .context("name")?
+                        .to_owned(),
+                    flag(scope, "used_by_clients").context("clients")?,
+                    flag(scope, "used_by_machines").context("machines")?,
+                ))
+            })
+            .collect()
+    };
+    let expected = |both: (bool, bool), one: bool, edited: bool| {
+        vec![
+            ("both:read".to_owned(), both.0, both.1),
+            ("edited:read".to_owned(), edited, false),
+            ("none:read".to_owned(), false, false),
+            ("one:read".to_owned(), false, one),
+        ]
+    };
+    assert_eq!(used().await?, expected((true, true), true, true));
+
+    // A scope with the same name in another application, where nobody has it.
+    let neighbour = insert_application(&f.db.pool, f.owner, "Other").await?;
+    let scopes = format!("/v1/applications/{neighbour}/scopes");
+    let body = json!({"name":"both:read","description":"x"});
+    let (status, added) = request(&f.router, "POST", &scopes, &f.token, Some(body)).await?;
+    assert_eq!(status, StatusCode::CREATED, "{added}");
+    let (_, list) = request(&f.router, "GET", &scopes, &f.token, None).await?;
+    for scope in list.as_array().context("list")? {
+        for field in ["used_by_clients", "used_by_machines"] {
+            assert_eq!(scope.get(field), Some(&json!(false)), "{scope}");
+        }
+    }
+
+    let (_, edited) = f
+        .call(
+            "PATCH",
+            &format!("/scopes/{other}"),
+            &f.token,
+            Some(json!({"description":"x"})),
+        )
+        .await?;
+    assert_eq!(
+        edited.get("used_by_clients"),
+        Some(&json!(true)),
+        "{edited}"
+    );
+
+    for path in [&machine, &client] {
+        let off = f
+            .send("PATCH", path, Some(json!({"disabled":true})))
+            .await?;
+        assert_eq!(off.0, StatusCode::OK);
+    }
+    assert_eq!(used().await?, expected((true, true), true, true));
+    assert_eq!(
+        f.send("DELETE", &machine, None).await?.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(used().await?, expected((true, false), false, true));
+    assert_eq!(
+        f.send("DELETE", &client, None).await?.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(used().await?, expected((false, false), false, false));
+    Ok(())
+}
+
 /// An API that looks only at the scope takes a machine for a person, so the operator has to say
 /// that this is meant. It is asked for added scopes only.
 #[tokio::test]

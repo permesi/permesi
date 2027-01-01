@@ -157,8 +157,9 @@ Machines are below `/v1/applications/{app_id}/machines`:
 `two_valid_secrets` or `machine_stopped`.
 
 Clients, secrets and scopes are below the same address; see
-[OAuth foundation](oauth-foundation.md#management-api). Pausing and revoking only take access away and must
-work at once, so they never wait for a password.
+[OAuth foundation](oauth-foundation.md#management-api). In the list of scopes, `used_by_clients` says that a
+client of the application has the scope, so people can get it, and `used_by_machines` that a machine has it.
+Pausing and revoking only take access away and must work at once, so they never wait for a password.
 
 Creating one looks like this:
 

@@ -160,6 +160,10 @@ pub(crate) struct ScopeRecord {
     pub kind: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+    /// A living client has it, so people can get it.
+    pub used_by_clients: bool,
+    /// A living machine has it.
+    pub used_by_machines: bool,
 }
 
 impl sqlx::FromRow<'_, PgRow> for ScopeRecord {
@@ -173,6 +177,8 @@ impl sqlx::FromRow<'_, PgRow> for ScopeRecord {
             kind: row.try_get("kind")?,
             created_at: row.try_get("created_at")?,
             updated_at: row.try_get("updated_at")?,
+            used_by_clients: row.try_get("used_by_clients")?,
+            used_by_machines: row.try_get("used_by_machines")?,
         })
     }
 }

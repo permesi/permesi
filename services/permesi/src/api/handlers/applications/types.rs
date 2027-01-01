@@ -292,6 +292,10 @@ pub(crate) struct ScopeResponse {
     pub kind: String,
     pub created_at: String,
     pub updated_at: String,
+    /// A client of the application has it, so people can get it.
+    pub used_by_clients: bool,
+    /// A machine of the application has it.
+    pub used_by_machines: bool,
 }
 
 impl From<ScopeRecord> for ScopeResponse {
@@ -305,6 +309,8 @@ impl From<ScopeRecord> for ScopeResponse {
             kind: scope.kind,
             created_at: rfc3339(scope.created_at),
             updated_at: rfc3339(scope.updated_at),
+            used_by_clients: scope.used_by_clients,
+            used_by_machines: scope.used_by_machines,
         }
     }
 }

@@ -18922,7 +18922,9 @@
           "description",
           "kind",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "used_by_clients",
+          "used_by_machines"
         ],
         "properties": {
           "application_id": {
@@ -18947,6 +18949,14 @@
           },
           "updated_at": {
             "type": "string"
+          },
+          "used_by_clients": {
+            "type": "boolean",
+            "description": "A client of the application has it, so people can get it."
+          },
+          "used_by_machines": {
+            "type": "boolean",
+            "description": "A machine of the application has it."
           }
         }
       },
