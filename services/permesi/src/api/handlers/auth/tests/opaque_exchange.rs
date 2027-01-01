@@ -795,7 +795,7 @@ impl Fixture {
     /// Session timestamps establish that rejected or foreign proofs cannot elevate any session.
     async fn time(&self, token: &str) -> Result<jiff_sqlx::Timestamp> {
         Ok(
-            sqlx::query_scalar("SELECT auth_time FROM user_sessions WHERE session_hash=$1")
+            sqlx::query_scalar("SELECT local_auth_at FROM user_sessions WHERE session_hash=$1")
                 .bind(hash_session_token(token))
                 .fetch_one(&self.db.pool)
                 .await?,
@@ -1982,7 +1982,7 @@ async fn opaque_identity_lock_prevents_password_rotation_from_racing_issuance() 
         &mut guard,
         f.user,
         3600,
-        super::super::storage::LocalAuth::Now,
+        super::super::storage::SignIn::begun(super::super::storage::FirstFactor::Local),
     )
     .await?;
     guard.commit().await?;
@@ -2110,7 +2110,7 @@ async fn opaque_reauth_http_elevation_retains_identity_guard_until_commit() -> R
         f.db.pool.clone(),
     );
     // Unlike a table lock, this barrier permits require_auth to read the original cookie first.
-    sqlx::raw_sql("CREATE FUNCTION test_opaque_elevation_gate() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock_shared(911562017402); RETURN NEW; END; $$; CREATE TRIGGER test_opaque_elevation_gate BEFORE UPDATE OF auth_time ON user_sessions FOR EACH ROW EXECUTE FUNCTION test_opaque_elevation_gate();")
+    sqlx::raw_sql("CREATE FUNCTION test_opaque_elevation_gate() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock_shared(911562017402); RETURN NEW; END; $$; CREATE TRIGGER test_opaque_elevation_gate BEFORE UPDATE OF local_auth_at ON user_sessions FOR EACH ROW EXECUTE FUNCTION test_opaque_elevation_gate();")
         .execute(&f.db.pool).await?;
     let mut blocker = f.db.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(911562017402)")
@@ -2131,7 +2131,7 @@ async fn opaque_reauth_http_elevation_retains_identity_guard_until_commit() -> R
     });
     let elevation_ready = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            let elevation_waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND query LIKE '%UPDATE user_sessions%SET auth_time%' AND cardinality(pg_blocking_pids(pid))>0)").fetch_one(&f.db.pool).await?;
+            let elevation_waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND query LIKE '%UPDATE user_sessions%SET local_auth_at%' AND cardinality(pg_blocking_pids(pid))>0)").fetch_one(&f.db.pool).await?;
             if elevation_waiting { return Ok::<_,anyhow::Error>(()); }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

@@ -103,7 +103,7 @@ async fn wait_for_password_writer(pool: &PgPool) -> Result<()> {
 async fn password_http_revalidates_current_session_after_identity_lock_wait() -> Result<()> {
     for mutation in [
         "DELETE FROM user_sessions WHERE session_hash=$1",
-        "UPDATE user_sessions SET auth_time=clock_timestamp()-INTERVAL '11 minutes', local_auth_at=clock_timestamp()-INTERVAL '11 minutes' WHERE session_hash=$1",
+        "UPDATE user_sessions SET proved_at=NULL, auth_time=clock_timestamp()-INTERVAL '11 minutes', local_auth_at=clock_timestamp()-INTERVAL '11 minutes' WHERE session_hash=$1",
         "UPDATE user_sessions SET expires_at=clock_timestamp()-INTERVAL '1 second' WHERE session_hash=$1",
     ] {
         let db = TestDb::new()
@@ -328,7 +328,7 @@ async fn mfa_mutation_http_revalidates_recent_auth_after_identity_lock_wait() ->
             pending.abort();
             return Err(err);
         }
-        sqlx::query("UPDATE user_sessions SET auth_time=clock_timestamp()-INTERVAL '11 minutes', local_auth_at=clock_timestamp()-INTERVAL '11 minutes' WHERE session_hash=$1").bind(hash_session_token(&cookie)).execute(&db.pool).await?;
+        sqlx::query("UPDATE user_sessions SET proved_at=NULL, auth_time=clock_timestamp()-INTERVAL '11 minutes', local_auth_at=clock_timestamp()-INTERVAL '11 minutes' WHERE session_hash=$1").bind(hash_session_token(&cookie)).execute(&db.pool).await?;
         blocker.rollback().await?;
         let response = tokio::time::timeout(Duration::from_secs(5), pending).await???;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);

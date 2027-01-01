@@ -15,7 +15,7 @@ use crate::api::handlers::{
         rate_limit::RateLimitAction,
         session::extract_session_token,
         state::{AuthState, OpaqueSuite},
-        storage::{lookup_login_record, update_session_auth_time},
+        storage::{confirm_local_proof, lookup_login_record},
         types::{OpaqueLoginStartResponse, OpaqueReauthFinishRequest, OpaqueReauthStartRequest},
         utils::{Client, decode_base64_field, hash_session_token},
         zero_token::{require_zero_token, zero_token_error_response},
@@ -371,7 +371,7 @@ pub async fn opaque_reauth_finish(
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
-    match update_session_auth_time(&mut *tx, principal.user_id, &session_hash).await {
+    match confirm_local_proof(&mut *tx, principal.user_id, &session_hash).await {
         Ok(true) => {
             if tx.commit().await.is_err() {
                 error!("OPAQUE reauthentication session transaction commit failed");

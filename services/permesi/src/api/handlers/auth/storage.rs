@@ -104,30 +104,53 @@ impl FirstFactor {
     }
 }
 
-/// The `local_auth_at` of a new full session, which decides about sensitive changes. Every
-/// issuer has to choose, so that a replacement cannot turn an old proof into a new one.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum LocalAuth {
-    /// The transaction completes a sign-in with a password or passkey of this account.
+/// The `proved_at` of a session: the first password, passkey, code, security key or recovery code that
+/// was accepted in this sign-in and that the account had before. Applications learn it as the time of
+/// the sign-in, so it may be too old but never too new.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ProvedAt {
+    /// The surrounding transaction accepted it.
     Now,
-    /// The session replaces another one and keeps its time, or its lack of one, and who confirmed it.
-    Kept {
-        at: Option<Timestamp>,
-        from_origin: bool,
-    },
-    /// The sign-in was confirmed by an outside provider.
+    /// An earlier step of the same sign-in did.
+    Earlier(Timestamp),
+    /// Nothing was proved here, or nobody knows when.
     Never,
-    /// The same, by the provider that the account came from.
-    Origin,
 }
 
-impl From<FirstFactor> for LocalAuth {
-    fn from(first: FirstFactor) -> Self {
-        match first {
-            FirstFactor::Local => Self::Now,
-            FirstFactor::External => Self::Never,
-            FirstFactor::Origin => Self::Origin,
+impl ProvedAt {
+    const fn is_now(self) -> bool {
+        matches!(self, Self::Now)
+    }
+
+    const fn earlier(self) -> Option<Timestamp> {
+        match self {
+            Self::Earlier(at) => Some(at),
+            Self::Now | Self::Never => None,
         }
+    }
+}
+
+/// What a sign-in has shown so far. Every issuer of a session has to say it, so that neither a second
+/// factor nor a replacement can turn an old proof into a new one.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SignIn {
+    first: FirstFactor,
+    proved_at: ProvedAt,
+}
+
+impl SignIn {
+    /// A sign-in whose first factor the surrounding transaction accepts. A provider proves nothing here.
+    pub(super) const fn begun(first: FirstFactor) -> Self {
+        let proved_at = match first {
+            FirstFactor::Local => ProvedAt::Now,
+            FirstFactor::External | FirstFactor::Origin => ProvedAt::Never,
+        };
+        Self { first, proved_at }
+    }
+
+    /// The sign-in of a limited session, with what that session knew.
+    pub(super) const fn continued(first: FirstFactor, proved_at: ProvedAt) -> Self {
+        Self { first, proved_at }
     }
 }
 
@@ -378,7 +401,13 @@ pub(super) async fn insert_session(
     ttl_seconds: i64,
 ) -> Result<String> {
     let mut connection = pool.acquire().await?;
-    insert_session_on(&mut connection, user_id, ttl_seconds, LocalAuth::Now).await
+    insert_session_on(
+        &mut connection,
+        user_id,
+        ttl_seconds,
+        SignIn::begun(FirstFactor::Local),
+    )
+    .await
 }
 
 /// Issues a completed interactive login and records it, with its database-clock time, atomically.
@@ -390,10 +419,10 @@ pub(super) async fn insert_login_session_on(
     user_id: Uuid,
     config: &super::AuthConfig,
     attempt: super::activity::Attempt<'_>,
-    first: FirstFactor,
+    sign_in: SignIn,
 ) -> Result<String> {
     let ttl = config.session_ttl_seconds();
-    let token = insert_session_on(connection, user_id, ttl, first.into()).await?;
+    let token = insert_session_on(connection, user_id, ttl, sign_in).await?;
     end_surplus_sessions(connection, user_id, &token, config.max_sessions(), attempt).await?;
     super::activity::login_succeeded(connection, user_id, attempt)
         .await
@@ -440,27 +469,22 @@ async fn end_surplus_sessions(
 
 /// Insert through the caller's connection so verified identity locks cover issuance.
 /// Random-token collisions are retried without aborting a surrounding transaction.
-/// `local_auth` decides whether the session counts as a recent sign-in.
+/// `sign_in` decides whether the session may change something sensitive, and what applications learn.
 pub(super) async fn insert_session_on(
     connection: &mut PgConnection,
     user_id: Uuid,
     ttl_seconds: i64,
-    local_auth: LocalAuth,
+    sign_in: SignIn,
 ) -> Result<String> {
     // Generate a random token, store only its hash, and return the raw value
     // so the caller can set the session cookie.
     let query = r"
-        INSERT INTO user_sessions (user_id, session_hash, expires_at, local_auth_at, from_origin)
+        INSERT INTO user_sessions (user_id, session_hash, expires_at, local_auth_at, from_origin, proved_at)
         VALUES ($1, $2, clock_timestamp() + ($3 * INTERVAL '1 second'),
-                CASE WHEN $4 THEN NOW() ELSE $5 END, $6)
+                CASE WHEN $4 THEN NOW() END, $5,
+                CASE WHEN $6 OR $7 > NOW() THEN NOW() ELSE $7 END)
         ON CONFLICT (session_hash) DO NOTHING
     ";
-    let (now, kept, from_origin) = match local_auth {
-        LocalAuth::Now => (true, None, false),
-        LocalAuth::Kept { at, from_origin } => (false, at, from_origin),
-        LocalAuth::Never => (false, None, false),
-        LocalAuth::Origin => (false, None, true),
-    };
     let span = tracing::info_span!(
         "db.query",
         db.system = "postgresql",
@@ -475,9 +499,10 @@ pub(super) async fn insert_session_on(
             .bind(user_id)
             .bind(token_hash)
             .bind(ttl_seconds)
-            .bind(now)
-            .bind(kept)
-            .bind(from_origin)
+            .bind(sign_in.first.is_local())
+            .bind(sign_in.first.is_origin())
+            .bind(sign_in.proved_at.is_now())
+            .bind(sign_in.proved_at.earlier())
             .execute(&mut *connection)
             .instrument(span.clone())
             .await;
@@ -490,6 +515,32 @@ pub(super) async fn insert_session_on(
     }
 
     Err(anyhow!("failed to generate unique session token"))
+}
+
+/// Replaces a locked full session by one with another token and the same life: its beginning, its end
+/// and every time in it stay, because nobody signed in. Returns the token and the seconds left. The
+/// caller deletes the old one in the same transaction.
+pub(super) async fn renew_session_on(
+    connection: &mut PgConnection,
+    user_id: Uuid,
+    replaced: &[u8],
+) -> Result<(String, i64)> {
+    let token = generate_session_token()?;
+    let left = sqlx::query_scalar(
+        "INSERT INTO user_sessions (user_id, session_hash, created_at, auth_time, local_auth_at,
+             proved_at, from_origin, expires_at, last_seen_at)
+         SELECT user_id, $3, created_at, auth_time, local_auth_at,
+             proved_at, from_origin, expires_at, GREATEST(created_at, NOW())
+         FROM user_sessions WHERE user_id = $1 AND session_hash = $2 AND expires_at > clock_timestamp()
+         RETURNING GREATEST(1, FLOOR(EXTRACT(EPOCH FROM expires_at - clock_timestamp())))::bigint",
+    )
+    .bind(user_id)
+    .bind(replaced)
+    .bind(hash_session_token(&token))
+    .fetch_one(connection)
+    .await
+    .context("failed to renew session")?;
+    Ok((token, left))
 }
 
 /// Finds the unexpired full session of an active account. This decision reads the database
@@ -580,7 +631,13 @@ pub(super) async fn insert_mfa_bootstrap_session(
     ttl_seconds: i64,
 ) -> Result<String> {
     let mut connection = pool.acquire().await?;
-    insert_mfa_bootstrap_session_on(&mut connection, user_id, ttl_seconds, FirstFactor::Local).await
+    insert_mfa_bootstrap_session_on(
+        &mut connection,
+        user_id,
+        ttl_seconds,
+        SignIn::begun(FirstFactor::Local),
+    )
+    .await
 }
 
 /// Insert through the caller's connection so verified identity locks cover issuance.
@@ -589,12 +646,13 @@ pub(super) async fn insert_mfa_bootstrap_session_on(
     connection: &mut PgConnection,
     user_id: Uuid,
     ttl_seconds: i64,
-    first: FirstFactor,
+    sign_in: SignIn,
 ) -> Result<String> {
     // TODO: Draft-only table `user_mfa_bootstrap_sessions` pending migrations.
     let query = r"
-        INSERT INTO user_mfa_bootstrap_sessions (user_id, session_hash, expires_at, local_auth, from_origin)
-        VALUES ($1, $2, clock_timestamp() + ($3 * INTERVAL '1 second'), $4, $5)
+        INSERT INTO user_mfa_bootstrap_sessions (user_id, session_hash, expires_at, local_auth, from_origin, proved_at)
+        VALUES ($1, $2, clock_timestamp() + ($3 * INTERVAL '1 second'), $4, $5,
+                CASE WHEN $6 OR $7 > NOW() THEN NOW() ELSE $7 END)
         ON CONFLICT (session_hash) DO NOTHING
     ";
     let span = tracing::info_span!(
@@ -611,8 +669,10 @@ pub(super) async fn insert_mfa_bootstrap_session_on(
             .bind(user_id)
             .bind(token_hash)
             .bind(ttl_seconds)
-            .bind(first.is_local())
-            .bind(first.is_origin())
+            .bind(sign_in.first.is_local())
+            .bind(sign_in.first.is_origin())
+            .bind(sign_in.proved_at.is_now())
+            .bind(sign_in.proved_at.earlier())
             .execute(&mut *connection)
             .instrument(span.clone())
             .await;
@@ -642,7 +702,7 @@ pub(super) async fn insert_mfa_challenge_session(
         user_id,
         ttl_seconds,
         crate::cli::commands::DEFAULT_MFA_CHALLENGE_MAX_ATTEMPTS,
-        FirstFactor::Local,
+        SignIn::begun(FirstFactor::Local),
     )
     .await
 }
@@ -654,13 +714,14 @@ pub(super) async fn insert_mfa_challenge_session_on(
     user_id: Uuid,
     ttl_seconds: i64,
     max_attempts: i32,
-    first: FirstFactor,
+    sign_in: SignIn,
 ) -> Result<String> {
     // TODO: Draft-only table `user_mfa_challenge_sessions` pending migrations.
     let query = r"
         INSERT INTO user_mfa_challenge_sessions
-            (user_id, session_hash, expires_at, max_attempts, local_auth, from_origin)
-        VALUES ($1, $2, clock_timestamp() + ($3 * INTERVAL '1 second'), $4, $5, $6)
+            (user_id, session_hash, expires_at, max_attempts, local_auth, from_origin, proved_at)
+        VALUES ($1, $2, clock_timestamp() + ($3 * INTERVAL '1 second'), $4, $5, $6,
+                CASE WHEN $7 OR $8 > NOW() THEN NOW() ELSE $8 END)
         ON CONFLICT (session_hash) DO NOTHING
     ";
     let span = tracing::info_span!(
@@ -678,8 +739,10 @@ pub(super) async fn insert_mfa_challenge_session_on(
             .bind(token_hash)
             .bind(ttl_seconds)
             .bind(max_attempts)
-            .bind(first.is_local())
-            .bind(first.is_origin())
+            .bind(sign_in.first.is_local())
+            .bind(sign_in.first.is_origin())
+            .bind(sign_in.proved_at.is_now())
+            .bind(sign_in.proved_at.earlier())
             .execute(&mut *connection)
             .instrument(span.clone())
             .await;
@@ -773,15 +836,16 @@ pub(super) async fn lookup_mfa_challenge_session(
     }))
 }
 
-/// Records a password that was just verified as sign-in and as local proof of this session.
-pub(super) async fn update_session_auth_time<'e>(
+/// Records a password or passkey that was just verified as local proof of this session. It only
+/// confirms the person inside Permesi: for applications nobody signed in, so their times stay.
+pub(super) async fn confirm_local_proof<'e>(
     executor: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
     user_id: Uuid,
     token_hash: &[u8],
 ) -> Result<bool> {
     let query = r"
         UPDATE user_sessions
-        SET auth_time = NOW(), local_auth_at = NOW()
+        SET local_auth_at = NOW()
         WHERE user_id = $1
           AND session_hash = $2
           AND expires_at > NOW()
@@ -799,7 +863,7 @@ pub(super) async fn update_session_auth_time<'e>(
         .fetch_optional(executor)
         .instrument(span)
         .await
-        .context("failed to update session auth time")?;
+        .context("failed to record the local proof")?;
     Ok(row.is_some())
 }
 

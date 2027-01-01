@@ -13,10 +13,11 @@ use super::{
     providers::entry,
     session::extract_session_token,
     session_kind::SessionKind,
-    storage::{FirstFactor, LocalAuth, insert_login_session_on, insert_session_on},
+    storage::{FirstFactor, ProvedAt, SignIn, insert_login_session_on, renew_session_on},
     utils::hash_session_token,
 };
 use axum::http::{HeaderMap, StatusCode};
+use jiff_sqlx::Timestamp;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -274,6 +275,36 @@ impl AuthorityGuard {
             .map(|(local, origin)| FirstFactor::from_markers(local, origin))
     }
 
+    /// The sign-in of the locked limited session, once the caller accepted the factor it waited for. In a
+    /// challenge the account had that factor before, so it is the first proof if a provider came before
+    /// it. A factor that was set up just now proves nothing. A challenge that began with a password of
+    /// unknown time was issued by an older version, and stays unknown.
+    pub(super) async fn sign_in(&mut self) -> Result<SignIn, sqlx::Error> {
+        let first = self.first_factor().await?;
+        let query = match self.kind {
+            SessionKind::Full => return Err(sqlx::Error::RowNotFound),
+            SessionKind::MfaBootstrap => {
+                "SELECT proved_at FROM user_mfa_bootstrap_sessions WHERE user_id=$1 AND session_hash=$2"
+            }
+            SessionKind::MfaChallenge => {
+                "SELECT proved_at FROM user_mfa_challenge_sessions WHERE user_id=$1 AND session_hash=$2"
+            }
+        };
+        let earlier: Option<Timestamp> = sqlx::query_scalar(query)
+            .bind(self.user)
+            .bind(&self.hash)
+            .fetch_one(&mut *self.transaction)
+            .await?;
+        let proved_at = match earlier {
+            Some(at) => ProvedAt::Earlier(at),
+            None if self.kind == SessionKind::MfaChallenge && first != FirstFactor::Local => {
+                ProvedAt::Now
+            }
+            None => ProvedAt::Never,
+        };
+        Ok(SignIn::continued(first, proved_at))
+    }
+
     /// Whether the locked limited session began with the account's own password or passkey.
     pub(super) async fn began_locally(&mut self) -> Result<bool, StatusCode> {
         self.first_factor()
@@ -312,20 +343,6 @@ impl AuthorityGuard {
                 .await?;
         }
         Ok((guard, first))
-    }
-
-    /// Replaces the locked full session. The new one is no more recently confirmed than the old.
-    async fn renew_full(&mut self, ttl_seconds: i64) -> anyhow::Result<String> {
-        let (at, from_origin) = sqlx::query_as(
-            "SELECT local_auth_at,from_origin FROM user_sessions WHERE user_id=$1 AND session_hash=$2",
-        )
-        .bind(self.user)
-        .bind(&self.hash)
-        .fetch_one(&mut *self.transaction)
-        .await?;
-        let user = self.user;
-        let kept = LocalAuth::Kept { at, from_origin };
-        insert_session_on(self.connection(), user, ttl_seconds, kept).await
     }
 
     /// Consumes the exact verified original session; failure rolls back replacement authority.
@@ -406,23 +423,24 @@ async fn lock_session(
 impl AuthorityGuard {
     /// Issues full authority only after the caller verified the factor; consumes the original session.
     /// Completing a login records `attempt` in the same transaction; renewing a full session is
-    /// not a login and records nothing. Returns the session cookie and the one that lets the
+    /// not a login: it records nothing and keeps the times and the end of the old one. Returns the session cookie and the one that lets the
     /// server recognize this browser later.
     pub(crate) async fn issue_full(
         mut self,
         auth: &super::AuthState,
         attempt: super::activity::Attempt<'_>,
     ) -> Result<HeaderMap, StatusCode> {
-        let ttl = auth.config().session_ttl_seconds();
         let user = self.user;
-        let token = if matches!(self.kind, SessionKind::Full) {
-            self.renew_full(ttl).await
+        let (token, ttl) = if matches!(self.kind, SessionKind::Full) {
+            renew_session_on(&mut self.transaction, user, &self.hash).await
         } else {
-            let first = self
-                .first_factor()
+            let sign_in = self
+                .sign_in()
                 .await
                 .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-            insert_login_session_on(self.connection(), user, auth.config(), attempt, first).await
+            insert_login_session_on(self.connection(), user, auth.config(), attempt, sign_in)
+                .await
+                .map(|token| (token, auth.config().session_ttl_seconds()))
         }
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         self.consume_original()

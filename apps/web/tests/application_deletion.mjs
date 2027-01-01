@@ -70,14 +70,14 @@ try {
  await fill('delete-reauth-password','wrong-password');await click('Verify Password');
  await wait("document.querySelector('#delete-reauth-error').innerText.includes('Unable to verify password')");
  const typedPassword="document.querySelector('#delete-reauth-password').value";
- assert.equal(await evaluate(typedPassword),'');assert.equal((await fixture('status')).auth_time,before.auth_time);assert.equal(deletes,attempts);
+ assert.equal(await evaluate(typedPassword),'');assert.equal((await fixture('status')).confirmed_at,before.confirmed_at);assert.equal(deletes,attempts);
  for(const status of [429,503]) {fault=status;await verify();await wait("document.querySelector('#delete-reauth-error').innerText.toLowerCase().includes('try again')");assert.equal(await evaluate(typedPassword),'');assert.equal(deletes,attempts);}
  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});
  await verify();await wait("document.querySelector('#delete-reauth button[type=submit]').disabled");await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape'});assert(await evaluate(`${proof}.open`),'A running check must stay visible');
  // The proof brings the confirmation back with its draft, and deletes nothing.
  await wait(`${dialog}.open&&!${proof}.open`);
  assert.equal(await evaluate("document.querySelector('#delete-application-confirmation').value"),'Deletion browser');assert.equal(deletes,attempts);
- const after=await fixture('status');assert(after.active);assert(after.auth_time>before.auth_time);
+ const after=await fixture('status');assert(after.active);assert(after.confirmed_at>before.confirmed_at);assert.equal(after.auth_time,before.auth_time,'Confirming is no new sign-in');
  assert.equal(await evaluate('document.activeElement.id'),'delete-application-confirmation');assert(await evaluate('document.documentElement.scrollWidth<=390'));
  assert(!await evaluate("Object.values(localStorage).some(v=>v.includes("+JSON.stringify(password)+"))"));
  const enter={key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13};

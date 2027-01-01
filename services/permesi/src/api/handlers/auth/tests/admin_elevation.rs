@@ -694,7 +694,7 @@ async fn elevation_stops_with_the_designation_the_account_or_its_lifetime() -> R
         (
             "UPDATE user_sessions
              SET created_at=NOW()-INTERVAL '2 hours',
-                 auth_time=NOW()-INTERVAL '2 hours', local_auth_at=NOW()-INTERVAL '2 hours',
+                 proved_at=NULL, auth_time=NOW()-INTERVAL '2 hours', local_auth_at=NOW()-INTERVAL '2 hours',
                  expires_at=NOW()-INTERVAL '1 millisecond'
              WHERE user_id=$1",
             StatusCode::UNAUTHORIZED,
@@ -833,7 +833,7 @@ async fn grant_statement_stands_on_its_own_checks() -> Result<()> {
     for change in [
         "UPDATE user_sessions
          SET created_at=NOW()-INTERVAL '2 hours',
-             auth_time=NOW()-INTERVAL '2 hours', local_auth_at=NOW()-INTERVAL '2 hours',
+             proved_at=NULL, auth_time=NOW()-INTERVAL '2 hours', local_auth_at=NOW()-INTERVAL '2 hours',
              expires_at=NOW()-INTERVAL '1 millisecond'
          WHERE user_id=$1",
         "UPDATE users SET status='disabled' WHERE id=$1",

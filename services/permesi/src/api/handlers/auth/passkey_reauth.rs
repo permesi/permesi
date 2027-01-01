@@ -22,7 +22,7 @@ use super::{
     passkeys::record_passkey_use,
     principal::require_auth,
     rate_limit::RateLimitAction,
-    storage::update_session_auth_time,
+    storage::confirm_local_proof,
     types::{OperatorPasskeyRequest, OperatorPasskeyStartResponse},
     utils::Client,
 };
@@ -165,7 +165,7 @@ pub async fn passkey_reauth_finish(
         )
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        match update_session_auth_time(guard.connection(), user, &session).await {
+        match confirm_local_proof(guard.connection(), user, &session).await {
             Ok(true) => {}
             Ok(false) => return Err(StatusCode::UNAUTHORIZED),
             Err(err) => {

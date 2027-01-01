@@ -725,7 +725,7 @@ mod tests {
             format!("__Host-permesi_session={token}").parse()?,
         );
         let auth = AppState::for_tests(pool.clone())?.auth;
-        sqlx::query("UPDATE user_sessions SET created_at=NOW()-INTERVAL '1 hour',auth_time=NOW()-INTERVAL '1 hour', local_auth_at=NOW()-INTERVAL '1 hour'")
+        sqlx::query("UPDATE user_sessions SET created_at=NOW()-INTERVAL '1 hour',proved_at=NULL, auth_time=NOW()-INTERVAL '1 hour', local_auth_at=NOW()-INTERVAL '1 hour'")
             .execute(&admin)
             .await?;
         Ok(StaleAdmin {

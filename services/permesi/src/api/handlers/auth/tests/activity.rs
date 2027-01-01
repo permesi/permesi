@@ -9,7 +9,7 @@ use crate::api::handlers::auth::{
     },
     hash_session_token,
     storage::{
-        FirstFactor, delete_full_session, insert_login_session_on,
+        FirstFactor, SignIn, delete_full_session, insert_login_session_on,
         rotate_password_and_clear_sessions_on,
     },
 };
@@ -173,7 +173,7 @@ async fn login_without_a_stored_record_is_not_issued() -> Result<()> {
             user,
             &super::five_minutes(),
             attempt(&Client::default()),
-            FirstFactor::Local
+            SignIn::begun(FirstFactor::Local)
         )
         .await
         .is_err()

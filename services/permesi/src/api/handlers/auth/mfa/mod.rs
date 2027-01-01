@@ -819,8 +819,9 @@ pub async fn mfa_recovery(
         .await;
     }
 
-    // Read before the challenge is deleted: a recovery code proves no password or passkey.
-    let Ok(first) = guard.first_factor().await else {
+    // Read before the challenge is deleted: a recovery code proves no password or passkey, but it
+    // proves the person, unless a password did before.
+    let Ok(sign_in) = guard.sign_in().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     if let Err(err) = storage::upsert_mfa_state(
@@ -900,7 +901,7 @@ pub async fn mfa_recovery(
         guard.connection(),
         principal.user_id,
         auth_state.mfa().bootstrap_session_ttl_seconds(),
-        first,
+        sign_in,
     )
     .await
     {

@@ -21,7 +21,7 @@ use crate::api::handlers::{
         mfa::{self, MfaState},
         session::session_cookie_with_ttl,
         storage::{
-            FirstFactor, insert_login_session_on, insert_mfa_bootstrap_session_on,
+            FirstFactor, SignIn, insert_login_session_on, insert_mfa_bootstrap_session_on,
             insert_mfa_challenge_session_on,
         },
         utils::Client,
@@ -498,7 +498,7 @@ async fn create_session_token(
     user_id: Uuid,
     mfa_state: MfaState,
     attempt: Attempt<'_>,
-    first: FirstFactor,
+    sign_in: SignIn,
 ) -> Result<(String, i64), HandlerError> {
     if !matches!(mfa_state, MfaState::Disabled) {
         activity::second_factor_required(connection, user_id, attempt)
@@ -517,7 +517,7 @@ async fn create_session_token(
             activity::sessions_ended(connection, user_id, cause, ended, attempt.client()).await;
             let ttl = auth_state.mfa().bootstrap_session_ttl_seconds();
             (
-                insert_mfa_bootstrap_session_on(connection, user_id, ttl, first).await,
+                insert_mfa_bootstrap_session_on(connection, user_id, ttl, sign_in).await,
                 ttl,
             )
         }
@@ -529,7 +529,7 @@ async fn create_session_token(
                     user_id,
                     ttl,
                     auth_state.config().mfa_challenge_max_attempts(),
-                    first,
+                    sign_in,
                 )
                 .await,
                 ttl,
@@ -538,7 +538,7 @@ async fn create_session_token(
         MfaState::Disabled => {
             let ttl = auth_state.config().session_ttl_seconds();
             (
-                insert_login_session_on(connection, user_id, auth_state.config(), attempt, first)
+                insert_login_session_on(connection, user_id, auth_state.config(), attempt, sign_in)
                     .await,
                 ttl,
             )
@@ -570,7 +570,12 @@ pub(super) async fn issue_session_for_user(
         };
 
     let (token, ttl_seconds) = match create_session_token(
-        &mut guard, auth_state, user_id, mfa_state, attempt, first,
+        &mut guard,
+        auth_state,
+        user_id,
+        mfa_state,
+        attempt,
+        SignIn::begun(first),
     )
     .await
     {

@@ -93,8 +93,13 @@ async fn password_rotation_after_concurrent_elevation_revokes_new_authority() ->
             tokio::task::yield_now().await;
         }
     }).await??;
-    let full =
-        storage::insert_session_on(guard.connection(), user, 300, storage::LocalAuth::Now).await?;
+    let full = storage::insert_session_on(
+        guard.connection(),
+        user,
+        300,
+        storage::SignIn::begun(storage::FirstFactor::Local),
+    )
+    .await?;
     guard.consume_original().await?;
     guard.commit().await?;
     assert!(rotation.await??);
@@ -123,7 +128,13 @@ async fn mfa_authority_consumes_exact_original_and_rolls_back_failed_issuance() 
     let mut guard = AuthorityGuard::acquire(&db.pool, &headers(&a)?, user, Policy::Challenge, 1000)
         .await
         .map_err(|_| anyhow!("challenge guard"))?;
-    storage::insert_session_on(guard.connection(), user, 300, storage::LocalAuth::Now).await?;
+    storage::insert_session_on(
+        guard.connection(),
+        user,
+        300,
+        storage::SignIn::begun(storage::FirstFactor::Local),
+    )
+    .await?;
     guard.consume_original().await?;
     drop(guard); // canceled/failed factor-state transaction cannot publish authority
     assert_eq!(
@@ -265,7 +276,7 @@ async fn factor_enrollment_rejects_stale_full_session_but_keeps_bootstrap_path()
         None,
     )
     .await?;
-    sqlx::query("UPDATE user_sessions SET created_at=statement_timestamp()-INTERVAL '11 minutes', auth_time=statement_timestamp()-INTERVAL '11 minutes', local_auth_at=statement_timestamp()-INTERVAL '11 minutes' WHERE user_id=$1")
+    sqlx::query("UPDATE user_sessions SET created_at=statement_timestamp()-INTERVAL '11 minutes', proved_at=NULL, auth_time=statement_timestamp()-INTERVAL '11 minutes', local_auth_at=statement_timestamp()-INTERVAL '11 minutes' WHERE user_id=$1")
         .bind(user)
         .execute(&db.pool)
         .await?;

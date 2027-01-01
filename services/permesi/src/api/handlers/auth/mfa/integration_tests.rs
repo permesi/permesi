@@ -470,7 +470,7 @@ async fn mfa_totp_enroll_start_rejects_stale_full_session() -> Result<()> {
     let token = insert_session(&ctx.pool, user).await?;
     let session_hash = hash_session_token(&token);
     sqlx::query(
-        "UPDATE user_sessions SET created_at=statement_timestamp()-INTERVAL '11 minutes', auth_time=statement_timestamp()-INTERVAL '11 minutes', local_auth_at=statement_timestamp()-INTERVAL '11 minutes' WHERE session_hash=$1",
+        "UPDATE user_sessions SET created_at=statement_timestamp()-INTERVAL '11 minutes', proved_at=NULL, auth_time=statement_timestamp()-INTERVAL '11 minutes', local_auth_at=statement_timestamp()-INTERVAL '11 minutes' WHERE session_hash=$1",
     )
     .bind(&session_hash)
     .execute(&ctx.pool)

@@ -488,7 +488,7 @@ async fn first_passkey_needs_the_session_that_just_began() -> Result<()> {
     // An address that this instance delivers mail to.
     let about = json!({"email":"alice@example.com","email_verified":true,"hd":"example.com"});
     let (alice, old) = lab.enters(ALICE, &about).await?;
-    lab.run("UPDATE user_sessions SET created_at=NOW()-INTERVAL '11 minutes',auth_time=NOW()-INTERVAL '11 minutes' WHERE local_auth_at IS NULL")
+    lab.run("UPDATE user_sessions SET created_at=NOW()-INTERVAL '11 minutes',proved_at=NULL, auth_time=NOW()-INTERVAL '11 minutes' WHERE local_auth_at IS NULL")
         .await?;
     let (_, new) = lab.enters(ALICE, &about).await?;
     let first = |session: String| {

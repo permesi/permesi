@@ -105,9 +105,9 @@ impl Fixture {
     }
 
     /// Captures server authentication time without exposing session hashes or passwords.
-    async fn auth_time(&self) -> Result<i64> {
+    async fn confirmed_at(&self) -> Result<i64> {
         Ok(sqlx::query_scalar(
-            "SELECT EXTRACT(EPOCH FROM auth_time)::bigint FROM user_sessions WHERE session_hash=$1",
+            "SELECT EXTRACT(EPOCH FROM local_auth_at)::bigint FROM user_sessions WHERE session_hash=$1",
         )
         .bind(hash_session_token(&self.token))
         .fetch_one(&self.db.pool)
@@ -244,7 +244,7 @@ async fn application_deletion_requires_real_proof_and_a_separate_request() -> Re
     let Some(f) = Fixture::new().await? else {
         return Ok(());
     };
-    let before = f.auth_time().await?;
+    let before = f.confirmed_at().await?;
     let blocked = call(&f.router, &f.token, &f.admission, "DELETE", &f.path(), None).await?;
     assert_eq!(blocked.0, StatusCode::UNAUTHORIZED);
     assert_eq!(
@@ -256,10 +256,10 @@ async fn application_deletion_requires_real_proof_and_a_separate_request() -> Re
         "reauthentication_required"
     );
     assert!(!f.proof("wrong-password").await?);
-    assert_eq!(f.auth_time().await?, before);
+    assert_eq!(f.confirmed_at().await?, before);
     assert!(f.proof(&f.password).await?);
     assert_eq!(
-        f.auth_time().await?,
+        f.confirmed_at().await?,
         before,
         "Foreign-session proof must not refresh the operator"
     );
@@ -277,7 +277,7 @@ async fn application_deletion_requires_real_proof_and_a_separate_request() -> Re
         .0,
         StatusCode::NO_CONTENT
     );
-    assert!(f.auth_time().await? > before);
+    assert!(f.confirmed_at().await? > before);
     assert_eq!(
         call(
             &f.router,
@@ -320,7 +320,7 @@ async fn control(
     let result: Result<Value> = async {
         match value.get("action").and_then(Value::as_str) {
             Some("stale") => {
-                sqlx::query("UPDATE user_sessions SET created_at=NOW()-INTERVAL '20 minutes',auth_time=NOW()-INTERVAL '20 minutes', local_auth_at=NOW()-INTERVAL '20 minutes' WHERE user_id=$1").bind(c.user).execute(&c.pool).await?;
+                sqlx::query("UPDATE user_sessions SET created_at=NOW()-INTERVAL '20 minutes',proved_at=NULL, auth_time=NOW()-INTERVAL '20 minutes', local_auth_at=NOW()-INTERVAL '20 minutes' WHERE user_id=$1").bind(c.user).execute(&c.pool).await?;
             }
             Some("operator_lost") => {
                 sqlx::query("UPDATE platform_operators SET enabled=false WHERE user_id=$1").bind(c.user).execute(&c.pool).await?;
@@ -332,8 +332,8 @@ async fn control(
             _ => anyhow::bail!("Unknown fixture control"),
         }
         let active: bool = sqlx::query_scalar("SELECT deleted_at IS NULL FROM applications WHERE id=$1").bind(c.application).fetch_one(&c.pool).await?;
-        let auth_time: i64 = sqlx::query_scalar("SELECT EXTRACT(EPOCH FROM auth_time)::bigint FROM user_sessions WHERE user_id=$1 LIMIT 1").bind(c.user).fetch_one(&c.pool).await?;
-        Ok(json!({"active":active,"auth_time":auth_time}))
+        let (auth_time, confirmed_at): (i64, i64) = sqlx::query_as("SELECT EXTRACT(EPOCH FROM auth_time)::bigint,EXTRACT(EPOCH FROM local_auth_at)::bigint FROM user_sessions WHERE user_id=$1 LIMIT 1").bind(c.user).fetch_one(&c.pool).await?;
+        Ok(json!({"active":active,"auth_time":auth_time,"confirmed_at":confirmed_at}))
     }.await;
     result
         .map(axum::Json)
