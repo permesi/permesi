@@ -453,6 +453,9 @@ sudo -u postgres psql -X -U openbao_permesi -d permesi -f "$SQL/<script>"
 **On Kubernetes**, OpenBao can also issue a login for the database of Permesi, as follows. After a restore it works
 only if the backup was made after `separate_owner.sql`.
 
+An older version is a risk of its own for applications that [ask for a new sign-in](docs/step-up.md#older-versions). It starts on
+the new schema, but gives them a time that is no proof. Never let one run beside the new version, not even for a moment.
+
 #### Upgrade with a login that OpenBao issues
 
 The tables of Permesi can belong to a role of their own, for which OpenBao issues a login that lasts 15

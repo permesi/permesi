@@ -45,8 +45,8 @@ with `max_age` and got a code, it is there. Access tokens and `/introspect` don'
 ## What the person sees
 
 The sign-in page names your application and the reason, and has a way back to it. Whoever goes back leaves with
-`login_required`; nobody is signed out for that. After the new sign-in the old session of that browser ends. Other devices stay
-signed in. Somebody else can sign in, too, so check `sub`.
+`login_required`; nobody is signed out for that. After the new sign-in the old session of that browser ends, and with it open admin
+pages. Other devices stay signed in. Somebody else can sign in, too, so check `sub`.
 
 A sign-in counts for the requests that were waiting for it. Opening the same `/authorize` address later is a new request and
 asks again.
@@ -65,3 +65,17 @@ Permesi shows a page of its own instead of another redirect, so nobody is sent r
 The counter `permesi_oauth_sign_in_demands_total` shows how often applications ask; see [metrics](metrics.md). The log names the client.
 
 Permesi can't ask for a certain kind of sign-in yet: `acr_values` is refused, and no token says how somebody signed in.
+
+## Older versions
+
+Only a version that knows `prompt=login` and `max_age` writes an `auth_time` you can rely on. An older one writes the time of its
+session: confirming a password in the console moves it, and a provider alone is enough. It also exchanges codes of the new version,
+and then puts its own, later time into the ID token. Your check in step 2 would accept it.
+
+- **Never run an older server beside the new one.** [The upgrade](../SETUP.md#upgrading-the-database) stops every replica first. Don't
+  replace them one by one. Let applications ask only after every replica is new.
+- **Going back to the older version takes the protection away.** It refuses both parameters with `invalid_request`, so an
+  application that always sends them can't sign anybody in. One that leaves them out to get going again must not trust `auth_time`.
+  Turn off in your application whatever needs a new sign-in before you go back. Going back needs the backup from before the
+  upgrade, which ends every sign-in since.
+- **After you upgrade again,** sessions that the older version issued have no known time and ask once more.
