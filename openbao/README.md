@@ -141,8 +141,9 @@ versions or more there, because the previous one still signs for a moment after 
 run the script only after the new version signs.
 
 The keys `totp` and `identity-providers` encrypt stored secrets, which need the old versions. The script refuses them.
-An RSA key can sign or encrypt, and OpenBao doesn't say which. So the script trims one with another name than
-`oidc-signing` only with `OPENBAO_TRANSIT_SIGNING_ONLY=true`. Set that only if nothing was ever encrypted with the key.
+An RSA key can sign or encrypt, and OpenBao doesn't say which. So the script trims one only with
+`OPENBAO_TRANSIT_SIGNING_ONLY=true`. Set that for `oidc-signing` of Permesi, which only signs, and for another RSA key only
+if nothing was ever encrypted with it.
 
 The script never lowers a minimum version, so versions that somebody [withdrew](../docs/ending-access.md#if-the-signing-key-leaks) stay withdrawn.
 Before you withdraw versions, stop its schedule and wait until no run is left: one that runs at the same moment could

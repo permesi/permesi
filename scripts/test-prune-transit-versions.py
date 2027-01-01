@@ -56,6 +56,7 @@ class PruneTests(unittest.TestCase):
                     "PATH": f"{folder}:{os.environ['PATH']}",
                     "STATE": str(state),
                     "OPENBAO_TRANSIT_KEY": "oidc-signing",
+                    "OPENBAO_TRANSIT_SIGNING_ONLY": "true",
                 } | env,
                 capture_output=True,
                 text=True,
@@ -102,16 +103,12 @@ class PruneTests(unittest.TestCase):
     def test_keys_that_encrypt_keep_every_version(self):
         self.assertEqual(self.prune(6, kind="aes256-gcm96"), (1, 1, 0, 0))
 
-    def test_rsa_key_of_unknown_use_keeps_every_version(self):
-        other = {"OPENBAO_TRANSIT_KEY": "documents"}
+    def test_unconfirmed_rsa_key_keeps_every_version(self):
         for confirmed in ("", "false", "yes"):
             with self.subTest(confirmed=confirmed):
                 self.assertEqual(
-                    self.prune(6, OPENBAO_TRANSIT_SIGNING_ONLY=confirmed, **other), (1, 1, 0, 0)
+                    self.prune(6, OPENBAO_TRANSIT_SIGNING_ONLY=confirmed), (1, 1, 0, 0)
                 )
-        self.assertEqual(
-            self.prune(6, OPENBAO_TRANSIT_SIGNING_ONLY="true", **other), (0, 5, 5, 5)
-        )
 
     def test_unreadable_key_changes_nothing(self):
         self.assertEqual(self.prune(None), (1, 1, 0, 0))

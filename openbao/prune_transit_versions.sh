@@ -67,7 +67,7 @@ case "$type" in
 ed25519 | ecdsa-*) ;;
 rsa-*)
     # OpenBao encrypts with RSA keys as well, and doesn't say what a key was used for.
-    if [ "$OPENBAO_TRANSIT_KEY" != oidc-signing ] && [ "$OPENBAO_TRANSIT_SIGNING_ONLY" != true ]; then
+    if [ "$OPENBAO_TRANSIT_SIGNING_ONLY" != true ]; then
         echo "${key_path} may encrypt stored data, which needs its old versions. Set OPENBAO_TRANSIT_SIGNING_ONLY=true if it only signs." >&2
         exit 1
     fi

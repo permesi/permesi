@@ -85,7 +85,8 @@ libraries support.
 
 1. The change that ends access writes a message in the same transaction: everything about a person or an
    application in the table above. `/revoke` and reuse concern a single sign-in, and after a scope is deleted
-   from the application its people still have access, so these send none.
+   from the application its people still have access, so these send none. After a change of a rule, the messages
+   follow as the sessions are removed, 1,000 accounts at a time.
 2. Within a few seconds, Permesi sends `POST` with the form field `logout_token` to your address.
 3. Check the token like an ID token: signature, `iss`, `aud` (your client ID), `iat` and `exp`. Its header has
    `typ` `logout+jwt`, `events` contains `http://schemas.openid.net/event/backchannel-logout`, and there is no

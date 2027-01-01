@@ -29,8 +29,8 @@ What changed
   [the steps after a leak](docs/ending-access.md#if-the-signing-key-leaks) again: set both minimums, then sign everybody out. For the key of Genesis
   the script now needs `OPENBAO_TRANSIT_VERSION_IN_USE`, so that it never deletes the version that signs.
 - The same script refuses a wrong number in `OPENBAO_TRANSIT_KEEP_VERSIONS` instead of going on with 2. It also refuses an
-  RSA key with another name than `oidc-signing`, because such a key may encrypt stored data.
-  `OPENBAO_TRANSIT_SIGNING_ONLY=true` confirms that it only signs.
+  RSA key until `OPENBAO_TRANSIT_SIGNING_ONLY=true` confirms that it only signs, because an RSA key may encrypt stored data.
+  Set it for `oidc-signing`.
 - A new client secret is no longer shown again when you leave the console with its window open and use the Back button of
   the browser.
 - A question in the console, such as "Lower a request limit?", no longer opens again after it was answered. It could block
