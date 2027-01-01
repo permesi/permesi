@@ -587,17 +587,21 @@ async fn touch_client(tx: &mut Transaction<'_, Postgres>, client_id: Uuid) -> Re
     Ok(())
 }
 
-/// Puts the columns of a [`ScopeRecord`] between two parts of a statement about `oauth_scopes`.
+/// Puts the columns of a [`ScopeRecord`] between two parts of a statement about `oauth_scopes` of
+/// the application `$1`. Who has a scope is read once for the whole list: an application can have
+/// thousands of machines, and looking through them for each scope took seconds.
+/// `DISTINCT` keeps the result small enough for the database to do that.
 macro_rules! with_scope_columns {
     ($before:literal, $after:literal) => {
         concat!(
             $before,
             " oauth_scopes.*,
-             EXISTS (SELECT 1 FROM oauth_client_scopes cs JOIN oauth_clients c ON c.id = cs.client_id
-                 WHERE cs.scope_id = oauth_scopes.id AND c.deleted_at IS NULL) AS used_by_clients,
-             EXISTS (SELECT 1 FROM application_machine_scopes ms
+             id IN (SELECT DISTINCT cs.scope_id FROM oauth_client_scopes cs
+                 JOIN oauth_clients c ON c.id = cs.client_id
+                 WHERE c.application_id = $1 AND c.deleted_at IS NULL) AS used_by_clients,
+             id IN (SELECT DISTINCT ms.scope_id FROM application_machine_scopes ms
                  JOIN application_machines m ON m.id = ms.machine_id
-                 WHERE ms.scope_id = oauth_scopes.id AND m.deleted_at IS NULL) AS used_by_machines ",
+                 WHERE ms.application_id = $1 AND m.deleted_at IS NULL) AS used_by_machines ",
             $after
         )
     };
