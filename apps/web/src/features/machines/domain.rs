@@ -14,10 +14,13 @@ const ID_LENGTH: usize = 36;
 /// What one request for a token may ask for; the server refuses more. A machine can have more.
 const MAX_TOKEN_SCOPES: usize = 64;
 const MAX_TOKEN_SCOPE_BYTES: usize = 4096;
+/// What `/token` reads of one request, unless the setting of the server differs.
+const MAX_FORM_BYTES: usize = 8192;
 /// Envoy Gateway refuses a policy that names more.
 const MAX_ENVOY_SCOPES: usize = 16;
 
 const TOO_MANY_FOR_TOKEN: &str = "This machine has more permissions than one token can have, which is 64 with names of 4,096 characters together, so let the program ask only for those that it needs.";
+const TOO_LONG_FOR_FORM: &str = "The names of this machine's permissions make a request longer than the 8,192 bytes that Permesi reads, so let the program ask only for those that it needs.";
 const UNUSABLE_IN_VMAGENT: &str = "This machine has a permission with ; or %{ in its name, which vmagent reads as something else, so let vmagent ask only for the other permissions that it needs.";
 const TOO_MANY_FOR_ENVOY: &str = "This machine has more than the 16 permissions that a policy can name, so name only those that your route needs.";
 
@@ -237,6 +240,18 @@ impl Setup {
         let scope = self.scopes.join(" ");
         if self.scopes.len() > MAX_TOKEN_SCOPES || scope.len() > MAX_TOKEN_SCOPE_BYTES {
             return Err(TOO_MANY_FOR_TOKEN);
+        }
+        // In a form every other character takes three bytes, in curl also a space.
+        let encoded: usize = scope
+            .bytes()
+            .map(|byte| match byte {
+                b'-' | b'.' | b'_' | b'~' => 1,
+                _ if byte.is_ascii_alphanumeric() => 1,
+                _ => 3,
+            })
+            .sum();
+        if "grant_type=client_credentials&scope=".len() + encoded > MAX_FORM_BYTES {
+            return Err(TOO_LONG_FOR_FORM);
         }
         Ok(scope)
     }

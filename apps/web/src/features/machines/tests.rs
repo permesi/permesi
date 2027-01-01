@@ -187,6 +187,23 @@ fn machine_setup_shows_no_text_that_fails() {
     }
     assert!(many(16, 3).envoy().is_ok());
     assert_eq!(many(17, 3).envoy(), Err(TOO_MANY_FOR_ENVOY));
+    // 30 names of 128, in which all but the letters take three bytes, and 29 spaces. Together with
+    // the 36 bytes before them, 8,192 is the most.
+    let special = |letters: usize| {
+        let mut setup = many(30, 3);
+        let mut letters = letters;
+        for name in &mut setup.scopes {
+            let plain = letters.min(127);
+            letters -= plain;
+            *name = format!("{}:{}", "a".repeat(plain), "$".repeat(127 - plain));
+        }
+        setup
+    };
+    let bytes = |letters: usize| 36 + 30 * 128 * 3 - 2 * letters + 29 * 3;
+    assert_eq!((bytes(1725), bytes(1726)), (8193, 8191));
+    assert!(special(1726).curl().is_ok() && special(1726).vmagent().is_ok());
+    assert_eq!(special(1725).curl(), Err(TOO_LONG_FOR_FORM));
+    assert_eq!(special(1725).vmagent(), Err(TOO_LONG_FOR_FORM));
     for name in ["a:b;c", "a:%{HOME}"] {
         let setup = setup(&["metrics:write", name]);
         assert_eq!(setup.vmagent(), Err(UNUSABLE_IN_VMAGENT));
