@@ -84,23 +84,25 @@ run() {
   if [[ $mode == agents ]]; then
     extra=(-v "$fixture:/fixture:ro,z" --add-host openbao.example.invalid:127.0.0.1)
   fi
+  # A mirror of the distribution can fail for a moment. The log is shown only if the test fails.
+  local prepare="for attempt in 1 2 3; do { $before; } && break; [[ \$attempt != 3 ]] || { echo 'FAILED: preparing the system' >&2; exit 1; }; sleep 5; done; "
   for attempt in 1 2 3; do
     "$tool" pull --quiet "$image" >/dev/null && break
     [[ "$attempt" != 3 ]] || return 1
     sleep 5
   done
-  log="$("$tool" run --rm -v "$packages:/packages:ro,z" "${extra[@]}" "$image" bash -c "{ $before; } || exit 1; $check" test "$kind" "$mode" 2>&1)" ||
+  log="$("$tool" run --rm -v "$packages:/packages:ro,z" "${extra[@]}" "$image" bash -c "$prepare$check" test "$kind" "$mode" 2>&1)" ||
     { printf '== %s\n%s\n' "$image" "$log" >&2; return 1; }
   echo "ok: $image$([[ "$log" != *"units with systemd"* ]] || echo ", with systemd")"
 }
 jobs=()
-run deb docker.io/library/debian:13 'apt-get update -qq && apt-get install -qq -y systemd openssl curl >/dev/null 2>&1' agents & jobs+=($!)
+run deb docker.io/library/debian:13 'apt-get update -qq && apt-get install -qq -y systemd openssl curl' agents & jobs+=($!)
 run deb docker.io/library/debian:12 : & jobs+=($!)
 run deb docker.io/library/ubuntu:24.04 : & jobs+=($!)
-run rpm docker.io/library/fedora:latest 'dnf install -q -y systemd util-linux >/dev/null 2>&1' & jobs+=($!)
+run rpm docker.io/library/fedora:latest 'dnf install -q -y systemd util-linux' & jobs+=($!)
 # Rocky Linux stands for Red Hat Enterprise Linux of the same version.
-run rpm docker.io/library/rockylinux:9 'dnf install -q -y systemd >/dev/null 2>&1' & jobs+=($!)
-run rpm docker.io/rockylinux/rockylinux:10 'dnf install -q -y systemd util-linux >/dev/null 2>&1' & jobs+=($!)
+run rpm docker.io/library/rockylinux:9 'dnf install -q -y systemd' & jobs+=($!)
+run rpm docker.io/rockylinux/rockylinux:10 'dnf install -q -y systemd util-linux' & jobs+=($!)
 failed=0
 for job in "${jobs[@]}"; do wait "$job" || failed=1; done
 exit "$failed"
