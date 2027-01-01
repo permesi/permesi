@@ -56,6 +56,12 @@ unused, while a later issuance failure leaves the committed attempt consumed. Th
 not a total HTTP/network deadline. Revoked or expired sessions reject authority; a foreign
 key race during pending insertion still returns generic 503 without issuing authority.
 
+This deadline doesn't end a commit that waits for a standby. With synchronous replication (`synchronous_standby_names`)
+a sign-in can therefore take longer and still succeed, even if the HTTP answer was an error or got lost. Then the
+session exists, but the browser never got its cookie, and a complete sign-in has ended the session the browser
+had before. The person signs in again. Nobody can use the session without its cookie; a full one is listed under
+**Security** until it expires or is ended there, a limited one ends by itself.
+
 Finish uses `DELETE ... RETURNING` to consume exactly one attempt before verifying
 the proof. Expired, tampered, replayed and wrong-purpose/session attempts return 401
 without issuing authority. A well-formed wrong password proof also consumes the
