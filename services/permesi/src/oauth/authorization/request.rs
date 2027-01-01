@@ -106,17 +106,16 @@ impl AuthorizationInput {
             .and_then(|s| Uuid::parse_str(s).ok())
             .ok_or_else(|| Error::protocol(ProtocolError::InvalidRequest))?;
         let context = super::storage::lock_client(tx, public_id).await?;
+        // Parsed first: PostgreSQL has no text with a NUL, so it can't even look for such an address.
         let redirect = self
             .redirect_uri
-            .as_deref()
-            .filter(|uri| uri.len() <= 2048)
+            .clone()
+            .and_then(|uri| RedirectUri::parse(uri, context.client_type).ok())
             .ok_or_else(|| Error::protocol(ProtocolError::InvalidRequest))?;
-        let trusted = super::storage::registered_redirect(tx, &context, redirect).await?;
+        let trusted = super::storage::registered_redirect(tx, &context, redirect.as_str()).await?;
         if !trusted {
             return Err(Error::protocol(ProtocolError::InvalidRequest));
         }
-        let redirect = RedirectUri::parse(redirect.to_owned(), context.client_type)
-            .map_err(|_| Error::protocol(ProtocolError::InvalidRequest))?;
         let result = self.validate_protocol(tx, context, redirect.clone()).await;
         result.map_err(|error| error.with_redirect(redirect, self.state.clone()))
     }

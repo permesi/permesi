@@ -483,6 +483,35 @@ async fn authorize_redirects_match_exactly_and_untrusted_errors_never_redirect()
     Ok(())
 }
 
+/// PostgreSQL has no text with a NUL. Such a value is the fault of the request, not an outage.
+#[tokio::test]
+async fn authorize_refuses_a_nul_in_every_parameter() -> Result<()> {
+    let f = Fixture::new().await?;
+    for name in ["client_id", "redirect_uri", "state"] {
+        refusal_page(
+            &f.start(&[(name, Some("https://client.test/\0".into()))])
+                .await?,
+        );
+    }
+    for name in [
+        "response_type",
+        "scope",
+        "code_challenge",
+        "code_challenge_method",
+        "nonce",
+        "prompt",
+        "response_mode",
+    ] {
+        let reply = f.start(&[(name, Some("openid\0".into()))]).await?;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER, "{name}");
+        parameter(reply.location.as_deref().context("redirect")?, "error")?;
+    }
+    // An unknown provider is ignored, as without a NUL.
+    let page = f.start(&[("provider", Some("google\0".into()))]).await?;
+    assert_eq!(page.status, StatusCode::OK);
+    Ok(())
+}
+
 /// The metadata says that `claims` isn't supported, and a program that sends it nevertheless can
 /// sign somebody in. It gets what it would get without it.
 #[tokio::test]

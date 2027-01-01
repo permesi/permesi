@@ -247,7 +247,11 @@ fn grant_request(
             }
             Ok(TokenRequest::Code(CodeRequest {
                 code: take(fields, "code")?.into(),
-                redirect_uri: take(fields, "redirect_uri")?,
+                // PostgreSQL has no text with a NUL, so it can't compare such an address.
+                redirect_uri: take(fields, "redirect_uri")
+                    .ok()
+                    .filter(|uri| !uri.contains('\0'))
+                    .ok_or(TokenError::InvalidRequest)?,
                 verifier: take(fields, "code_verifier")?.into(),
             }))
         }

@@ -150,3 +150,36 @@ async fn machine_secret_in_form_is_refused_from_memory() -> Result<()> {
     assert_eq!(attempts(&t, "token_exchange").await?, 1);
     Ok(())
 }
+
+/// PostgreSQL has no text with a NUL. Such a field is the fault of the request, not an outage, and
+/// costs the code nothing.
+#[tokio::test]
+async fn token_form_with_a_nul_is_the_fault_of_the_request() -> Result<()> {
+    let t = TokenFixture::new().await?;
+    let app = crate::api::build_router(&t.f.state, crate::api::test_http_limits()?)?;
+    let code = t.f.issue().await?;
+    let client = t.f.client.to_string();
+    let exchange = fields(&code, &client, REDIRECT, VERIFIER);
+    let refresh = [
+        ("grant_type", "refresh_token"),
+        ("client_id", client.as_str()),
+        ("refresh_token", "unknown"),
+        ("scope", "openid"),
+    ];
+    for form in [&exchange[..], &refresh[..]] {
+        for broken in 0..form.len() {
+            let mut body = url::form_urlencoded::Serializer::new(String::new());
+            for (index, (name, value)) in form.iter().enumerate() {
+                let nul = if index == broken { "\0" } else { "" };
+                body.append_pair(name, &format!("{value}{nul}"));
+            }
+            let body = body.finish();
+            let (status, answer) = send(&app, &body).await?;
+            ensure!(status.is_client_error(), "{body}: {status} {answer}");
+        }
+    }
+    let mut body = url::form_urlencoded::Serializer::new(String::new());
+    body.extend_pairs(exchange);
+    assert_eq!(send(&app, &body.finish()).await?.0, StatusCode::OK);
+    Ok(())
+}
