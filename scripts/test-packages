@@ -11,6 +11,11 @@ set -euo pipefail
 [[ $# == 1 ]] || { echo "usage: $0 <directory with packages>" >&2; exit 2; }
 packages="$(realpath "$1")"
 tool="${CONTAINER_TOOL:-podman}"
+agent_test="$(realpath "$(dirname "$0")/test-packaged-agents")"
+fixture="$(mktemp -d)"
+trap 'rm -rf "$fixture"' EXIT
+"$tool" run --rm --entrypoint /bin/cat docker.io/openbao/openbao:2.7.4 /usr/bin/bao > "$fixture/bao"
+cp "$agent_test" "$fixture/test"
 
 # shellcheck disable=SC2016 # expanded inside the containers
 check='
@@ -44,6 +49,10 @@ for service in permesi genesis; do
     test -s "/usr/share/doc/$service/$file" || test -e /etc/dpkg/dpkg.cfg.d/excludes || fail "$file is missing"
   done
 done
+if [[ $2 == agents ]]; then
+  command install -m 755 /fixture/bao /usr/bin/bao
+  bash /fixture/test
+fi
 for service in permesi genesis; do
   if command -v systemctl >/dev/null; then
     link="/etc/systemd/system/multi-user.target.wants/$service.service"
@@ -57,8 +66,8 @@ for service in permesi genesis; do
 done
 if command -v systemctl >/dev/null; then
   echo "checking the units with systemd"
-  touch /usr/bin/bao; chmod 755 /usr/bin/bao
-  systemd-analyze verify permesi.service genesis.service
+  if [[ $2 != agents ]]; then touch /usr/bin/bao; chmod 755 /usr/bin/bao; fi
+  systemd-analyze verify permesi.service genesis.service openbao-agent-{permesi,genesis}.service
 fi
 for service in permesi genesis; do
   remove "$service"
@@ -70,18 +79,22 @@ done
 '
 # With systemd: Fedora and Rocky by an extra package, the others test the files alone.
 run() {
-  local kind="$1" image="$2" before="$3" log attempt
+  local kind="$1" image="$2" before="$3" mode="${4:-install}" log attempt
+  local -a extra=()
+  if [[ $mode == agents ]]; then
+    extra=(-v "$fixture:/fixture:ro,z" --add-host openbao.example.invalid:127.0.0.1)
+  fi
   for attempt in 1 2 3; do
     "$tool" pull --quiet "$image" >/dev/null && break
     [[ "$attempt" != 3 ]] || return 1
     sleep 5
   done
-  log="$("$tool" run --rm -v "$packages:/packages:ro,z" "$image" bash -c "{ $before; } || exit 1; $check" test "$kind" 2>&1)" ||
+  log="$("$tool" run --rm -v "$packages:/packages:ro,z" "${extra[@]}" "$image" bash -c "{ $before; } || exit 1; $check" test "$kind" "$mode" 2>&1)" ||
     { printf '== %s\n%s\n' "$image" "$log" >&2; return 1; }
   echo "ok: $image$([[ "$log" != *"units with systemd"* ]] || echo ", with systemd")"
 }
 jobs=()
-run deb docker.io/library/debian:13 'apt-get update -qq && apt-get install -qq -y systemd >/dev/null 2>&1' & jobs+=($!)
+run deb docker.io/library/debian:13 'apt-get update -qq && apt-get install -qq -y systemd openssl curl >/dev/null 2>&1' agents & jobs+=($!)
 run deb docker.io/library/debian:12 : & jobs+=($!)
 run deb docker.io/library/ubuntu:24.04 : & jobs+=($!)
 run rpm docker.io/library/fedora:latest 'dnf install -q -y systemd util-linux >/dev/null 2>&1' & jobs+=($!)

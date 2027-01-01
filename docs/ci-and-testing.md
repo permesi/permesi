@@ -63,6 +63,12 @@ A green job means its counted cases ran in that run. The recipes above run only 
 
 ## OpenBao Agent Lease Tests
 
+The existing Packages job also runs `scripts/test-packaged-agents` inside
+its Debian 13 container. It starts both installed HCL examples unchanged
+with OpenBao 2.7.4, a loopback server and disposable PKI. It requires an
+authenticated lookup as the service user, the expected socket and bundle
+permissions, and a trusted certificate with a matching private key.
+
 The `openbao_agent_lease` target of each service runs the real binary with PostgreSQL, OpenBao
 2.7.4 and an OpenBao Agent whose token lives for 80 seconds. It lets the Agent log in again and
 restarts only the Agent, and requires the same process to keep running and to move to a lease of

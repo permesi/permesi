@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Runs inside the disposable Debian package test. Exercise installed HCL unchanged.
+set -euo pipefail
+umask 077
+[[ $(bao version) == "OpenBao v2.7.4 "* ]]
+useradd --system --no-create-home openbao
+cd "$(mktemp -d)"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+  -subj /CN=openbao.example.invalid -addext subjectAltName=DNS:openbao.example.invalid \
+  -keyout server.key -out server.pem 2>/dev/null
+cat >server.hcl <<EOF
+listener "tcp" {
+  address = "127.0.0.1:8200"
+  tls_cert_file = "$PWD/server.pem"
+  tls_key_file = "$PWD/server.key"
+}
+EOF
+
+# Dev mode prints its root credential. Keep it out of both logs and the Agent environment.
+BAO_TOKEN=$(openssl rand -hex 32)
+export BAO_TOKEN BAO_ADDR=http://127.0.0.1:8201
+BAO_DEV_ROOT_TOKEN_ID=$BAO_TOKEN bao server -dev -dev-listen-address=127.0.0.1:8201 \
+  -config=server.hcl >/dev/null 2>&1 &
+server=$!
+trap 'kill "$server" ${agent:+"$agent"} 2>/dev/null || true' EXIT
+for _ in {1..50}; do
+  bao status >/dev/null 2>&1 && break
+  sleep .2
+done
+bao auth enable cert
+bao secrets enable -path=pki-int pki
+bao write -field=certificate pki-int/root/generate/internal common_name=fixture ttl=72h >root.pem
+
+check_agent() {
+  local service=$1 dns=$2 bootstrap=/etc/$1/bootstrap dir=/run/$1
+  local socket=$dir/agent.sock bundle=$dir/tls.bundle.pem
+  install -d -o openbao -g "$service" -m 0750 "$dir"
+  install -d -o openbao -m 0700 "$bootstrap"
+  install -o openbao -m 0600 server.pem "$bootstrap/ca_cert.pem"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+    -subj "/CN=$dns" -addext "subjectAltName=DNS:$dns" -addext extendedKeyUsage=clientAuth \
+    -addext basicConstraints=CA:FALSE -out "$bootstrap/cert_file.pem" \
+    -keyout "$bootstrap/key_file.pem" 2>/dev/null
+  chown openbao "$bootstrap"/{cert,key}_file.pem
+  bao write "pki-int/roles/$service-runtime" allowed_domains="$dns" allow_bare_domains=true \
+    client_flag=false server_flag=true max_ttl=24h >/dev/null
+  bao policy write "$service-agent" - <<EOF
+path "pki-int/issue/$service-runtime" { capabilities = ["update"] }
+EOF
+  bao write "auth/cert/certs/$service-agent" certificate=@"$bootstrap/cert_file.pem" \
+    allowed_dns_sans="$dns" token_policies="$service-agent"
+
+  setpriv --reuid openbao --regid "$service" --clear-groups env -i PATH="$PATH" \
+    bao agent -config="/usr/share/doc/$service/openbao-agent.hcl" >/dev/null 2>&1 &
+  agent=$!
+  for _ in {1..75}; do
+    kill -0 "$agent" 2>/dev/null || break
+    if [[ -s $bundle && -S $socket ]] && setpriv --reuid "$service" --regid "$service" \
+        --clear-groups curl -fs --max-time 1 --unix-socket "$socket" -o /dev/null \
+        http://localhost/v1/auth/token/lookup-self; then
+      [[ $(stat -c '%U:%G:%a' "$socket") == "openbao:$service:660" ]]
+      [[ $(stat -c '%U:%G:%a' "$bundle") == "openbao:$service:640" ]]
+      openssl verify -verify_hostname "$dns" -purpose sslserver -CAfile root.pem "$bundle"
+      setpriv --reuid "$service" --regid "$service" --clear-groups \
+        openssl pkey -in "$bundle" -pubout -outform PEM >key.pub
+      openssl x509 -in "$bundle" -noout -pubkey | cmp - key.pub
+      kill "$agent"
+      wait "$agent"
+      unset agent
+      return
+    fi
+    sleep .2
+  done
+  echo "FAILED: packaged $service Agent did not serve an authenticated socket and render TLS" >&2
+  exit 1
+}
+check_agent permesi auth.permesi.localhost
+check_agent genesis genesis.permesi.localhost
