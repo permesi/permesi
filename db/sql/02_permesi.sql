@@ -2219,14 +2219,7 @@ AS $$
 DECLARE abandoned UUID;
 BEGIN
     PERFORM end_lost_entry();
-    -- Sessions first: ending one also deletes its exchanges, and whoever ends one goes in that order.
-    DELETE FROM user_sessions WHERE expires_at < NOW() - INTERVAL '7 days';
-    DELETE FROM webauthn_exchanges WHERE expires_at <= NOW();
-    DELETE FROM opaque_exchanges WHERE expires_at <= NOW();
-    DELETE FROM provider_exchanges WHERE expires_at <= NOW();
     DELETE FROM spent_admissions WHERE expires_at <= NOW();
-    DELETE FROM user_mfa_bootstrap_sessions WHERE expires_at < NOW();
-    DELETE FROM user_mfa_challenge_sessions WHERE expires_at < NOW();
     DELETE FROM email_verification_tokens WHERE expires_at < NOW() - INTERVAL '7 days';
     DELETE FROM password_reset_tokens WHERE expires_at < NOW() - INTERVAL '7 days';
     PERFORM maintain_email_outbox();
@@ -2300,6 +2293,21 @@ BEGIN
         DELETE FROM users WHERE id = abandoned AND NOT EXISTS
             (SELECT 1 FROM email_verification_tokens t WHERE t.user_id = abandoned);
     END LOOP;
+    -- Whoever changes an account locks it before its sessions, and this does not. So it skips what
+    -- somebody holds, which the next run gets, and comes last, so that it holds these rows only for a
+    -- moment. Sessions first: ending one also deletes its exchanges.
+    DELETE FROM user_sessions WHERE id IN (
+        SELECT id FROM user_sessions WHERE expires_at < NOW() - INTERVAL '7 days' FOR UPDATE SKIP LOCKED);
+    DELETE FROM user_mfa_bootstrap_sessions WHERE id IN (
+        SELECT id FROM user_mfa_bootstrap_sessions WHERE expires_at < NOW() FOR UPDATE SKIP LOCKED);
+    DELETE FROM user_mfa_challenge_sessions WHERE id IN (
+        SELECT id FROM user_mfa_challenge_sessions WHERE expires_at < NOW() FOR UPDATE SKIP LOCKED);
+    DELETE FROM webauthn_exchanges WHERE id_hash IN (
+        SELECT id_hash FROM webauthn_exchanges WHERE expires_at <= NOW() FOR UPDATE SKIP LOCKED);
+    DELETE FROM opaque_exchanges WHERE id_hash IN (
+        SELECT id_hash FROM opaque_exchanges WHERE expires_at <= NOW() FOR UPDATE SKIP LOCKED);
+    DELETE FROM provider_exchanges WHERE state_hash IN (
+        SELECT state_hash FROM provider_exchanges WHERE expires_at <= NOW() FOR UPDATE SKIP LOCKED);
 END;
 $$;
 
@@ -3049,7 +3057,8 @@ BEGIN
     UPDATE users SET authorization_revision = uuidv4() WHERE status = 'active';
     GET DIAGNOSTICS accounts = ROW_COUNT;
 
-    -- From here in the order of cleanup_expired_tokens(), so that the two cannot block each other.
+    -- cleanup_expired_tokens() skips the sessions that are held here, and takes resets and mails in the
+    -- same order, so that the two cannot block each other.
     WITH ended AS (
         DELETE FROM user_sessions RETURNING user_id, expires_at > clock_timestamp() AS live
     ), noted AS (

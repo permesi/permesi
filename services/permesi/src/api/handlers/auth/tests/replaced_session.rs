@@ -767,3 +767,109 @@ async fn issuance_has_one_deadline_for_everything() -> Result<()> {
     );
     Ok(())
 }
+
+/// The cleanup locks no account first, so it must not wait for somebody who did: a deletion locks the
+/// sessions of its account in an order of its own.
+#[tokio::test]
+async fn the_cleanup_skips_expired_sessions_and_exchanges_that_somebody_holds() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL")?;
+    let pool = &db.pool;
+    let user = insert_active_user(pool, "owner@example.test").await?;
+    let old = insert_session(pool, user).await?;
+    for policy in [Policy::Challenge, Policy::Enrollment] {
+        limited_session(pool, user, &old, policy).await?;
+    }
+    reauthentication(pool, user, &old).await?;
+    for statement in [
+        "INSERT INTO webauthn_exchanges (id_hash,purpose,origin,rp_id,sealed_state,created_at,expires_at)
+         VALUES (sha256('passkey'),'passkey_login','https://a.test','a.test',decode(repeat('00',64),'hex'),NOW(),NOW()+INTERVAL '5 minutes')",
+        "INSERT INTO identity_providers (provider,client_id,client_secret,enabled) VALUES ('google','client','vault:v1:x',FALSE)",
+        "INSERT INTO provider_exchanges (state_hash,browser_hash,provider,revision,purpose,subject_tag,expires_at)
+         VALUES (sha256('state'),sha256('browser'),'google',uuidv4(),'login',sha256('tag'),NOW()+INTERVAL '5 minutes')",
+    ] {
+        sqlx::query(statement).execute(pool).await?;
+    }
+    // The exchange of a confirmation ends with its session, so another session expires here.
+    insert_session(pool, user).await?;
+    sqlx::query(
+        "UPDATE user_sessions SET created_at=NOW()-INTERVAL '9 days',proved_at=NULL,local_auth_at=NULL,
+             auth_time=NOW()-INTERVAL '9 days',last_seen_at=NULL,expires_at=NOW()-INTERVAL '8 days'
+         WHERE session_hash<>$1",
+    )
+    .bind(hash_session_token(&old))
+    .execute(pool)
+    .await?;
+    let tables = [
+        "user_sessions",
+        "user_mfa_bootstrap_sessions",
+        "user_mfa_challenge_sessions",
+        "opaque_exchanges",
+        "webauthn_exchanges",
+        "provider_exchanges",
+    ];
+    for table in tables.iter().skip(1) {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET created_at=NOW()-INTERVAL '10 minutes',expires_at=NOW()-INTERVAL '5 minutes'{}",
+            if table.contains("mfa") { ",proved_at=NULL" } else { "" }
+        )))
+        .execute(pool)
+        .await?;
+    }
+    let count = async |table: &str| {
+        sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+            .fetch_one(pool)
+            .await
+    };
+    let mut waited = Vec::new();
+    for table in tables {
+        let before = count(table).await?;
+        let mut busy = pool.begin().await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT FROM {table} FOR UPDATE"
+        )))
+        .execute(&mut *busy)
+        .await?;
+        // The rest of the cleanup is undone, so that every table has its turn.
+        let mut cleanup = operations::begin(pool, 1000).await?;
+        let cleaned = sqlx::query("SELECT cleanup_expired_tokens()")
+            .execute(&mut *cleanup)
+            .await;
+        if cleaned.is_err() {
+            waited.push(table);
+        }
+        cleanup.rollback().await?;
+        busy.rollback().await?;
+        assert_eq!(count(table).await?, before);
+    }
+    assert_eq!(waited, Vec::<&str>::new());
+    // While the cleanup waits for anything else, it holds none of these rows.
+    let mut busy = pool.begin().await?;
+    sqlx::query("LOCK TABLE username_reservations IN SHARE MODE")
+        .execute(&mut *busy)
+        .await?;
+    let (cleaned, free) = tokio::join!(
+        sqlx::query("SELECT cleanup_expired_tokens()").execute(pool),
+        async {
+            blocked(pool).await?;
+            for table in tables {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "SELECT FROM {table} FOR UPDATE NOWAIT"
+                )))
+                .execute(&mut *busy)
+                .await
+                .context(table)?;
+            }
+            anyhow::Ok(busy.rollback().await?)
+        }
+    );
+    free?;
+    cleaned?;
+    sqlx::query("SELECT cleanup_expired_tokens()")
+        .execute(pool)
+        .await?;
+    assert_eq!(count("user_sessions").await?, 1);
+    for table in tables.iter().skip(1) {
+        assert_eq!(count(table).await?, 0, "{table}");
+    }
+    Ok(())
+}

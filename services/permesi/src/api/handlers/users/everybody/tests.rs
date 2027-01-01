@@ -270,10 +270,10 @@ async fn sign_everybody_out_works_from_the_database() -> Result<()> {
     Ok(())
 }
 
-/// The cleanup job removes old sessions and then old password resets. Both take the same order, so
-/// neither can hold what the other needs next.
+/// Ending all sessions holds them and then waits for a password reset that the cleanup deletes. The
+/// cleanup must not wait for those sessions.
 #[tokio::test]
-async fn sign_everybody_out_takes_rows_in_the_order_of_the_cleanup() -> Result<()> {
+async fn sign_everybody_out_and_the_cleanup_do_not_wait_for_each_other() -> Result<()> {
     let f = Fixture::new().await?;
     sqlx::query(
         "WITH s AS (INSERT INTO user_sessions(user_id,session_hash,created_at,auth_time,expires_at)
@@ -285,7 +285,7 @@ async fn sign_everybody_out_takes_rows_in_the_order_of_the_cleanup() -> Result<(
     .execute(&f.db)
     .await?;
     let mut cleanup = f.db.begin().await?;
-    sqlx::query("DELETE FROM user_sessions WHERE expires_at<now()")
+    sqlx::query("DELETE FROM password_reset_tokens WHERE expires_at<now()")
         .execute(&mut *cleanup)
         .await?;
     let db = f.db.clone();
@@ -295,49 +295,12 @@ async fn sign_everybody_out_takes_rows_in_the_order_of_the_cleanup() -> Result<(
             .await
     });
     wait_for_a_lock(&f.db).await?;
-    sqlx::query("DELETE FROM password_reset_tokens WHERE expires_at<now()")
+    sqlx::query("SELECT cleanup_expired_tokens()")
         .execute(&mut *cleanup)
         .await?;
     cleanup.commit().await?;
     everybody.await??;
     assert_eq!(state(&f.db).await?.0, 0);
-    Ok(())
-}
-
-/// Ending a session also deletes its exchanges, so the cleanup takes sessions before exchanges. While
-/// it waits for an exchange, it already holds the old sessions.
-#[tokio::test]
-async fn cleanup_takes_sessions_before_exchanges() -> Result<()> {
-    let f = Fixture::new().await?;
-    sqlx::query(
-        "WITH s AS (INSERT INTO user_sessions(user_id,session_hash,created_at,auth_time,expires_at)
-                 VALUES($1,sha256('old'),now()-INTERVAL '9 days',now()-INTERVAL '9 days',now()-INTERVAL '8 days'))
-         INSERT INTO opaque_exchanges(id_hash,purpose,user_id,credential_hash,sealed_state,created_at,expires_at)
-             VALUES(sha256('old'),'login',$1,sha256('old'),decode(repeat('00',41),'hex'),
-                 now()-INTERVAL '9 minutes',now()-INTERVAL '4 minutes')",
-    )
-    .bind(f.second)
-    .execute(&f.db)
-    .await?;
-    let mut other = f.db.begin().await?;
-    sqlx::query("SELECT 1 FROM opaque_exchanges WHERE id_hash=sha256('old') FOR UPDATE")
-        .execute(&mut *other)
-        .await?;
-    let db = f.db.clone();
-    let cleanup = tokio::spawn(async move {
-        sqlx::query("SELECT cleanup_expired_tokens()")
-            .execute(&db)
-            .await
-    });
-    wait_for_a_lock(&f.db).await?;
-    let free: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM user_sessions WHERE session_hash=sha256('old') FOR UPDATE SKIP LOCKED",
-    )
-    .fetch_optional(&f.db)
-    .await?;
-    assert_eq!(free, None, "the cleanup must hold the old session first");
-    other.commit().await?;
-    cleanup.await??;
     Ok(())
 }
 

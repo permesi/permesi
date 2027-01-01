@@ -103,7 +103,8 @@ falling back to a local cache or a different identifier.
 
 Completed exchanges are physically removed because they are transient protocol state,
 not lasting records. New starts prune expired rows, and the existing scheduled/manual
-`cleanup_expired_tokens()` maintenance also removes them. Expiration rejects use even
+`cleanup_expired_tokens()` maintenance also removes them, except
+one that a request holds at that moment, which the next run gets. Expiration rejects use even
 before cleanup runs. Ciphertext may remain in backups, WAL or replicas until normal
 retention removes it. Encryption under a long-lived OpenBao seed does not provide
 cryptographic erasure or forward secrecy for archived transcripts after combined
