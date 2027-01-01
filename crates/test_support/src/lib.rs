@@ -9,6 +9,7 @@ pub mod openbao;
 pub mod ownership;
 pub mod port;
 pub mod postgres;
+pub mod postgres_pair;
 pub mod relay;
 pub mod runtime;
 pub mod rustfs;

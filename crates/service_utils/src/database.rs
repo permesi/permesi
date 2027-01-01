@@ -13,8 +13,16 @@
 //! `max_lifetime`. When OpenBao issues a new database login while the process runs,
 //! [`Logins::replace`] gives it to the pool: new connections use it, and older ones are
 //! closed instead of being handed out again, because OpenBao ends their sessions together
-//! with the old login. `test_before_acquire` replaces connections a
-//! proxy or the database dropped while idle.
+//! with the old login.
+//!
+//! Before an idle connection is handed out, the pool asks the server whether it takes
+//! changes. That takes the place of the driver's ping (`test_before_acquire`), so it costs no
+//! round trip more, and it also finds connections that a proxy or the database dropped. After a
+//! PostgreSQL cluster changed its leader, a proxy can lead to the old one, which is a standby now: it
+//! answers every read and refuses every change with SQLSTATE 25006. Such a connection is
+//! closed, and a new one is not accepted either. The pool connects again until it
+//! reaches a server that takes changes or the acquire timeout ends. Reads stop as well
+//! then, on purpose: a standby can be behind, and would show a session that was already ended.
 //!
 //! Every option is set explicitly, including those equal to sqlx defaults, so a
 //! dependency upgrade cannot silently change pool behavior. Connections carry an
@@ -47,10 +55,13 @@ use std::{
     fmt,
     net::{IpAddr, ToSocketAddrs},
     str::FromStr,
-    sync::{Arc, PoisonError, RwLock},
+    sync::{
+        Arc, PoisonError, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
-use tracing::warn;
+use tracing::{error, info, warn};
 
 /// Upper bound on `max_connections` for one process.
 pub const MAX_CONNECTIONS_LIMIT: u32 = 200;
@@ -203,6 +214,8 @@ impl PoolConfig {
 
     /// Translate this configuration into sqlx pool options, setting every option.
     ///
+    /// Connections to a server that takes no changes are neither kept nor handed out.
+    ///
     /// The session timeouts and the isolation level are applied in the pool's `after_connect` hook, not as
     /// startup parameters: a connection pooler in front of PostgreSQL commonly refuses
     /// the `options` startup parameter, and the hook also runs for every reconnect. A
@@ -216,6 +229,8 @@ impl PoolConfig {
     /// `logins` replaced.
     fn pool_options_for(&self, logins: &Logins) -> PgPoolOptions {
         let (opened, idle) = (logins.clone(), logins.clone());
+        let opened_to = Server::default();
+        let idle_to = opened_to.clone();
         let statement = format!("{}ms", self.statement_timeout.as_millis());
         let lock = format!("{}ms", self.lock_timeout.as_millis());
         PgPoolOptions::new()
@@ -224,13 +239,14 @@ impl PoolConfig {
             .acquire_timeout(self.acquire_timeout)
             .idle_timeout(self.idle_timeout)
             .max_lifetime(self.max_lifetime)
-            .test_before_acquire(true)
+            .test_before_acquire(false)
             .after_connect(move |connection, _metadata| {
                 let (statement, lock) = (statement.clone(), lock.clone());
-                let opened = opened.clone();
+                let (opened, server) = (opened.clone(), opened_to.clone());
                 Box::pin(async move {
-                    let login: String = sqlx::query_scalar(
+                    let (login, read_only): (String, bool) = sqlx::query_as(
                         "SELECT session_user::text, \
+                         current_setting('transaction_read_only')::boolean, \
                          set_config('statement_timeout', $1, false), \
                          set_config('lock_timeout', $2, false), \
                          set_config('default_transaction_isolation', 'read committed', false)",
@@ -239,6 +255,11 @@ impl PoolConfig {
                     .bind(lock)
                     .fetch_one(connection)
                     .await?;
+                    if !server.takes_changes(!read_only) {
+                        return Err(sqlx::Error::Protocol(
+                            "opened to a server that takes no changes".to_string(),
+                        ));
+                    }
                     // The pool reads the login before it connects, which can take a while.
                     if opened.is_replaced(&login) {
                         return Err(sqlx::Error::Protocol(
@@ -248,9 +269,21 @@ impl PoolConfig {
                     Ok(())
                 })
             })
-            .before_acquire(move |_, connection| {
-                let current = !idle.is_outdated(connection.age);
-                Box::pin(async move { Ok(current) })
+            .before_acquire(move |connection, meta| {
+                let current = !idle.is_outdated(meta.age);
+                let server = idle_to.clone();
+                Box::pin(async move {
+                    if !current {
+                        return Ok(false);
+                    }
+                    // True on a standby, and where an administrator turned changes off.
+                    let read_only: bool = sqlx::query_scalar(
+                        "SELECT current_setting('transaction_read_only')::boolean",
+                    )
+                    .fetch_one(connection)
+                    .await?;
+                    Ok(server.takes_changes(!read_only))
+                })
             })
     }
 
@@ -316,6 +349,28 @@ impl PoolConfig {
             |error| safe_error_summary(&error),
         );
         Err(anyhow::anyhow!("Failed to connect to database: {failure}"))
+    }
+}
+
+/// Whether the server behind a pool took changes when it was last asked. Clones share it, so
+/// that the log names a change once and not for every request.
+#[derive(Debug, Clone, Default)]
+struct Server(Arc<AtomicBool>);
+
+impl Server {
+    /// Notes the latest answer and returns it.
+    fn takes_changes(&self, answer: bool) -> bool {
+        let refused_before = self.0.swap(!answer, Ordering::Relaxed);
+        if answer && refused_before {
+            info!("PostgreSQL takes changes again");
+        } else if !answer && !refused_before {
+            // The default level shows errors only, and nobody can sign in now.
+            error!(
+                "PostgreSQL takes no changes: the address leads to a standby, or changes are \
+                 turned off. Its connections are not used; trying again until it does"
+            );
+        }
+        answer
     }
 }
 
@@ -1790,7 +1845,8 @@ mod tests {
         assert_eq!(options.get_acquire_timeout(), Duration::from_millis(2_500));
         assert_eq!(options.get_idle_timeout(), Some(Duration::from_secs(300)));
         assert_eq!(options.get_max_lifetime(), Some(Duration::from_mins(15)));
-        assert!(options.get_test_before_acquire());
+        // The pool asks more than a ping in its own hook, which takes the same round trip.
+        assert!(!options.get_test_before_acquire());
         Ok(())
     }
 }
