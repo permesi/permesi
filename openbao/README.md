@@ -189,13 +189,15 @@ Then pass that wrapping token to the service via `*_OPENBAO_WRAPPED_TOKEN`.
 
 - **Kubernetes: Kubernetes auth.** The kubelet provides and rotates the pod's token, so
   there is no credential to deliver. See [Agent with Kubernetes auth](#agent-with-kubernetes-auth).
-- **VMs: AppRole** with wrapped, single-use SecretIDs. See
+- **A server with systemd: a client certificate.** Its key is made on the server and stays there, and nothing has to
+  deliver a secret. The examples in the packages use it. It is the right choice with both of these:
+  each Agent has a [user of its own](contrib/opentofu/README.md#move-an-agent-to-a-user-of-its-own), and the certificate
+  [renews itself](contrib/opentofu/README.md#renew-the-bootstrap-certificate) while monitoring watches the units.
+  Without a renewal the Agent stops after 30 days at most.
+- **AppRole** with wrapped, single-use SecretIDs, if something you run already delivers them safely, or if OpenBao
+  does not see the server's own address, which the renewal needs. See
   [Agent AppRole](#agent-approle-with-single-use-secretids). It also runs on Kubernetes, for
   clusters whose API server OpenBao cannot reach.
-- **A server with systemd: a client certificate** is the other way, with a key that stays on the
-  server. The examples in the packages use it. Let it
-  [renew itself](contrib/opentofu/README.md#renew-the-bootstrap-certificate), or the Agent stops after
-  30 days at most.
 
 All give the Agent the same policies and token limits. With Kubernetes auth alone, set
 `enable_approle=false` in the module; see
