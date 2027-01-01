@@ -25,6 +25,8 @@
 //! `OTEL_EXPORTER_OTLP_HEADERS` commonly carries collector credentials; the values are
 //! converted into gRPC metadata and are never logged.
 
+#[cfg(feature = "telemetry")]
+use anyhow::Context as _;
 use anyhow::Result;
 #[cfg(feature = "telemetry")]
 use anyhow::anyhow;
@@ -166,7 +168,11 @@ fn init_tracer() -> Result<Tracer> {
         builder = builder.with_metadata(metadata);
     }
 
-    let exporter = builder.build()?;
+    // It reads the certificate authorities of the system. An I/O error: they can still arrive.
+    let exporter = builder
+        .build()
+        .map_err(std::io::Error::other)
+        .context("OTLP exporter")?;
 
     // Generate or take service.instance.id
     let instance_id =

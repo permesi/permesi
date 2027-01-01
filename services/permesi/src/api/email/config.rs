@@ -9,7 +9,7 @@ use lettre::{
     transport::smtp::{authentication::Credentials, client::Certificate},
 };
 use rustls::pki_types::{CertificateDer, pem::PemObject as _};
-use std::{fmt, net::IpAddr, sync::Arc, time::Duration};
+use std::{fmt, io::ErrorKind, net::IpAddr, sync::Arc, time::Duration};
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Security {
     Implicit,
@@ -227,13 +227,15 @@ impl DeliveryConfig {
         let policy = Policy::from_matches(m)?;
         let ca = val("smtp-ca-pem-file")
             .map(|p| -> Result<Certificate> {
+                // The file can still arrive or be completed, so each failure is an I/O error.
+                let invalid = || std::io::Error::new(ErrorKind::InvalidData, "invalid SMTP CA");
                 let bytes = std::fs::read(p).context("cannot read SMTP CA")?;
                 // Lettre accepts a PEM stream containing zero certificate blocks.
-                CertificateDer::from_pem_slice(&bytes)
-                    .map_err(|_| anyhow::anyhow!("invalid SMTP CA"))?;
-                Certificate::from_pem(&bytes).map_err(|_| anyhow::anyhow!("invalid SMTP CA"))
+                CertificateDer::from_pem_slice(&bytes).map_err(|_| invalid())?;
+                Ok(Certificate::from_pem(&bytes).map_err(|_| invalid())?)
             })
-            .transpose()?;
+            .transpose()
+            .context("--smtp-ca-pem-file")?;
         let plaintext = *m
             .get_one::<bool>("smtp-allow-local-plaintext")
             .context("missing plaintext policy")?;

@@ -406,7 +406,12 @@ impl Settings {
         };
         let authorities = matches
             .get_one::<std::path::PathBuf>("provider-ca-file")
-            .map(|file| authorities(file).context("--provider-ca-file"))
+            .map(|file| {
+                // The file can still arrive or be completed, so each failure is an I/O error.
+                authorities(file)
+                    .map_err(|err| std::io::Error::other(format!("{err:#}")))
+                    .context("--provider-ca-file")
+            })
             .transpose()?
             .unwrap_or_default();
         Self::new(*timeout, *ttl, reach, authorities)

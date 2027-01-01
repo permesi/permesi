@@ -304,10 +304,12 @@ impl Reach {
                     let host = parsed.host_str().unwrap_or(&name).to_string();
                     Self::LocalPlain(Some((host, addresses)))
                 } else if local_name {
-                    return Err(anyhow!(
+                    // An I/O error: the resolver can answer differently at the next start.
+                    return Err(std::io::Error::other(
                         "OpenBao address names a localhost host that does not resolve to \
-                         loopback addresses only"
-                    ));
+                         loopback addresses only",
+                    )
+                    .into());
                 } else {
                     Self::RemotePlain
                 }
@@ -933,7 +935,9 @@ mod tests {
         // carry: refused, so a client built after the answer changed fails closed.
         for answer in [&["198.51.100.9"][..], &["127.0.0.1", "198.51.100.9"], &[]] {
             assert!(
-                Reach::of_with("http://openbao.localhost:8200", answers(answer)).is_err(),
+                // An I/O error: a later start may get another answer.
+                Reach::of_with("http://openbao.localhost:8200", answers(answer))
+                    .is_err_and(|error| error.is::<std::io::Error>()),
                 "{answer:?}"
             );
         }

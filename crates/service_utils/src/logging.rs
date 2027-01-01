@@ -118,17 +118,24 @@ pub fn exit_code(result: anyhow::Result<()>) -> anyhow::Result<ExitCode> {
     }
 }
 
-/// The exit status of a service that did not start because of a wrong setting. The command
-/// line parser ends with the same number, so a supervisor can tell both from a server that
-/// is away for a while, and not try again.
+/// The exit status of a service whose settings can never work as they are. The command line
+/// parser ends with the same number, so a supervisor can tell both from a server that is away
+/// for a while, and not try again.
 pub const WRONG_SETTINGS: u8 = 2;
 
-/// Report a setting that was refused before the service did anything, in the format of
+/// Report why the settings were refused before the service did anything, in the format of
 /// [`exit_code`], and return [`WRONG_SETTINGS`].
 ///
+/// An [`io::Error`] among the causes means that the refusal depends on something outside the
+/// settings, such as a file that is not there yet or a name that does not resolve. That can
+/// become right by itself, so it ends like every other failure and a supervisor tries again.
+///
 /// # Errors
-/// Returns the refusal itself when it cannot be written.
+/// Returns the refusal itself when it cannot be written, or when it may pass.
 pub fn wrong_settings(err: anyhow::Error) -> anyhow::Result<ExitCode> {
+    if err.chain().any(<dyn std::error::Error>::is::<io::Error>) {
+        return exit_code(Err(err));
+    }
     let written = if INSTALLED.get() == Some(&LogFormat::Json) {
         writeln!(io::stdout(), "{}", final_event(&err))
     } else {
@@ -276,6 +283,18 @@ mod tests {
             );
             assert_ne!(line.get(key), Some(&serde_json::json!("mine")), "{output}");
         }
+        Ok(())
+    }
+
+    /// Only a refusal that no later start can change ends with the status of its own.
+    #[test]
+    fn wrong_settings_leave_what_may_pass_to_the_supervisor() -> anyhow::Result<()> {
+        let missing = || anyhow::Error::from(io::Error::from(io::ErrorKind::NotFound));
+        for may_pass in [missing(), missing().context("cannot read --some-file")] {
+            assert!(wrong_settings(may_pass).is_err());
+        }
+        let refused = wrong_settings(anyhow::anyhow!("out of range").context("--some-limit"))?;
+        assert_eq!(refused, ExitCode::from(WRONG_SETTINGS));
         Ok(())
     }
 

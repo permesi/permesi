@@ -222,6 +222,41 @@ fn json_log_format_always_reports_the_final_error() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A file that a setting names can arrive later, from a mount or an `OpenBao` Agent. Until it is there
+/// and complete, the service ends like in an outage, and says which setting waits for it.
+#[test]
+fn a_file_that_is_not_there_yet_does_not_end_the_retries() -> anyhow::Result<()> {
+    let directory = std::env::temp_dir().join(format!("permesi-ca-{}", std::process::id()));
+    std::fs::create_dir_all(&directory)?;
+    let file = directory.join("ca.pem");
+    let path = file.to_str().unwrap_or_default();
+    let printed = |environment: &[(&str, &str)], status| -> anyhow::Result<String> {
+        let run = refused_run(None, environment)?;
+        let printed = String::from_utf8([run.stdout, run.stderr].concat())?;
+        assert_eq!(run.status.code(), Some(status), "{printed}");
+        Ok(printed)
+    };
+    for (variable, option) in [
+        ("PERMESI_SMTP_CA_PEM_FILE", "--smtp-ca-pem-file"),
+        ("PERMESI_PROVIDER_CA_FILE", "--provider-ca-file"),
+    ] {
+        let _ = std::fs::remove_file(&file);
+        assert!(printed(&[(variable, path)], 1)?.contains(option));
+        std::fs::write(&file, "-----BEGIN CERTIFICATE-----\nMIIB")?;
+        assert!(printed(&[(variable, path)], 1)?.contains(option));
+        // With the file the start goes on, up to the OpenBao that nobody can reach.
+        std::fs::write(
+            &file,
+            rcgen::generate_simple_self_signed(vec!["ca.test".into()])?
+                .cert
+                .pem(),
+        )?;
+        assert!(!printed(&[(variable, path)], 1)?.contains(option));
+    }
+    std::fs::remove_dir_all(&directory)?;
+    Ok(())
+}
+
 /// A supervisor stops after a wrong setting and tries again after everything else. The command line
 /// refuses the first value, the check behind it the second. `OpenBao` cannot be found in the last run.
 #[test]

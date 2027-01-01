@@ -655,11 +655,15 @@ impl ConnectionTarget {
                 },
             };
         if !(local || verified || allow_unverified) {
-            bail!(
-                "database DSN reaches an address that is not local without \
+            let refusal = "database DSN reaches an address that is not local without \
                  sslmode=verify-full or verify-ca; add one, or accept an unverified \
-                 connection explicitly with --db-allow-unverified-tls"
-            )
+                 connection explicitly with --db-allow-unverified-tls";
+            // For a localhost name the resolver decided, and it can answer differently at the
+            // next start. An I/O error says so.
+            if is_localhost_name(options.get_host()) {
+                return Err(std::io::Error::other(refusal).into());
+            }
+            bail!(refusal)
         }
         Ok(Self {
             options,
@@ -853,6 +857,12 @@ fn loopback_addresses(host: &str, port: u16) -> Option<Vec<IpAddr>> {
     })
 }
 
+/// Whether `host` is `localhost` or a name under it, in any spelling.
+fn is_localhost_name(host: &str) -> bool {
+    let name = host.trim_end_matches('.').to_ascii_lowercase();
+    name == "localhost" || name.ends_with(".localhost")
+}
+
 /// [`loopback_addresses`] with the resolver passed in, so the rule can be tested against
 /// answers this machine's resolver would never give.
 fn loopback_addresses_with(
@@ -868,7 +878,7 @@ fn loopback_addresses_with(
     {
         return address.is_loopback().then(|| vec![address]);
     }
-    if name != "localhost" && !name.ends_with(".localhost") {
+    if !is_localhost_name(&name) {
         return None;
     }
     let mut addresses = resolve(&name, port);
