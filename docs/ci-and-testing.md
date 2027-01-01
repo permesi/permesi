@@ -73,6 +73,17 @@ covers certificate and Kubernetes logins, the latter with a stubbed `TokenReview
 cargo test --locked -p genesis -p permesi --test openbao_agent_lease
 ```
 
+For a second CI pass with OpenBao Proxy, run the same target in a separate step:
+
+```sh
+OPENBAO_LEASE_HELPER=proxy cargo test --locked -p genesis -p permesi --test openbao_agent_lease
+```
+
+Unset or `agent` selects Agent. Require four Genesis and two Permesi passes per run.
+Both runs use a Unix-to-TCP relay, not the helper's own Unix listener. Only the
+cert restart case enables caching. A late login near expiry can pass via a
+controlled service exit and restart; a pass alone does not prove zero downtime.
+
 The `rotate_live` target of `service_utils` replaces credentials while workers use the database
 without a pause, with limits of seconds, and fails if a single statement does. It covers a database
 login at its maximum age, a Kubernetes login that OpenBao no longer renews, and the restart that

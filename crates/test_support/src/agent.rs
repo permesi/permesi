@@ -5,6 +5,8 @@
 //! `AppRole`, a TLS certificate or a Kubernetes service account. It listens on TCP, and
 //! a relay in the test process offers it as the Unix socket the services require; the
 //! same setup thus works with every container engine, without sharing a socket file.
+//! Set `OPENBAO_LEASE_HELPER=proxy` to run the same scenarios with `bao proxy`
+//! instead. Only the helper subcommand changes, not its policies or login inputs.
 //!
 //! The two scenarios reproduce the ways an Agent token ends before the database lease
 //! it owns: [`LeaseFixture::agent_logs_in_again`] and [`LeaseFixture::agent_restarts`].
@@ -346,12 +348,18 @@ impl LeaseFixture {
         Ok(())
     }
 
+    /// Select only a supported socket helper and wait for its authenticated lookup.
     async fn start_agent(&mut self) -> Result<()> {
+        let helper = match std::env::var("OPENBAO_LEASE_HELPER").as_deref() {
+            Err(std::env::VarError::NotPresent) | Ok("agent") => "agent",
+            Ok("proxy") => "proxy",
+            _ => anyhow::bail!("OPENBAO_LEASE_HELPER must be agent or proxy"),
+        };
         let (container, _) = start_with_port_retry("OpenBao Agent", "agent", |name| {
             let image = GenericImage::new("openbao/openbao", OPENBAO_TAG)
                 .with_exposed_port(AGENT_PORT.tcp())
                 .with_entrypoint("bao")
-                .with_cmd(["agent", "-config=/fixture/agent.hcl"])
+                .with_cmd([helper, "-config=/fixture/agent.hcl"])
                 .with_container_name(name)
                 .with_network(self.network.name());
             let image = match self.auth.host {
