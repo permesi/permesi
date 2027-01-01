@@ -1,0 +1,12 @@
+# systemctl enable --now openbao-bootstrap-renew@permesi.timer
+[Unit]
+Description=Renew the OpenBao bootstrap certificate daily (%i)
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+# A server that was off at that time catches up when it starts.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

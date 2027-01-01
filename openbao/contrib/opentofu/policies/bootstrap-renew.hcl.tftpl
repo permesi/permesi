@@ -1,0 +1,10 @@
+# Signs a request for the next bootstrap certificate of one service. The PKI role decides
+# which names it may carry and how long it lasts.
+path "${path}" {
+  capabilities        = ["create", "update"]
+  required_parameters = ["csr"]
+  allowed_parameters = {
+    "csr" = []
+    "ttl" = []
+  }
+}

@@ -11,7 +11,7 @@ This OpenTofu module provides a production-ready configuration for OpenBao to su
 - **KV Store**: Generates and stores the persistent OPAQUE seed and MFA recovery pepper under `secret/permesi/config`.
 - **Database Engine**: Configures dynamic Postgres credentials for both services, including lease renewals that extend the Postgres role expiration and the statements OpenBao uses to rotate its root database credentials. OpenBao does not rotate them on a schedule (that is a Vault Enterprise feature): run `bao write -f database/rotate-root/permesi` and `.../genesis` once after the first apply, so only OpenBao knows the passwords, and again on your own schedule. The root passwords are write-only attributes from ephemeral variables, so they never reach the state or a saved plan.
 - **Policies**: Implements least-privilege policies for services and operators.
-- **PKI (TLS certificates)**: Establishes a root + intermediate PKI hierarchy, service-scoped issuance roles, and cert-auth roles for OpenBao Agent-based certificate delivery. Runtime certificates are server-only (`client_flag = false`); only the longer-lived bootstrap certificates carry `ClientAuth` and can log in to cert auth.
+- **PKI (TLS certificates)**: Establishes a root + intermediate PKI hierarchy, service-scoped issuance roles, and cert-auth roles for OpenBao Agent-based certificate delivery. Runtime certificates are server-only (`client_flag = false`); only the longer-lived bootstrap certificates carry `ClientAuth` and can log in to cert auth. They can [renew themselves](#renew-the-bootstrap-certificate) if you allow it.
 
 ## State encryption
 
@@ -252,9 +252,75 @@ user with the service's group. The owner and group can connect to the socket
 group. The service units in `contrib/systemd` do not declare `RuntimeDirectory`.
 
 Keep the bootstrap pair on protected persistent storage and replace it as a
-matched pair before expiry. With `reload = true`, the cert method rereads
+matched pair before expiry, by hand or as in [Renew the bootstrap
+certificate](#renew-the-bootstrap-certificate). With `reload = true`, the cert method rereads
 the pair at the next login, not on every request. Restart the helper to use it
 immediately. See also the [optional split setup](../../README.md#optional-proxy-on-a-systemd-server).
+
+#### Renew the bootstrap certificate
+
+A bootstrap certificate lasts 7 days by default and 30 days at most. Once it has ended, the Agent cannot log in
+again: its services stop within a day, and somebody has to issue a new certificate by hand. Nothing renews it until
+you turn this on. A daily timer then makes a new key on the server, lets OpenBao sign it and replaces the old pair once a third
+of its lifetime is over. With the 30 days it asks for, OpenBao or the server can be away for about 19 days.
+
+1. Allow it in the module. Name the address from which OpenBao sees the server; the field `src` in
+   `ip route get <address of OpenBao>` shows it if nothing in between changes it:
+
+   ```bash
+   export TF_VAR_permesi_bootstrap_renewal_cidrs='["192.0.2.10/32"]'
+   export TF_VAR_genesis_bootstrap_renewal_cidrs='["192.0.2.10/32"]'
+   ```
+
+   Each variable adds a certificate login, `permesi-renew` or `genesis-renew`. It accepts the same certificate as the
+   Agent's login, only from these addresses, and its token signs one certificate for the names of its service. Keep the
+   variables set for every later apply.
+
+2. The block `vault` in `/etc/openbao/<service>.hcl` must not have `client_cert` and `client_key`. Remove both lines if
+   an older example put them there, and restart the Agent; the ones in `auto_auth` stay. The certificate is for the
+   login of the Agent and for its renewal, not for requests of the service. The script below refuses to work otherwise.
+
+3. Install the script and its units, here for Permesi. They are in `contrib/openbao-agent`, and the packages have them in
+   `/usr/share/doc/<service>`:
+
+   ```bash
+   cd /usr/share/doc/permesi
+   sudo install -m 0755 openbao-bootstrap-renew /usr/local/sbin/
+   sudo install -m 0644 openbao-bootstrap-renew@.service openbao-bootstrap-renew@.timer /etc/systemd/system/
+   echo 'BAO_ADDR=https://openbao.example.com:8200' | sudo tee /etc/openbao/permesi-renew.env
+   sudo systemctl daemon-reload
+   ```
+
+4. Renew once by hand, which shows that all of it works, then turn on the timer:
+
+   ```bash
+   sudo setpriv --reuid openbao --regid permesi --clear-groups env BAO_ADDR=https://openbao.example.com:8200 \
+     /usr/local/sbin/openbao-bootstrap-renew renew-now permesi
+   sudo systemctl enable --now openbao-bootstrap-renew@permesi.timer
+   ```
+
+The Agent needs no restart. It reads the new pair at its next login, at most 24 hours later. The one exception is an OpenBao
+listener with `tls_require_and_verify_client_cert`: it wants a certificate for every request, so the Agent needs the
+two lines of step 2 and this renewal does not fit.
+
+**Watch it.** A run that fails is repeated four times, every 15 minutes, and then leaves the unit
+`openbao-bootstrap-renew@permesi.service` failed. This check tells how long the certificate lasts. It asks nobody, so it
+also works without the renewal. It ends with 1 when less than a third of the lifetime is left, or fewer days than you name:
+
+```bash
+sudo /usr/local/sbin/openbao-bootstrap-renew check permesi
+sudo /usr/local/sbin/openbao-bootstrap-renew check permesi 14
+```
+
+**After a longer outage** the certificate has ended and cannot renew itself. Issue a new pair as above.
+
+**What a copied key can do.** Whoever can read the key file can log in as the Agent until the certificate ends, as before.
+It can be renewed only from the addresses of step 1, so a copy on another computer still ends with its
+certificate. Somebody who stays on the server itself can renew for as long as the login exists.
+
+**To end it,** unset the variable and apply. Certificates that exist stay valid until their own end. After a
+theft follow [Revoke the credentials of one service at once](../../README.md#revoke-the-credentials-of-one-service-at-once),
+which ends those too.
 
 ### 5. Provision the mail key ring and relay credentials
 

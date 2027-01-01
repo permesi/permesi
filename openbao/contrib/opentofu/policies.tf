@@ -51,3 +51,11 @@ resource "vault_policy" "agent_secret_id_issuer_bootstrap" {
     path = "auth/${vault_auth_backend.approle[0].path}/role/${each.value.role_name}/secret-id"
   })
 }
+
+resource "vault_policy" "bootstrap_renew" {
+  for_each = local.bootstrap_renewal
+  name     = "${each.key}-renew"
+  policy = templatefile("${path.module}/policies/bootstrap-renew.hcl.tftpl", {
+    path = "${vault_mount.pki_int.path}/sign/${each.key}-bootstrap"
+  })
+}

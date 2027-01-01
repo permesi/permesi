@@ -182,6 +182,30 @@ variable "genesis_dns_sans" {
   }
 }
 
+# Lets a certificate Agent's server renew its own bootstrap certificate. Naming addresses turns
+# it on: a stolen key that could renew itself from anywhere would never end.
+variable "permesi_bootstrap_renewal_cidrs" {
+  description = "Addresses from which the Permesi bootstrap certificate may renew itself, as OpenBao sees them. Empty turns renewal off."
+  type        = list(string)
+  default     = []
+  nullable    = false
+  validation {
+    condition     = alltrue([for cidr in var.permesi_bootstrap_renewal_cidrs : can(cidrhost(cidr, 0)) && !endswith(cidr, "/0")])
+    error_message = "Use networks such as \"192.0.2.10/32\", and not all addresses."
+  }
+}
+
+variable "genesis_bootstrap_renewal_cidrs" {
+  description = "Addresses from which the Genesis bootstrap certificate may renew itself, as OpenBao sees them. Empty turns renewal off."
+  type        = list(string)
+  default     = []
+  nullable    = false
+  validation {
+    condition     = alltrue([for cidr in var.genesis_bootstrap_renewal_cidrs : can(cidrhost(cidr, 0)) && !endswith(cidr, "/0")])
+    error_message = "Use networks such as \"192.0.2.10/32\", and not all addresses."
+  }
+}
+
 # AppRole auth for direct logins and for Agents outside Kubernetes. Turning it off on an
 # install that has it removes the mount, and with it every role and login on that mount.
 variable "enable_approle" {

@@ -1,0 +1,50 @@
+# For the instance permesi or genesis, started by the timer of the same name.
+[Unit]
+Description=Renew the OpenBao bootstrap certificate (%i)
+Documentation=https://github.com/permesi/permesi/blob/main/openbao/contrib/opentofu/README.md#renew-the-bootstrap-certificate
+Wants=network-online.target
+After=network-online.target openbao.service
+# Five tries in an hour, then the unit has failed until the next day, where monitoring sees it.
+StartLimitIntervalSec=2h
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+# The owner of the key. The group opens /etc/%i and the socket of the Agent.
+User=openbao
+Group=%i
+EnvironmentFile=/etc/openbao/%i-renew.env
+ExecStart=/usr/local/sbin/openbao-bootstrap-renew renew %i
+Restart=on-failure
+RestartSec=15min
+TimeoutStartSec=5min
+
+# Hardening
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+# Empty instead of closed: bao looks for a file in its home directory and stops if it may not.
+ProtectHome=tmpfs
+ReadWritePaths=/etc/%i/bootstrap
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+LimitCORE=0

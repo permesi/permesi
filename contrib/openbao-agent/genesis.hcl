@@ -2,8 +2,7 @@
 vault {
   address = "https://openbao.example.invalid:8200"
   ca_cert = "/etc/genesis/bootstrap/ca_cert.pem"
-  client_cert = "/etc/genesis/bootstrap/cert_file.pem"
-  client_key  = "/etc/genesis/bootstrap/key_file.pem"
+  # No client_cert here: it belongs to the Agent's login below, not to requests of the service.
 }
 
 auto_auth {

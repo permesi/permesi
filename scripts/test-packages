@@ -45,7 +45,8 @@ for service in permesi genesis; do
   echo ca > "/etc/$service/ca.pem"
   as "$service" cat "/etc/$service/ca.pem" >/dev/null || fail "$service cannot read /etc/$service"
   ! as nobody cat "/etc/$service/ca.pem" 2>/dev/null || fail "others can read /etc/$service"
-  for file in "$service.env.example" openbao-agent.hcl "openbao-agent-$service.service"; do
+  for file in "$service.env.example" openbao-agent.hcl "openbao-agent-$service.service" \
+      openbao-bootstrap-renew "openbao-bootstrap-renew@.service" "openbao-bootstrap-renew@.timer"; do
     test -s "/usr/share/doc/$service/$file" || test -e /etc/dpkg/dpkg.cfg.d/excludes || fail "$file is missing"
   done
 done

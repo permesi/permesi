@@ -612,7 +612,7 @@ bao write -f transit/opentofu/keys/permesi-state type=aes256-gcm96
 tofu init -lockfile=readonly
 ```
 
-The apply takes the database target, `database_sslmode` and the two owner passwords from `TF_VAR_*`, which is the lowest-precedence input. A `terraform.tfvars` or `*.auto.tfvars` file, a `-var` or `-var-file` argument, or arguments injected through `TF_CLI_ARGS` and `TF_CLI_ARGS_apply` all outrank it, and a stray one could silently replace the host or move `database_sslmode` away from `verify-full`. The snippet therefore refuses to run if any of those files or variables is present, and it refuses `TF_LOG*` too, because debug logging can capture provider traffic. It reserves every database input for itself: any inherited `TF_VAR_*` is refused, except the nonsecret settings named in the snippet: the `pki_*` inputs, the DNS names, the AppRole switch, the Kubernetes auth roles and the name of a [second instance](docs/second-instance.md). The module's PKI URLs default to `*.example.invalid` placeholders, so for a real deployment export `TF_VAR_pki_root_issuing_certificates_url`, `TF_VAR_pki_root_crl_distribution_points_url`, `TF_VAR_pki_int_issuing_certificates_url` and `TF_VAR_pki_int_crl_distribution_points_url` with your reviewed values (and any other `pki_*` input you need to change) before running it. The DNS names default to the development ones, so also export `TF_VAR_permesi_dns_sans` and `TF_VAR_genesis_dns_sans`, for example `'["auth.example.com"]'`. For Agents on Kubernetes, add the [Kubernetes auth role inputs](openbao/contrib/opentofu/README.md#kubernetes-auth-roles-for-the-agent). If nothing of Permesi logs in with AppRole, or this OpenBao already has an `approle` mount for something else, export `TF_VAR_enable_approle=false` as described in [Running without AppRole](openbao/contrib/opentofu/README.md#running-without-approle). This path takes no variable file, because a file would outrank everything the snippet protects. The snippet switches tracing off first and exports the passwords only inside its own subshell. It reads `DB_HOST` and `DB_PORT` from the shell where you ran section 3 and refuses to run if either is unset or empty; it never sets them itself.
+The apply takes the database target, `database_sslmode` and the two owner passwords from `TF_VAR_*`, which is the lowest-precedence input. A `terraform.tfvars` or `*.auto.tfvars` file, a `-var` or `-var-file` argument, or arguments injected through `TF_CLI_ARGS` and `TF_CLI_ARGS_apply` all outrank it, and a stray one could silently replace the host or move `database_sslmode` away from `verify-full`. The snippet therefore refuses to run if any of those files or variables is present, and it refuses `TF_LOG*` too, because debug logging can capture provider traffic. It reserves every database input for itself: any inherited `TF_VAR_*` is refused, except the nonsecret settings named in the snippet: the `pki_*` inputs, the DNS names, the addresses for the renewal of bootstrap certificates, the AppRole switch, the Kubernetes auth roles and the name of a [second instance](docs/second-instance.md). The module's PKI URLs default to `*.example.invalid` placeholders, so for a real deployment export `TF_VAR_pki_root_issuing_certificates_url`, `TF_VAR_pki_root_crl_distribution_points_url`, `TF_VAR_pki_int_issuing_certificates_url` and `TF_VAR_pki_int_crl_distribution_points_url` with your reviewed values (and any other `pki_*` input you need to change) before running it. The DNS names default to the development ones, so also export `TF_VAR_permesi_dns_sans` and `TF_VAR_genesis_dns_sans`, for example `'["auth.example.com"]'`. For Agents on Kubernetes, add the [Kubernetes auth role inputs](openbao/contrib/opentofu/README.md#kubernetes-auth-roles-for-the-agent). If nothing of Permesi logs in with AppRole, or this OpenBao already has an `approle` mount for something else, export `TF_VAR_enable_approle=false` as described in [Running without AppRole](openbao/contrib/opentofu/README.md#running-without-approle). This path takes no variable file, because a file would outrank everything the snippet protects. The snippet switches tracing off first and exports the passwords only inside its own subshell. It reads `DB_HOST` and `DB_PORT` from the shell where you ran section 3 and refuses to run if either is unset or empty; it never sets them itself.
 
 ```bash
 (
@@ -621,6 +621,7 @@ The apply takes the database target, `database_sslmode` and the two owner passwo
     case $v in
       TF_VAR_pki_* | TF_VAR_permesi_dns_sans | TF_VAR_genesis_dns_sans) ;;
       TF_VAR_instance | TF_VAR_enable_approle | TF_VAR_kubernetes_auth_mount | TF_VAR_kubernetes_auth_audience) ;;
+      TF_VAR_permesi_bootstrap_renewal_cidrs | TF_VAR_genesis_bootstrap_renewal_cidrs) ;;
       TF_VAR_permesi_kubernetes_agent | TF_VAR_genesis_kubernetes_agent) ;;
       TF_VAR_permesi_kubernetes_upgrade | TF_VAR_permesi_upgrade_seconds) ;;
       TF_CLI_ARGS* | TF_LOG* | TF_VAR_*) echo "unset $v first: it can override the reviewed inputs" >&2; exit 2 ;;
@@ -680,6 +681,9 @@ Keep the agent running continuously so it can renew the cert-auth token and re-i
 certificates before the 24h TTL expires. If the agent stops long enough for the runtime certs or
 auth token to expire, the services will lose TLS material and can get stuck until the agent is
 restarted with valid bootstrap certificates.
+
+The bootstrap certificate itself ends after 7 to 30 days. Turn on
+[its renewal](openbao/contrib/opentofu/README.md#renew-the-bootstrap-certificate), or replace it in time.
 
 Run the agent as a long-lived service so it can renew tokens and rotate certificates:
 
@@ -851,7 +855,9 @@ named here are the ones a hand-made equivalent most easily gets wrong.
   optional Genesis Kubernetes role adds another, `genesis-kubernetes-agent`, and
   `enable_approle=false` leaves out the two for AppRole. The
   quotas limit those paths; they grant nothing. Neither Genesis nor its Agent may
-  issue bootstrap certificates.
+  issue bootstrap certificates. The optional
+  [renewal](openbao/contrib/opentofu/README.md#renew-the-bootstrap-certificate) has a
+  login of its own, with two more quotas.
 
 ---
 

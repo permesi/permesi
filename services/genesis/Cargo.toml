@@ -39,6 +39,9 @@ assets = [
     ["../../contrib/systemd/genesis.env.example", "usr/share/doc/genesis/genesis.env.example", "644"],
     ["../../contrib/openbao-agent/genesis.hcl", "usr/share/doc/genesis/openbao-agent.hcl", "644"],
     ["../../contrib/openbao-agent/openbao-agent-genesis.service", "usr/share/doc/genesis/openbao-agent-genesis.service", "644"],
+    ["../../contrib/openbao-agent/openbao-bootstrap-renew", "usr/share/doc/genesis/openbao-bootstrap-renew", "755"],
+    ["../../contrib/openbao-agent/openbao-bootstrap-renew@.service", "usr/share/doc/genesis/openbao-bootstrap-renew@.service", "644"],
+    ["../../contrib/openbao-agent/openbao-bootstrap-renew@.timer", "usr/share/doc/genesis/openbao-bootstrap-renew@.timer", "644"],
 ]
 
 [package.metadata.generate-rpm]
@@ -60,6 +63,9 @@ assets = [
     { source = "../../contrib/systemd/genesis.env.example", dest = "/usr/share/doc/genesis/genesis.env.example", mode = "644", doc = true },
     { source = "../../contrib/openbao-agent/genesis.hcl", dest = "/usr/share/doc/genesis/openbao-agent.hcl", mode = "644", doc = true },
     { source = "../../contrib/openbao-agent/openbao-agent-genesis.service", dest = "/usr/share/doc/genesis/openbao-agent-genesis.service", mode = "644", doc = true },
+    { source = "../../contrib/openbao-agent/openbao-bootstrap-renew", dest = "/usr/share/doc/genesis/openbao-bootstrap-renew", mode = "755", doc = true },
+    { source = "../../contrib/openbao-agent/openbao-bootstrap-renew@.service", dest = "/usr/share/doc/genesis/openbao-bootstrap-renew@.service", mode = "644", doc = true },
+    { source = "../../contrib/openbao-agent/openbao-bootstrap-renew@.timer", dest = "/usr/share/doc/genesis/openbao-bootstrap-renew@.timer", mode = "644", doc = true },
 ]
 
 [lints]

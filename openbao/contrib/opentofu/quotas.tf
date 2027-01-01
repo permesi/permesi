@@ -15,6 +15,9 @@ resource "vault_quota_rate_limit" "genesis" {
     approle-agent = { path = "auth/${vault_auth_backend.approle[0].path}/", role = vault_approle_auth_backend_role.genesis_agent[0].role_name }
     } : {}, var.genesis_kubernetes_agent == null ? {} : {
     kubernetes-agent = { path = "auth/${var.kubernetes_auth_mount}/", role = vault_kubernetes_auth_backend_role.genesis_agent[0].role_name }
+    }, !contains(keys(local.bootstrap_renewal), "genesis") ? {} : {
+    renew          = { path = "auth/${vault_auth_backend.cert.path}/", role = vault_cert_auth_backend_role.bootstrap_renew["genesis"].name }
+    bootstrap-sign = { path = "${vault_mount.pki_int.path}/sign/${vault_pki_secret_backend_role.genesis_bootstrap.name}", role = null }
   })
   name     = var.instance == null ? "genesis-${each.key}" : "${var.instance}-genesis-${each.key}"
   path     = var.instance == null ? each.value.path : "${var.instance}/${each.value.path}"

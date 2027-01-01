@@ -71,7 +71,7 @@ The resources are defined in `openbao/contrib/opentofu/`:
 - **PKI (TLS certificates)**: mounted at `pki-root` and `pki-int`
   - Runtime roles: `permesi-runtime`, `genesis-runtime`
   - Bootstrap roles: `permesi-bootstrap`, `genesis-bootstrap`
-  - Cert auth roles: `permesi-agent`, `genesis-agent`
+  - Cert auth roles: `permesi-agent`, `genesis-agent`, and optionally `permesi-renew`, `genesis-renew`
 ### Permesi Configuration Secrets
 
 - Path: `secret/permesi/config`
@@ -192,8 +192,12 @@ Then pass that wrapping token to the service via `*_OPENBAO_WRAPPED_TOKEN`.
 - **VMs: AppRole** with wrapped, single-use SecretIDs. See
   [Agent AppRole](#agent-approle-with-single-use-secretids). It also runs on Kubernetes, for
   clusters whose API server OpenBao cannot reach.
+- **A server with systemd: a client certificate** is the other way, with a key that stays on the
+  server. The examples in the packages use it. Let it
+  [renew itself](contrib/opentofu/README.md#renew-the-bootstrap-certificate), or the Agent stops after
+  30 days at most.
 
-Both give the Agent the same policies and token limits. With Kubernetes auth alone, set
+All give the Agent the same policies and token limits. With Kubernetes auth alone, set
 `enable_approle=false` in the module; see
 [Running without AppRole](contrib/opentofu/README.md#running-without-approle).
 
@@ -568,6 +572,7 @@ instance](../docs/second-instance.md), set `BAO_NAMESPACE` to its namespace firs
    bao delete "auth/approle/role/$service"
    bao delete "auth/approle/role/$service-agent"
    bao delete "auth/cert/certs/$service-agent"
+   bao delete "auth/cert/certs/$service-renew"
    bao delete "auth/kubernetes/role/$service-agent"
    ```
 
@@ -611,22 +616,33 @@ instance](../docs/second-instance.md), set `BAO_NAMESPACE` to its namespace firs
    For a second instance the names are `<instance>_genesis_runtime` and
    `openbao_<instance>_genesis`. With the wrong names the answer is empty although logins remain.
 
-5. If an Agent logged in with a certificate, revoke that certificate, and the runtime
-   certificate of the same host. OpenBao checks a certificate login only against lists that
-   were loaded into the login itself, so revoking alone does not lock anybody out:
+5. If an Agent logged in with a certificate, revoke every certificate of the service's name. With
+   [renewal](contrib/opentofu/README.md#renew-the-bootstrap-certificate) a copied key can have made
+   more of them. OpenBao checks a certificate login only against lists that were loaded into the
+   login itself, so revoking alone does not lock anybody out. Repeat the loop for each name of the
+   service, and load the list after the last one:
 
    ```bash
-   bao write pki-int/revoke serial_number="<serial number>"
+   name=auth.example.com
+   for serial in $(bao list -format=json pki-int/certs | tr -d '[]", '); do
+     if bao read -field=certificate "pki-int/cert/$serial" |
+       openssl x509 -noout -checkhost "$name" | grep -q "does match"; then
+       bao write pki-int/revoke serial_number="$serial"
+     fi
+   done
    bao read -field=certificate pki-int/cert/crl > crl.pem
    bao write auth/cert/crls/pki-int crl=@crl.pem
    ```
+
+   This includes runtime certificates. Clients of the service do not ask for this list, and the clean
+   host gets a new one in the next step.
 
    A loaded list does not update itself. Load it again after every further revocation, and
    before the date in it (`openssl crl -in crl.pem -noout -nextupdate`) is over.
 
 6. Put a clean host or pod in place, apply the OpenTofu module again to restore the login
-   from step 1, and start the service with a new SecretID, certificate or ServiceAccount. A
-   new AppRole has a new RoleID.
+   from step 1, and start the service with a new SecretID, certificate or ServiceAccount. Restore
+   a certificate login only after the list of step 5 is loaded. A new AppRole has a new RoleID.
 
 The service notices the lost database login at its next readiness check and stops. Its
 supervisor may restart it until step 6 is done; it cannot log in meanwhile.

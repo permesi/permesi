@@ -9,15 +9,18 @@ inputs. OpenTofu uses the same inputs, and diagnostics report only safe fields."
 import argparse
 import base64
 from contextlib import ExitStack, contextmanager
+import http.client
 import json
 import os
 from pathlib import Path
 import secrets
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 from typing import Final, Literal
 from urllib.error import HTTPError
@@ -118,10 +121,14 @@ def issuer_login(bao, ca, work_root, service, other):
 
 
 @contextmanager
-def process(command):
-    """Reap each local fixture process even when readiness or an assertion fails."""
+def process(command, log=None):
+    """Reap each local fixture process even when readiness or an assertion fails.
+
+    An Agent logs every request and stops answering when nobody reads a full pipe, so one that
+    runs for long needs a file as its log.
+    """
     child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.PIPE, text=True,
+                             stderr=log or subprocess.PIPE, text=True,
                              env={k: v for k, v in os.environ.items() if not k.startswith(("VAULT_", "BAO_"))})
     try:
         yield child
@@ -133,7 +140,8 @@ def process(command):
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
-        child.stderr.close()
+        if child.stderr:
+            child.stderr.close()
 
 
 def wait_for_file(path, child, previous="", seconds=15):
@@ -310,6 +318,234 @@ def agent_approle(bao, ca, work_root, outputs, tokens, names):
             with process(agent) as recovered:
                 check(f"{service} role still accepts a fresh wrapped SecretID after all failed starts",
                       bool(wait_for_file(sink, recovered)))
+
+
+class AgentSocket(http.client.HTTPConnection):
+    """What a service reaches: the Agent's listener, without a credential of its own."""
+    def __init__(self, path):
+        super().__init__("localhost", timeout=10)
+        self.path = str(path)
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(10)
+        self.sock.connect(self.path)
+
+    @classmethod
+    def call(cls, path, method, target, body=None, token=None):
+        connection = cls(path)
+        try:
+            connection.request(method, f"/v1/{target}", None if body is None else json.dumps(body),
+                               {"X-Vault-Token": token} if token else {})
+            response = connection.getresponse()
+            raw = response.read()
+            return response.status, json.loads(raw) if raw else {}
+        except (OSError, http.client.HTTPException):
+            return 0, {}
+        finally:
+            connection.close()
+
+
+def bootstrap_renewal(bao, tofu, env, ca, work_root):
+    """Let a certificate Agent outlive its first certificate, and check who else could renew it."""
+    script = REPO / "contrib/openbao-agent/openbao-bootstrap-renew"
+    names = {"permesi": "auth.permesi.localhost", "genesis": "genesis.permesi.localhost"}
+    dirs, configs = {}, {}
+    for svc, name in names.items():
+        dirs[svc] = work_root / f"{svc}-renewal"
+        dirs[svc].mkdir(mode=0o700)
+        # Long enough to be due only after ten seconds: OpenBao dates a certificate 30 seconds back.
+        st, issued = bao.call("POST", f"pki-int/issue/{svc}-bootstrap", body={"common_name": name, "ttl": "90s"})
+        check(f"{svc} gets a bootstrap certificate of 90 seconds", st == 200, str(st))
+        (dirs[svc] / "cert_file.pem").write_text(issued["data"]["certificate"])
+        (dirs[svc] / "key_file.pem").write_text(issued["data"]["private_key"])
+        shutil.copy(ca, dirs[svc] / "ca_cert.pem")
+        # The example as it is shipped, with the places of this fixture.
+        text = (REPO / f"contrib/openbao-agent/{svc}.hcl").read_text()
+        for old, value in (("https://openbao.example.invalid:8200", bao.addr), (f"/etc/{svc}/bootstrap", str(dirs[svc])),
+                           (f"/run/{svc}", str(dirs[svc])), ('socket_user  = "openbao"', f'socket_user  = "{os.getuid()}"'),
+                           (f'socket_group = "{svc}"', f'socket_group = "{os.getgid()}"')):
+            if old not in text:
+                raise SystemExit(f"{svc}.hcl has no {old}")
+            text = text.replace(old, value)
+        configs[svc] = dirs[svc] / "agent.hcl"
+        configs[svc].write_text(text)
+    first_end = time.time() + 90
+
+    def script_run(action, svc="permesi", directory=None, **extra):
+        plain = {k: v for k, v in os.environ.items() if not k.startswith(("VAULT_", "BAO_"))}
+        directory = directory or dirs[svc]
+        return subprocess.run([str(script), action, svc], text=True, capture_output=True, env={
+            **plain, "BAO_ADDR": bao.addr, "BOOTSTRAP_DIR": str(directory), "BOOTSTRAP_TTL": "90s",
+            "AGENT_SOCKET": str(directory / "agent.sock"), **extra})
+
+    pair = lambda svc="permesi": [(dirs[svc] / f).read_text() for f in ("cert_file.pem", "key_file.pem")]
+    before = pair()
+    r = script_run("renew-now")
+    check("without the option nothing renews a bootstrap certificate, and the old pair stays",
+          r.returncode == 1 and "not renewed" in r.stderr and pair() == before, r.stderr[-200:])
+
+    # The container sees the address of Podman's network or its port forwarder.
+    for svc in names:
+        env[f"TF_VAR_{svc}_bootstrap_renewal_cidrs"] = '["10.0.0.0/8","127.0.0.0/8","169.254.0.0/16","172.16.0.0/12","192.168.0.0/16"]'
+    r = tofu("apply", "-auto-approve", "-input=false")
+    check("turning renewal on adds two logins, two policies and two quotas and changes nothing else",
+          r.returncode == 0 and "6 added, 0 changed, 0 destroyed" in r.stdout, f"rc={r.returncode}")
+    if r.returncode:
+        return
+
+    def renew_token(svc, role):
+        ctx = ssl.create_default_context(cafile=str(ca))
+        ctx.load_cert_chain(str(dirs[svc] / "cert_file.pem"), str(dirs[svc] / "key_file.pem"))
+        st, login = bao.call("POST", "auth/cert/login", token=None, body={"name": role}, ctx=ctx)
+        return login["auth"]["client_token"] if st == 200 else ""
+
+    def request(name):
+        return run(["openssl", "req", "-new", "-key", str(dirs["permesi"] / "key_file.pem"), "-subj", f"/CN={name}",
+                    "-addext", f"subjectAltName=DNS:{name}"]).stdout
+
+    for svc, other in (("permesi", "genesis"), ("genesis", "permesi")):
+        check(f"{svc} certificate gets no renewal login of {other}", not renew_token(svc, f"{other}-renew"))
+        denied = [bao.call("POST", path, token=renew_token(svc, f"{svc}-renew"), body=body)[0] for path, body in (
+            (f"pki-int/sign/{other}-bootstrap", {"csr": request(names[other])}),
+            (f"pki-int/issue/{svc}-bootstrap", {"common_name": names[svc]}),
+            (f"pki-int/sign/{svc}-runtime", {"csr": request(names[svc])}),
+            (f"pki-int/sign/{svc}-bootstrap", {"csr": request(names[svc]), "alt_names": names[svc]}))]
+        denied += [bao.call("GET", path, token=renew_token(svc, f"{svc}-renew"))[0]
+                   for path in (f"database/creds/{svc}", "auth/token/lookup-self")]
+        check(f"{svc} renewal login can only sign a request for its own bootstrap role", denied == [403] * 6, str(denied))
+        st, _ = bao.call("POST", f"pki-int/sign/{svc}-bootstrap", token=renew_token(svc, f"{svc}-renew"),
+                         body={"csr": request(names[other])})
+        check(f"{svc} renewal login gets no certificate for the name of {other}", st == 400, str(st))
+    token = renew_token("permesi", "permesi-renew")
+    used = [bao.call("POST", "pki-int/sign/permesi-bootstrap", token=token, body={"csr": request(names["permesi"])})[0]
+            for _ in range(2)]
+    check("a renewal login signs one certificate", used == [200, 403], str(used))
+
+    role = "auth/cert/certs/permesi-renew"
+    allowed = bao.call("GET", role)[1]["data"]["token_bound_cidrs"]
+    bao.call("POST", role, body={"token_bound_cidrs": ["192.0.2.1/32"]})
+    before = pair()
+    r = script_run("renew-now")
+    check("a copied key cannot be renewed from another address", r.returncode == 1 and pair() == before
+          and not renew_token("permesi", "permesi-renew"))
+    bao.call("POST", role, body={"token_bound_cidrs": allowed})
+
+    # Short Agent logins, so that it logs in again with each certificate. Put back below.
+    agent_role = "auth/cert/certs/permesi-agent"
+    limits = {k: bao.call("GET", agent_role)[1]["data"][k] for k in ("token_ttl", "token_max_ttl")}
+    bao.call("POST", agent_role, body={"token_ttl": 5, "token_max_ttl": 12})
+    sock = dirs["permesi"] / "agent.sock"
+    created = lambda: AgentSocket.call(sock, "GET", "auth/token/lookup-self")[1].get("data", {}).get("creation_time")
+
+    def wait_for_login(previous=None, seconds=40):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if (now := created()) and now != previous:
+                return now
+            time.sleep(.5)
+        return None
+
+    agent = ["bao", "agent", f"-config={configs['permesi']}"]
+    # An Agent that presents the certificate for the service's requests would share the right to renew.
+    shared = dirs["permesi"] / "shared.hcl"
+    shared.write_text(configs["permesi"].read_text().replace("vault {", f"""vault {{
+  client_cert = "{dirs['permesi'] / 'cert_file.pem'}"
+  client_key = "{dirs['permesi'] / 'key_file.pem'}"
+""", 1))
+    log = work_root / "renewal-agent.log"
+    with log.open("a") as out, process(["bao", "agent", f"-config={shared}"], out):
+        check("fixture Agent with a client certificate for every request starts", bool(wait_for_login()))
+        reached = AgentSocket.call(sock, "POST", "auth/cert/login", {"name": "permesi-renew"})[0]
+        before = pair()
+        r = script_run("renew-now")
+        check("the script refuses while the service could renew through its Agent",
+              reached == 200 and r.returncode == 1 and "remove client_cert" in r.stderr and pair() == before,
+              f"{reached} {r.stderr[-200:]}")
+    sock.unlink(missing_ok=True)
+
+    with log.open("a") as out, process(agent, out):
+        last = wait_for_login()
+        check("the shipped Agent example logs in with the bootstrap certificate", bool(last))
+        denied = [AgentSocket.call(sock, "POST", path, body)[0] for path, body in (
+            ("pki-int/sign/permesi-bootstrap", {"csr": request(names["permesi"])}),
+            ("pki-int/issue/permesi-bootstrap", {"common_name": names["permesi"]}))]
+        logins = [AgentSocket.call(sock, "POST", "auth/cert/login", {"name": f"permesi-{x}"})[0] for x in ("renew", "agent")]
+        check("the service cannot get a bootstrap certificate or a certificate login through the socket",
+              denied == [403, 403] and not {0, 200} & set(logins), f"{denied} {logins}")
+        time.sleep(7)
+        check("the Agent renews its token without a client certificate for other requests", created() is not None)
+        generations = {pair()[0]}
+        idle = 0
+        while time.time() < first_end + 15:
+            for svc in names:
+                r = script_run("renew", svc)
+                if r.returncode:
+                    check(f"{svc} renewal run", False, r.stderr[-300:])
+                idle += "nothing to do" in r.stdout
+            generations.add(pair()[0])
+            time.sleep(4)
+        check("the certificate renewed itself at least five times in a row, and only when it was due",
+              len(generations) > 5 and idle > 3, f"{len(generations)} {idle}")
+        now = wait_for_login(last)
+        again = wait_for_login(now)
+        check("the running Agent still logs in again after its first certificate ended",
+              bool(again) and again > first_end, str(again))
+        check("every generation has another key and files only their owner can read",
+              pair()[1] not in before and all((dirs["permesi"] / f).stat().st_mode & 0o777 == 0o600
+                                              for f in ("cert_file.pem", "key_file.pem")))
+    sock.unlink(missing_ok=True)
+    with log.open("a") as out, process(agent, out):
+        check("a restarted Agent logs in with the renewed certificate", bool(wait_for_login(again)))
+        r = script_run("renew-now")
+        later = wait_for_login(created())
+        check("renewal goes on after the restart", r.returncode == 0 and bool(later), r.stderr[-200:])
+
+    # A stop between the two renames leaves the new key beside the old certificate.
+    permesi = dirs["permesi"]
+    old = (permesi / "cert_file.pem").read_text()
+    script_run("renew-now")
+    (permesi / "cert_file.pem").rename(permesi / "cert_file.pem.new")
+    (permesi / "cert_file.pem").write_text(old)
+    r = script_run("renew")
+    check("the next run completes an interrupted replacement", r.returncode == 0 and "nothing to do" in r.stdout
+          and pair()[0] != old and bool(renew_token("permesi", "permesi-renew")), r.stderr[-200:])
+
+    r = script_run("check")
+    ended = subprocess.run([str(script), "check", "permesi", "1"], text=True, capture_output=True,
+                           env=dict(os.environ, BOOTSTRAP_DIR=str(permesi)))
+    check("the check passes for a fresh certificate and warns below the given number of days",
+          r.returncode == 0 and ended.returncode == 1 and "ends on" in ended.stderr, ended.stderr[-200:])
+
+    # The guide for a stolen key: it may have renewed itself, so every certificate of the name ends.
+    guide = (REPO / "openbao/README.md").read_text()
+    loop = guide[guide.index("   name=auth.example.com\n"):]
+    loop = textwrap.dedent(loop[:loop.index("   ```")]).replace("auth.example.com", names["permesi"])
+    stolen = work_root / "stolen"
+    shutil.copytree(permesi, stolen, ignore=shutil.ignore_patterns("*.sock"))
+    script_run("renew-now", directory=stolen)
+    r = subprocess.run(["bash", "-euo", "pipefail", "-c", loop], text=True, capture_output=True, cwd=stolen, env=dict(
+        {k: v for k, v in os.environ.items() if not k.startswith(("VAULT_", "BAO_"))},
+        BAO_ADDR=bao.addr, BAO_CACERT=str(ca), BAO_TOKEN=ROOT))
+    thief, own = script_run("renew-now", directory=stolen), script_run("renew-now")
+    check("the guide ends a stolen certificate with all its renewals, and the old one of the server",
+          r.returncode == 0 and thief.returncode == own.returncode == 1, r.stderr[-300:])
+    check("the other service keeps its certificate", script_run("renew-now", "genesis").returncode == 0)
+    st, issued = bao.call("POST", "pki-int/issue/permesi-bootstrap", body={"common_name": names["permesi"], "ttl": "90s"})
+    (permesi / "cert_file.pem").write_text(issued["data"]["certificate"])
+    (permesi / "key_file.pem").write_text(issued["data"]["private_key"])
+    r = script_run("renew-now")
+    check("a new certificate works after that and renews itself", r.returncode == 0, r.stderr[-200:])
+    bao.call("DELETE", "auth/cert/crls/pki-int")
+
+    bao.call("POST", agent_role, body=limits)
+    for svc in names:
+        del env[f"TF_VAR_{svc}_bootstrap_renewal_cidrs"]
+    r = tofu("apply", "-auto-approve", "-input=false")
+    check("turning renewal off removes its six resources", r.returncode == 0
+          and "0 added, 0 changed, 6 destroyed" in r.stdout, f"rc={r.returncode}")
+    r = script_run("renew-now")
+    check("nothing renews a certificate after that", r.returncode == 1 and not renew_token("permesi", "permesi-renew"))
 
 
 # Stands in for the cluster's TokenReview API: it vouches only for the tokens it was given,
@@ -887,6 +1123,7 @@ def main():
                   st == 200 and psql_login(creds["data"]["username"], creds["data"]["password"], svc) == "accepted")
             check(f"{svc} rotated owner refuses its initial password",
                   psql_login(f"openbao_{svc}", owner_passwords[svc], svc) == "refused")
+        bootstrap_renewal(bao, tofu, env, ca, work_root)
         names = kubernetes_and_dns(bao, args.openbao_image, tofu, env, certs, cert_login, work_root)
         # Before the Agent checks: they shorten a role's token lifetime, which a plan would show.
         approle_upgrade(tofu)
