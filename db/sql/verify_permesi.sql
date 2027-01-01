@@ -1114,22 +1114,37 @@ BEGIN
 
     -- Cleanup function should delete expired rows and retain active rows. During an upgrade the same
     -- function works on empty copies of the tables it names. They have the columns, defaults and
-    -- checks of the real ones, but neither their triggers nor their references.
+    -- checks of the real ones, but neither their triggers nor their references, and no rows of users.
+    -- The function can't see the real tables, so it fails here when it names one that is not copied.
     IF current_setting('permesi_verify.inside', true) = 'on' THEN
         DECLARE
             source TEXT := pg_get_functiondef('public.cleanup_expired_tokens()'::regprocedure);
             replaced TEXT;
             change TEXT[];
-            own RECORD;
+            own TEXT;
         BEGIN
-            FOR own IN SELECT relname FROM pg_catalog.pg_class WHERE relnamespace = 'public'::regnamespace
-                AND relkind IN ('r', 'p') AND source ~ ('\m' || relname || '\M') LOOP
+            -- Every table that the function names.
+            FOREACH own IN ARRAY ARRAY[
+                'admin_attempts', 'application_audit_log', 'application_machine_secrets',
+                'application_machine_tokens', 'application_machine_use', 'auth_rate_limits',
+                'avatar_moderation_events', 'email_verification_tokens', 'entry_rule_audit_log',
+                'identity_provider_audit_log', 'network_bans', 'network_blocks', 'network_limit_events',
+                'network_limit_requests', 'network_limits', 'oauth_authorization_codes',
+                'oauth_authorization_requests', 'oauth_client_secrets', 'oauth_refresh_families',
+                'oauth_token_issuances', 'opaque_exchanges', 'password_reset_tokens',
+                'platform_operators', 'provider_exchanges', 'public_key_audit_log', 'role_audit_log',
+                'spent_admissions', 'user_deletion_audit_log', 'user_lifecycle_audit_log',
+                'user_mfa_bootstrap_sessions', 'user_mfa_challenge_sessions', 'user_profile_audit_log',
+                'user_sessions', 'username_reservations', 'username_withdrawal_events', 'users',
+                'webauthn_exchanges'] LOOP
                 EXECUTE format('CREATE TEMPORARY TABLE %1$I (LIKE public.%1$I INCLUDING DEFAULTS INCLUDING CONSTRAINTS
-                    INCLUDING GENERATED INCLUDING IDENTITY)', own.relname);
+                    INCLUDING GENERATED INCLUDING IDENTITY)', own);
             END LOOP;
             FOREACH change SLICE 1 IN ARRAY ARRAY[
                 ['FUNCTION public.cleanup_expired_tokens(', 'FUNCTION pg_temp.cleanup_expired_tokens('],
-                ['SET search_path TO ''public'', ''pg_temp''', 'SET search_path TO ''pg_temp'', ''public'''],
+                ['SET search_path TO ''public'', ''pg_temp''', 'SET search_path TO ''pg_temp'''],
+                -- It has its own search_path. This step takes 100 rows at most, also of the real table.
+                ['PERFORM maintain_email_outbox();', 'PERFORM public.maintain_email_outbox();'],
                 -- Who lost the right to come in was checked above, for one account.
                 ['PERFORM end_lost_entry();', '']] LOOP
                 replaced := replace(source, change[1], change[2]);
