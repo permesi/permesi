@@ -14,7 +14,7 @@ more than that. Find the version you come from and do what every matching line s
 | 0.7.3 to 0.7.5 | after step 5 | If you ever ran `separate_owner.sql`, run the new one once more. |
 | 0.7.0 to 0.7.5 | step 7 | Use the new `check.sql`. If the jobs of `pg_cron` end with `connection failed`, set `cron.host` as in [pg_cron setup](../SETUP.md#pg_cron-setup-one-time). |
 | 0.7.0 to 0.7.7 | before step 6 | If you run `openbao/prune_transit_versions.sh`, replace every copy, see [below](#the-script-that-removes-old-key-versions). |
-| 0.7.0 to 0.7.7 | before step 6 | If you copied `contrib/openbao-agent/*.hcl`: write `reload = true` without quotes and remove `cache {}`. The corrected examples were tried with OpenBao 2.7.4. The Helm charts are not affected. |
+| 0.7.0 to 0.7.7 | before step 6 | If you copied `contrib/openbao-agent/*.hcl`: write `reload = true` without quotes and remove `cache {}`. The corrected examples start with OpenBao 2.7.4. The Helm charts are not affected. |
 | 0.7.0 to 0.7.7 | step 6 | A client may prove itself in one way only: its secret with Basic, or none for a public client. A secret in the form is refused with `invalid_client`. |
 | 0.7.0 to 0.7.7 | step 6 | A script that changes the permissions of a client has to say [which ones it read](#a-script-that-changes-permissions). |
 
@@ -26,15 +26,23 @@ It names the rows and changes nothing. To keep a row and the accounts connected 
 as `openbao_permesi` in the database of Permesi, here for `oidc_corp`, and repeat the upgrade:
 
 ```sql
-BEGIN;
-INSERT INTO identity_providers (provider, client_id, client_secret, enabled, address)
-    SELECT 'old_corp', client_id, client_secret, enabled, address
-    FROM identity_providers WHERE provider = 'oidc_corp';
-UPDATE user_identities SET provider = 'old_corp' WHERE provider = 'oidc_corp';
-DELETE FROM identity_providers WHERE provider = 'oidc_corp';
-COMMIT;
+DO $$ BEGIN
+    INSERT INTO identity_providers (provider, client_id, client_secret, enabled, address)
+        SELECT 'old_corp', client_id, client_secret, enabled, address
+        FROM identity_providers WHERE provider = 'oidc_corp';
+    UPDATE user_identities SET provider = 'old_corp' WHERE provider = 'oidc_corp';
+    -- Since 0.7.2 more rows name the provider. Deleting it would delete its entry rules too.
+    IF to_regclass('public.entry_rules') IS NOT NULL THEN
+        UPDATE identity_providers AS new SET new_people = old.new_people, company_hours = old.company_hours
+            FROM identity_providers AS old WHERE new.provider = 'old_corp' AND old.provider = 'oidc_corp';
+        UPDATE user_origins SET provider = 'old_corp' WHERE provider = 'oidc_corp';
+        UPDATE entry_rules SET provider = 'old_corp' WHERE provider = 'oidc_corp';
+    END IF;
+    DELETE FROM identity_providers WHERE provider = 'oidc_corp';
+END $$;
 ```
 
+It either does all of it or nothing. The audit log keeps the old ID.
 Nobody can sign in with the renamed row either. Add the server [in the console](sign-in-providers.md) for that.
 
 ## The script that removes old key versions

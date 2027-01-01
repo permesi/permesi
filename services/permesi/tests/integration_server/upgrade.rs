@@ -462,9 +462,17 @@ INSERT INTO identity_providers (provider, client_id, client_secret, enabled)
 VALUES ('oidc_corp', 'corp', 'vault:v1:synthetic', false), ('oidc_other', 'other', 'vault:v1:synthetic', true);
 INSERT INTO user_identities (user_id, provider, subject) SELECT min(id::text)::uuid, 'oidc_corp', 'by-hand' FROM users";
 
-/// What the upgrade cannot keep as it is stops it, and what an operator added does not.
+/// What can name that provider since 0.7.2.
+const RULES_BY_HAND: &str = "
+UPDATE identity_providers SET new_people = 'listed', company_hours = 48 WHERE provider = 'oidc_corp';
+INSERT INTO entry_rules (provider, kind, value) VALUES ('oidc_corp', 'domain', 'corp.example');
+INSERT INTO user_origins (user_id, provider, subject, address, organization, company)
+SELECT id, 'oidc_corp', 'by-hand', 'someone@corp.example', 'corp.example', false FROM users
+WHERE id NOT IN (SELECT user_id FROM user_origins) LIMIT 1";
+
+/// A lost table stops the upgrade, and what an operator added does not.
 #[tokio::test]
-async fn upgrade_names_what_is_missing_or_in_its_way() -> Result<()> {
+async fn upgrade_names_a_missing_table_and_keeps_added_ones() -> Result<()> {
     let network = TestNetwork::new("permesi-upgrade-own");
     let oldest = releases::oldest()?;
     let postgres = used(network.name(), oldest, "https://issuer.example").await?;
@@ -490,7 +498,46 @@ async fn upgrade_names_what_is_missing_or_in_its_way() -> Result<()> {
             .await?;
     }
 
+    sqlx::raw_sql(
+        "CREATE TABLE of_the_operator AS SELECT 1 AS id; ALTER TABLE users ADD COLUMN note text DEFAULT 'kept'",
+    )
+    .execute(&mut admin)
+    .await?;
+    let before = rows::Stored::now(&mut admin).await?;
+    let (status, messages) = postgres
+        .upgrade_permesi(OWNER, postgres.bootstrap_owner_passwords().0)
+        .await?;
+    ensure!(status == 0, "{messages}");
+    before.unchanged(&mut admin).await?;
+    Ok(())
+}
+
+/// A provider written by hand under a reserved ID stops the upgrade, and the guide says how to keep
+/// it with everything that names it.
+#[tokio::test]
+async fn upgrade_names_a_provider_by_hand_and_the_guide_keeps_it() -> Result<()> {
+    // Later ones refuse such a row themselves. The tables that name a provider differ between these.
+    let possible: Vec<Release> = releases::upgradable()?
+        .into_iter()
+        .filter(|release| release.revision < 9)
+        .collect();
+    for release in [possible.first(), possible.last()].into_iter().flatten() {
+        provider_by_hand_is_kept(*release)
+            .await
+            .with_context(|| format!("from {}", release.name))?;
+    }
+    Ok(())
+}
+
+async fn provider_by_hand_is_kept(release: Release) -> Result<()> {
+    let network = TestNetwork::new("permesi-upgrade-provider");
+    let postgres = used(network.name(), release, "https://issuer.example").await?;
+    let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
+    let with_rules = release.revision >= 5;
     sqlx::raw_sql(PROVIDER_BY_HAND).execute(&mut admin).await?;
+    if with_rules {
+        sqlx::raw_sql(RULES_BY_HAND).execute(&mut admin).await?;
+    }
     let schema = definitions(&mut admin).await?;
     let before = rows::Stored::now(&mut admin).await?;
     refused(&postgres, "The rows oidc_corp, oidc_other of").await?;
@@ -512,24 +559,25 @@ async fn upgrade_names_what_is_missing_or_in_its_way() -> Result<()> {
             .execute(&mut PgConnection::connect(&owner).await?)
             .await?;
     }
-    sqlx::raw_sql(
-        "CREATE TABLE of_the_operator AS SELECT 1 AS id; ALTER TABLE users ADD COLUMN note text DEFAULT 'kept'",
-    )
-    .execute(&mut admin)
-    .await?;
-    let before = rows::Stored::now(&mut admin).await?;
     let (status, messages) = postgres
         .upgrade_permesi(OWNER, postgres.bootstrap_owner_passwords().0)
         .await?;
     ensure!(status == 0, "{messages}");
-    before.unchanged(&mut admin).await?;
     let kept: Vec<String> = sqlx::query_scalar(
-        "SELECT concat_ws(' ', provider, client_id, enabled, count(user_id)) FROM identity_providers
-         LEFT JOIN user_identities USING (provider) WHERE provider LIKE 'old%' GROUP BY provider ORDER BY 1",
+        "SELECT concat_ws(' ', provider, client_id, enabled, new_people, company_hours,
+             (SELECT count(*) FROM user_identities AS i WHERE i.provider = p.provider),
+             (SELECT count(*) FROM user_origins AS o WHERE o.provider = p.provider),
+             (SELECT count(*) FROM entry_rules AS r WHERE r.provider = p.provider))
+         FROM identity_providers AS p WHERE provider ~ '^(old|oidc)_' ORDER BY 1",
     )
     .fetch_all(&mut admin)
     .await?;
-    assert_eq!(kept, ["old_corp corp f 1", "old_other other t 0"]);
+    let corp = if with_rules {
+        "old_corp corp f listed 48 1 1 1"
+    } else {
+        "old_corp corp f nobody 24 1 0 0"
+    };
+    assert_eq!(kept, [corp, "old_other other t nobody 24 0 0 0"]);
     Ok(())
 }
 
@@ -665,6 +713,7 @@ async fn bootstrap_refuses_a_database_of_another_release_and_names_the_upgrade()
     let before = Everything::now(&mut permesi, &mut genesis).await?;
     bootstrap_refused(&postgres, "upgrade it with upgrade_permesi.sql").await?;
     traps_stop_the_bootstrap(&postgres, &mut permesi, "Permesi").await?;
+    preflight_stops_it(postgres.bootstrap().await)?;
     assert_eq!(Everything::now(&mut permesi, &mut genesis).await?, before);
 
     // Only the one of Genesis is left.
@@ -672,6 +721,7 @@ async fn bootstrap_refuses_a_database_of_another_release_and_names_the_upgrade()
     ensure!(status == 0, "{messages}");
     let before = Everything::now(&mut permesi, &mut genesis).await?;
     bootstrap_refused(&postgres, "upgrade it with upgrade_genesis.sql").await?;
+    preflight_stops_it(postgres.bootstrap().await)?;
     assert_eq!(Everything::now(&mut permesi, &mut genesis).await?, before);
 
     let (status, messages) =
@@ -683,6 +733,7 @@ async fn bootstrap_refuses_a_database_of_another_release_and_names_the_upgrade()
     let before = Everything::now(&mut permesi, &mut genesis).await?;
     bootstrap_refused(&postgres, "genesis has schema revision 1000, newer than").await?;
     traps_stop_the_bootstrap(&postgres, &mut genesis, "Genesis").await?;
+    preflight_stops_it(postgres.bootstrap().await)?;
     assert_eq!(Everything::now(&mut permesi, &mut genesis).await?, before);
     sqlx::raw_sql("DELETE FROM schema_revisions WHERE revision = 1000")
         .execute(&mut genesis)
@@ -698,6 +749,15 @@ async fn bootstrap_refuses_a_database_of_another_release_and_names_the_upgrade()
     further_instance_is_checked_by_itself(&postgres).await
 }
 
+/// Requires that a bootstrap with everything it needs, also the passwords, stopped in its first check.
+fn preflight_stops_it(bootstrap: Result<()>) -> Result<()> {
+    ensure!(
+        bootstrap.is_err_and(|error| error.to_string().contains("preflight.sql")),
+        "the bootstrap did not stop in its first check"
+    );
+    Ok(())
+}
+
 /// A further instance is installed beside the first one. Only its own databases can stop it.
 async fn further_instance_is_checked_by_itself(postgres: &PostgresContainer) -> Result<()> {
     postgres.bootstrap_instance("shop").await?;
@@ -710,11 +770,7 @@ async fn further_instance_is_checked_by_itself(postgres: &PostgresContainer) -> 
     .execute(&mut genesis)
     .await?;
     let before = Everything::now(&mut permesi, &mut genesis).await?;
-    let refused = postgres.bootstrap_instance("shop").await;
-    ensure!(
-        refused.is_err_and(|error| error.to_string().contains("preflight.sql")),
-        "a newer Genesis must stop the bootstrap of its instance"
-    );
+    preflight_stops_it(postgres.bootstrap_instance("shop").await)?;
     assert_eq!(Everything::now(&mut permesi, &mut genesis).await?, before);
     postgres.bootstrap().await?;
     sqlx::raw_sql("DELETE FROM schema_revisions WHERE revision = 1000")

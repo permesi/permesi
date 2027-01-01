@@ -317,6 +317,7 @@ to do:
 | `Tables that belong to revision … are missing`, or `The schema of this database is not the one of Genesis, these columns are missing or different` | something was lost or changed by hand; restore the backup, or put back what is named. Tables and columns that you added are no problem |
 | `The rows … of identity_providers use the reserved beginning oidc_` | [rename them](docs/upgrade-by-version.md#a-sign-in-provider-written-by-hand) |
 | `The database … has schema revision …, older than …`, or `… has no schema revision`, from `00_init.sql` | run the upgrade that the message names |
+| `The database … has schema revision …, newer than …`, from `00_init.sql` | use the SQL files of the release that runs on this database, or a later one |
 | `Run the upgrade as the role that owns the Permesi tables` | connect as `openbao_permesi`, or with the login that OpenBao issues for the upgrade |
 | `Run the upgrade as the role that owns the Genesis tables` | connect as `openbao_genesis` |
 | `canceling statement due to lock timeout` | something else uses the tables, such as a backup; repeat afterwards |
