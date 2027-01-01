@@ -12,7 +12,7 @@ more than that. Find the version you come from and do what every matching line s
 | 0.7.0 to 0.7.2 | before step 6 | Apply the [OpenTofu module](../openbao/contrib/opentofu/README.md) of the new version. With an OpenBao Agent, set the `token_ttl` of its login to at least one hour. Allow one more database connection per replica. |
 | 0.7.0 to 0.7.3 | step 6 | Every [admission token has to name its purpose](registration-security.md#admission-tokens). Replace Genesis, Permesi and the web application together, and ask people to reload open pages. A program of your own that calls `/token` of Genesis has to send `purpose`. |
 | 0.7.3 to 0.7.5 | after step 5 | If you ever ran `separate_owner.sql`, run the new one once more. |
-| 0.7.0 to 0.7.5 | step 7 | Use the new `check.sql`. If the jobs of `pg_cron` end with `connection failed`, set `cron.host` as in [pg_cron setup](../SETUP.md#pg_cron-setup-one-time). |
+| 0.7.0 to 0.7.5 | step 7 | Use the new `check.sql`. If the jobs of `pg_cron` end with `connection failed`, set `cron.host` and create the jobs again, as in [pg_cron setup](../SETUP.md#pg_cron-setup-one-time). |
 | 0.7.0 to 0.7.7 | before step 6 | If you run `openbao/prune_transit_versions.sh`, replace every copy, see [below](#the-script-that-removes-old-key-versions). |
 | 0.7.0 to 0.7.7 | before step 6 | If you copied `contrib/openbao-agent/*.hcl`: write `reload = true` without quotes and remove `cache {}`. The corrected examples start with OpenBao 2.7.4. The Helm charts are not affected. |
 | 0.7.0 to 0.7.7 | step 6 | A client may prove itself in one way only: its secret with Basic, or none for a public client. A secret in the form is refused with `invalid_client`. |

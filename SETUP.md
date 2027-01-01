@@ -418,6 +418,14 @@ cron.host = '/var/run/postgresql'
    `db/sql/cron_jobs.sql` do not apply, and every run ends with `connection failed`. Set up those rules
    in `pg_ident.conf` and `pg_hba.conf` as well.
 
+   A job keeps the address it was created with. If you set `cron.host` when the jobs already exist, remove
+   them in the database `postgres`, and create them again as in step 5:
+
+   ```sql
+   SELECT cron.unschedule(jobid) FROM cron.job
+   WHERE jobname IN ('permesi_cleanup_expired_tokens', 'genesis_tokens_rollover');
+   ```
+
 3. Restart Postgres (example):
 
 ```sh
