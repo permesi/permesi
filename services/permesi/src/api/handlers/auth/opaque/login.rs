@@ -359,6 +359,7 @@ pub async fn opaque_login_finish(
                     }
                 };
 
+            let mut owed = activity::Owed::default();
             let (token, ttl_seconds) = match mfa_state {
                 MfaState::RequiredUnenrolled => {
                     let Ok(ended) = mfa::storage::delete_full_sessions(&mut *tx, user_id).await
@@ -419,7 +420,10 @@ pub async fn opaque_login_finish(
                     )
                     .await
                     {
-                        Ok(token) => (token, auth_state.config().session_ttl_seconds()),
+                        Ok((token, still)) => {
+                            owed = still;
+                            (token, auth_state.config().session_ttl_seconds())
+                        }
                         Err(err) => {
                             error!("Failed to create session: {err}");
                             return (StatusCode::SERVICE_UNAVAILABLE, "Login failed".to_string())
@@ -456,7 +460,7 @@ pub async fn opaque_login_finish(
             } else {
                 None
             };
-            if tx.commit().await.is_err() {
+            if owed.commit(tx, &pool).await.is_err() {
                 error!("OPAQUE login session transaction commit failed");
                 return (StatusCode::SERVICE_UNAVAILABLE, "Login failed".to_string())
                     .into_response();

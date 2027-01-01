@@ -97,6 +97,8 @@ method and outcome. If a slot counts more than one address, it stores no address
   record waits for a database lock at most a tenth of the request's database deadline, and never
   more than 150 ms. When a change to an application's client revokes the access of many accounts,
   no further batch of 500 is recorded after one second.
+- A sign-in that ends the session its browser had before goes through as well. If the account of that session is busy, the
+  record follows after the sign-in and waits for up to ten seconds, because whoever holds the session could keep the account busy.
 - A refused second factor still uses up one of the allowed attempts.
 
 ## Retention

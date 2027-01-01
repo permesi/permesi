@@ -1,6 +1,6 @@
 //! Sign-ins that meet a change of the provider or of its rules in the same browser.
 
-use super::newcomers::{ALICE, DONE, gmail};
+use super::newcomers::{ALICE, BOB, DONE, gmail};
 use super::*;
 use crate::api::handlers::auth::{
     authority_guard::{AuthorityGuard, Policy},
@@ -108,5 +108,161 @@ async fn provider_sign_in_and_a_change_under_the_session_it_ends_both_succeed() 
     }
     assert_eq!(refused, Vec::<String>::new());
     assert_eq!(lab.count("SELECT count(*) FROM entry_rules").await?, 4);
+    Ok(())
+}
+
+impl Lab {
+    /// Returns once `many` connections wait for a lock.
+    async fn waiting(&self, many: i64) -> Result<()> {
+        let waiting = async {
+            while self.count("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'").await? < many {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            anyhow::Ok(())
+        };
+        tokio::time::timeout(Duration::from_secs(10), waiting).await?
+    }
+
+    async fn exists(&self, session: &str) -> Result<bool> {
+        Ok(
+            sqlx::query_scalar("SELECT EXISTS(SELECT FROM user_sessions WHERE session_hash=$1)")
+                .bind(hash_session_token(session))
+                .fetch_one(self.pool())
+                .await?,
+        )
+    }
+
+    /// Alice and Bob sign in at once, each in a browser that shows `sessions` of the other one. Both
+    /// have come as far as the settings of the provider before either can go on.
+    async fn swap(&self, addresses: [&str; 2], sessions: &[String; 2]) -> Result<[Landing; 2]> {
+        self.google.reset().await;
+        let mut trips = Vec::new();
+        for (subject, address) in [ALICE, BOB].into_iter().zip(addresses) {
+            let trip = self.leave(LOGIN).await?;
+            let mut said = claims(&trip, subject)?;
+            if let (Some(said), Some(about)) = (said.as_object_mut(), gmail(address).as_object()) {
+                said.extend(about.clone());
+            }
+            let code = format!("code={subject}");
+            Mock::given(method("POST"))
+                .and(wiremock::matchers::body_string_contains(code.as_str()))
+                .respond_with(token(&said))
+                .mount(&self.google)
+                .await;
+            let query = trip.query()?.replace("code=one-time", &code);
+            trips.push((trip.cookie, query));
+        }
+        let [(alice, alices), (bob, bobs)] = trips.as_slice() else {
+            anyhow::bail!("two trips");
+        };
+        let [of_alice, of_bob] = sessions;
+        let mut settings = self.pool().begin().await?;
+        sqlx::query("SELECT FROM identity_providers FOR UPDATE")
+            .execute(&mut *settings)
+            .await?;
+        let (first, second, released) = tokio::join!(
+            self.land_as(of_bob, Some(alice), alices),
+            self.land_as(of_alice, Some(bob), bobs),
+            async {
+                self.waiting(2).await?;
+                anyhow::Ok(settings.rollback().await?)
+            }
+        );
+        released?;
+        Ok([first?, second?])
+    }
+}
+
+/// Two people change places at two browsers, and neither sign-in may wait for the other one.
+async fn both_change_places(addresses: [&str; 2], required_mfa: bool) -> Result<Lab> {
+    let mut lab = Lab::new().await?;
+    lab.run("UPDATE identity_providers SET new_people='anyone'")
+        .await?;
+    let (_, alice) = lab.enters(ALICE, &gmail("alice@gmail.com")).await?;
+    let (_, bob) = lab.enters(BOB, &gmail("bob@gmail.com")).await?;
+    if required_mfa {
+        lab.restart(AuthState::with_required_mfa)?;
+    }
+    let sessions = [alice, bob];
+    for (landing, old) in lab.swap(addresses, &sessions).await?.iter().zip(&sessions) {
+        assert_eq!(landing.location, DONE);
+        assert!(landing.session.is_some() && !lab.exists(old).await?);
+    }
+    // Both learn that their old session ended, if need be a moment later.
+    let recorded = async {
+        while lab
+            .count(
+                "SELECT count(DISTINCT user_id) FROM sign_in_activity WHERE kind='session_ended'",
+            )
+            .await?
+            < 2
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        anyhow::Ok(())
+    };
+    tokio::time::timeout(Duration::from_secs(10), recorded).await??;
+    Ok(lab)
+}
+
+const FULL_SESSIONS: &str =
+    "SELECT count(*) FROM user_sessions WHERE user_id IN (SELECT user_id FROM user_origins)";
+
+#[tokio::test]
+async fn provider_sign_ins_change_places_while_both_addresses_change() -> Result<()> {
+    let lab = Box::pin(both_change_places(
+        ["alice.new@gmail.com", "bob.new@gmail.com"],
+        false,
+    ))
+    .await?;
+    let moved = "SELECT count(*) FROM users WHERE email LIKE '%.new@gmail.com'";
+    assert_eq!(lab.count(moved).await?, 2);
+    assert_eq!(lab.count(FULL_SESSIONS).await?, 2);
+    Ok(())
+}
+
+/// Whoever has to set up a second factor loses all their full sessions.
+#[tokio::test]
+async fn provider_sign_ins_change_places_while_a_second_factor_becomes_required() -> Result<()> {
+    let lab = Box::pin(both_change_places(
+        ["alice@gmail.com", "bob@gmail.com"],
+        true,
+    ))
+    .await?;
+    assert_eq!(lab.count(FULL_SESSIONS).await?, 0);
+    Ok(())
+}
+
+/// A sign-in that isn't complete yet ends nothing, so it doesn't wait for the old session either.
+#[tokio::test]
+async fn provider_sign_in_without_its_second_factor_leaves_the_old_session_alone() -> Result<()> {
+    let mut lab = Lab::new().await?;
+    lab.run("UPDATE identity_providers SET new_people='anyone'")
+        .await?;
+    lab.enters(ALICE, &gmail("alice@gmail.com")).await?;
+    lab.restart(AuthState::with_required_mfa)?;
+    let old = insert_session(lab.pool(), lab.f.user).await?;
+    let mut busy = lab.pool().begin().await?;
+    sqlx::query("SELECT FROM user_sessions WHERE session_hash=$1 FOR SHARE")
+        .bind(hash_session_token(&old))
+        .execute(&mut *busy)
+        .await?;
+    for (subject, address) in [(ALICE, "alice@gmail.com"), (BOB, "bob@gmail.com")] {
+        let trip = lab.leave(LOGIN).await?;
+        let mut said = claims(&trip, subject)?;
+        if let (Some(said), Some(about)) = (said.as_object_mut(), gmail(address).as_object()) {
+            said.extend(about.clone());
+        }
+        lab.google_says(token(&said)).await;
+        let landing = lab
+            .land_as(&old, Some(&trip.cookie), &trip.query()?)
+            .await?;
+        assert_eq!(landing.location, DONE, "{address}");
+    }
+    busy.rollback().await?;
+    assert!(lab.exists(&old).await?);
+    let remembered =
+        "SELECT count(*) FROM user_mfa_bootstrap_sessions WHERE replaces_hash IS NOT NULL";
+    assert_eq!(lab.count(remembered).await?, 2);
     Ok(())
 }

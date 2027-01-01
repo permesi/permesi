@@ -535,6 +535,13 @@ impl AuthState {
         self
     }
 
+    /// The same server after an operator made the second factor mandatory.
+    #[cfg(test)]
+    pub(super) fn with_required_mfa(mut self) -> Self {
+        self.mfa = self.mfa.with_required(true);
+        self
+    }
+
     pub(crate) fn providers(&self) -> Option<&super::providers::Providers> {
         self.providers.as_ref()
     }

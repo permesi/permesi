@@ -75,8 +75,10 @@ fills it. Limited sessions carry it. It is empty for sessions from before the up
 A new sign-in ends the full session whose cookie the browser sent, even if it belongs to another account: the cookie is
 overwritten, so nobody could use or end that session any more. With a second factor this happens when the factor is accepted,
 and the limited session remembers which session it replaces, for as long as it can be completed. Operators open the admin pages again after it. Other browsers stay
-signed in. If a request is using the old session at that moment, the sign-in waits for it, but at most half a
-second altogether. After that it fails, with 503 or back on the sign-in page after a provider, and the old session is as before.
+signed in. If a request is using the old session at that moment, the sign-in waits for it, but it spends at most half a
+second altogether on that session. After that it fails, with 503 or back on the sign-in page after a provider, and the old session is as before.
+A sign-in that still needs the second factor doesn't wait for it. If it waits for something else for too long, it fails in the same
+way, and the person starts again with the first factor.
 
 If a browser finishes two sign-ins at the same moment, both new sessions exist and the browser keeps only the cookie that arrives
 last. The other session stays until it expires or its owner ends it under **Security**. Permesi can't tell which cookie won, and

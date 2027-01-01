@@ -20,7 +20,7 @@ async fn sign_in(pool: &PgPool, user: Uuid) -> Result<String> {
     let client = Client::at("203.0.113.9");
     let mut tx = pool.begin().await?;
     let attempt = Attempt::new(Method::Password, &client);
-    let token = insert_login_session_on(
+    let (token, owed) = insert_login_session_on(
         &mut tx,
         user,
         &config,
@@ -28,7 +28,7 @@ async fn sign_in(pool: &PgPool, user: Uuid) -> Result<String> {
         SignIn::begun(FirstFactor::Local),
     )
     .await?;
-    tx.commit().await?;
+    owed.commit(tx, pool).await?;
     Ok(token)
 }
 

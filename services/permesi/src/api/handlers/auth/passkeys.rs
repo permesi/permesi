@@ -17,7 +17,7 @@ use crate::api::handlers::{
     AdmissionVerifier,
     auth::{
         AuthState, RateLimitAction,
-        activity::{self, Attempt, Method, Unsuccessful},
+        activity::{self, Attempt, Method, Owed, Unsuccessful},
         mfa::{self, MfaState},
         session::session_cookie_with_ttl,
         storage::{
@@ -259,7 +259,7 @@ pub async fn passkey_login_finish(
         return login_storage_error();
     };
     let attempt = Attempt::new(Method::Passkey, &client);
-    issue_session_for_user(&auth_state, user_id, guard, attempt, sign_in).await
+    issue_session_for_user(&auth_state, &pool, user_id, guard, attempt, sign_in).await
 }
 
 /// One pending login ceremony and the limits it is verified under.
@@ -276,13 +276,13 @@ struct Ceremony<'a> {
 /// only after `webauthn-rs` has authenticated the stored credential, so untrusted assertion
 /// fields cannot select a session identity or disclose whether an account is active.
 /// `attributed` names the account of a stored credential, for the record of a refused attempt.
-async fn verify_passkey_assertion<'a>(
-    pool: &'a PgPool,
+async fn verify_passkey_assertion(
+    pool: &PgPool,
     passkey_service: &PasskeyService,
     ceremony: &Ceremony<'_>,
     auth_response: PublicKeyCredential,
     attributed: &mut Option<Uuid>,
-) -> Result<(Uuid, AuthenticationResult, Transaction<'a, Postgres>), HandlerError> {
+) -> Result<(Uuid, AuthenticationResult, Transaction<'static, Postgres>), HandlerError> {
     let Ceremony {
         auth_id,
         origin,
@@ -505,7 +505,8 @@ async fn create_session_token(
     mfa_state: MfaState,
     attempt: Attempt<'_>,
     sign_in: SignIn,
-) -> Result<(String, i64), HandlerError> {
+) -> Result<(String, i64, Owed), HandlerError> {
+    let mut owed = Owed::default();
     if !matches!(mfa_state, MfaState::Disabled) {
         activity::second_factor_required(connection, user_id, attempt)
             .await
@@ -543,14 +544,18 @@ async fn create_session_token(
         }
         MfaState::Disabled => {
             let ttl = auth_state.config().session_ttl_seconds();
-            (
+            let issued =
                 insert_login_session_on(connection, user_id, auth_state.config(), attempt, sign_in)
-                    .await,
-                ttl,
-            )
+                    .await;
+            let token = issued.map(|(token, still)| {
+                owed = still;
+                token
+            });
+            (token, ttl)
         }
     };
-    Ok((token.map_err(|_| Box::new(login_storage_error()))?, ttl))
+    let token = token.map_err(|_| Box::new(login_storage_error()))?;
+    Ok((token, ttl, owed))
 }
 
 /// Commits credential usage and authority together while current user/credential locks remain held.
@@ -558,8 +563,9 @@ async fn create_session_token(
 /// asked for. Answers 204 with the cookies, or an error without any.
 pub(super) async fn issue_session_for_user(
     auth_state: &AuthState,
+    pool: &PgPool,
     user_id: Uuid,
-    mut guard: Transaction<'_, Postgres>,
+    mut guard: Transaction<'static, Postgres>,
     attempt: Attempt<'_>,
     sign_in: SignIn,
 ) -> axum::response::Response {
@@ -575,7 +581,7 @@ pub(super) async fn issue_session_for_user(
             }
         };
 
-    let (token, ttl_seconds) =
+    let (token, ttl_seconds, owed) =
         match create_session_token(&mut guard, auth_state, user_id, mfa_state, attempt, sign_in)
             .await
         {
@@ -591,7 +597,7 @@ pub(super) async fn issue_session_for_user(
     } else {
         None
     };
-    if guard.commit().await.is_err() {
+    if owed.commit(guard, pool).await.is_err() {
         return login_storage_error();
     }
 

@@ -565,12 +565,12 @@ pub(in crate::api::handlers::auth) fn hash_id(id: Uuid) -> [u8; 32] {
 /// Hold the returned transaction through the session write, then commit. Failed bindings
 /// return no guard; callers must never issue authority without one.
 /// Serialize identity writers up front so concurrent login-history updates cannot upgrade shared locks.
-pub(in crate::api::handlers::auth) async fn lock_identity<'a>(
-    pool: &'a PgPool,
+pub(in crate::api::handlers::auth) async fn lock_identity(
+    pool: &PgPool,
     identity: &ExchangeIdentity,
     created_at: Timestamp,
     timeout_ms: i64,
-) -> Result<Option<Transaction<'a, Postgres>>> {
+) -> Result<Option<Transaction<'static, Postgres>>> {
     let mut tx = super::super::operations::begin_issuance(pool, timeout_ms).await?;
     let record: Option<Option<Vec<u8>>> = sqlx::query_scalar(
         "SELECT opaque_registration_record FROM users WHERE id=$1 AND status='active' AND authentication_not_before<$2

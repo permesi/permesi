@@ -537,7 +537,8 @@ impl Visit<'_> {
         };
         let attempt = Attempt::new(self.provider.method(), self.client);
         let response =
-            passkeys::issue_session_for_user(self.auth, user, tx, attempt, sign_in).await;
+            passkeys::issue_session_for_user(self.auth, self.pool, user, tx, attempt, sign_in)
+                .await;
         if response.status() == StatusCode::NO_CONTENT {
             Ok(response.into_parts().0.headers)
         } else {
@@ -618,7 +619,7 @@ impl Visit<'_> {
     }
 
     /// Finds the account, or creates it for somebody who may enter, and leaves it locked, with the
-    /// session of this browser that the sign-in ends.
+    /// session of this browser if the sign-in ends it.
     async fn lock_account(
         &self,
         description: &Description<'_>,
@@ -637,7 +638,11 @@ impl Visit<'_> {
             let policy = self.auth.config().registration();
             let subject = &person.subject;
             let revision = pending.revision;
-            let headers = self.headers;
+            let mut replaced = Replaced::read(&mut tx, self.headers)
+                .await
+                .map_err(|error| unavailable("sign in", &error))?;
+            // Somebody new has no second factor yet, and has to set it up first where it is required.
+            let complete = !self.auth.mfa().required();
             match entry::create(
                 &mut tx,
                 policy,
@@ -645,11 +650,11 @@ impl Visit<'_> {
                 subject,
                 address,
                 revision,
-                headers,
+                complete.then_some(&mut replaced),
             )
             .await?
             {
-                Created::Account(user, replaced) => {
+                Created::Account(user) => {
                     if !entry::admitted(&mut tx, user, description).await? {
                         return Err(self.refused("no rule lets this address in"));
                     }
@@ -697,7 +702,8 @@ impl Visit<'_> {
     }
 
     /// Locks the account first, then the connection, the session that this sign-in ends and the
-    /// settings, as every change of them does. A round trip from before a suspension or containment of
+    /// settings, as every change of them does. A sign-in that still needs the second factor ends no
+    /// session yet and only remembers it. A round trip from before a suspension or containment of
     /// the account is refused.
     async fn lock_owner(
         &self,
@@ -738,9 +744,15 @@ impl Visit<'_> {
         if usable != Some(true) {
             return Err(self.refused("the account is suspended, or was contained meanwhile"));
         }
-        let replaced = Replaced::held(tx, self.headers)
+        let mfa = mfa::resolve_login_mfa_state_on(tx, owner, self.auth.mfa())
             .await
             .map_err(|error| storage(&error))?;
+        let mut replaced = Replaced::read(tx, self.headers)
+            .await
+            .map_err(|error| storage(&error))?;
+        if mfa == MfaState::Disabled {
+            replaced.lock(tx).await.map_err(|error| storage(&error))?;
+        }
         settings::hold(tx, self.provider, pending.revision).await?;
         let came_this_way = entry::came_with(&mut **tx, owner, self.provider, &person.subject)
             .await
@@ -761,9 +773,6 @@ impl Visit<'_> {
         // Whoever sets up the second factor decides who can sign in from then on. That must be
         // somebody with the account's own password or passkey, so no session is issued or ended.
         // An account that has neither exists only through this provider.
-        let mfa = mfa::resolve_login_mfa_state_on(tx, owner, self.auth.mfa())
-            .await
-            .map_err(|error| storage(&error))?;
         if mfa == MfaState::RequiredUnenrolled
             && !(came_this_way
                 && entry::has_no_credential(&mut **tx, owner)

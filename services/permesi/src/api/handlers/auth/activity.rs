@@ -8,7 +8,8 @@
 //!   then never sends the final message, so waiting for a refusal would miss most of them.
 //! - Refused attempts are counted per hour. Attempts on unknown accounts share a fixed number
 //!   of hourly slots, which bounds the table however many addresses take part.
-//! - Ending a session or revoking access is recorded when possible and never blocked by it.
+//! - Ending a session or revoking access is recorded when possible and never blocked by it. A sign-in
+//!   that ends a session of somebody else writes the record after its commit if that account is busy.
 //! - Expired records are deleted by an always-running worker through a database function that
 //!   refuses to touch recent ones.
 //!
@@ -18,7 +19,7 @@
 use super::utils::Client;
 use anyhow::{Context, Result};
 use service_utils::counters::{Series, TASKS};
-use sqlx::{Connection as _, PgConnection, PgPool};
+use sqlx::{Connection as _, PgConnection, PgPool, Postgres, Transaction};
 use std::{borrow::Cow, time::Duration};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
@@ -364,6 +365,68 @@ pub(crate) async fn sessions_ended(
     }
 }
 
+/// How long the record of an ended session may wait for its account after the sign-in, in milliseconds.
+const OWED_RECORD_WAIT_MS: i64 = 10_000;
+
+/// What a sign-in still owes the history of somebody else whose session it ended: that account was busy.
+/// Whoever shows the session could keep it busy on purpose, so the record isn't given up.
+#[derive(Default)]
+#[must_use = "commit the sign-in with it, or the record is lost"]
+pub(crate) struct Owed(Option<(Uuid, Client)>);
+
+impl Owed {
+    /// Commits the sign-in and then writes the record, if one is owed. Nobody waits for that. Both run
+    /// apart from the request, so a browser that goes away can't separate them.
+    pub(crate) async fn commit(
+        self,
+        transaction: Transaction<'static, Postgres>,
+        pool: &PgPool,
+    ) -> Result<(), sqlx::Error> {
+        let Some((owner, client)) = self.0 else {
+            return transaction.commit().await;
+        };
+        let pool = pool.clone();
+        tokio::spawn(async move {
+            transaction.commit().await?;
+            tokio::spawn(async move {
+                if let Err(error) = record_owed(&pool, owner, &client).await {
+                    error!("Could not record that a session was replaced: {error:#}");
+                }
+            });
+            Ok(())
+        })
+        .await
+        .unwrap_or(Err(sqlx::Error::WorkerCrashed))
+    }
+}
+
+/// Waits for the account first, because [`record_event`] itself gives up after a moment.
+async fn record_owed(pool: &PgPool, owner: Uuid, client: &Client) -> Result<()> {
+    let mut tx = super::operations::begin(pool, OWED_RECORD_WAIT_MS).await?;
+    let account = sqlx::query("SELECT FROM users WHERE id=$1 FOR KEY SHARE")
+        .bind(owner)
+        .fetch_optional(&mut *tx)
+        .await?;
+    // A deleted account has no history.
+    if account.is_some() {
+        let method = Cause::System.name();
+        record_event(&mut tx, "session_ended", method, &[owner], None, client).await?;
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
+/// Records that a sign-in ended the session its browser had before, or says that this is still owed.
+pub(crate) async fn session_replaced(
+    connection: &mut PgConnection,
+    owner: Uuid,
+    client: &Client,
+) -> Owed {
+    let method = Cause::System.name();
+    let recorded = record_event(connection, "session_ended", method, &[owner], None, client).await;
+    Owed(recorded.is_err().then(|| (owner, client.clone())))
+}
+
 /// Records that application access was revoked. `application` is `None` when one action
 /// revoked everything the account had granted.
 pub(crate) async fn app_access_revoked(
@@ -420,9 +483,7 @@ async fn best_effort(
 }
 
 /// Writes records that must never stop the action they describe: refusing to end a session
-/// because its history is unavailable would leave access open. The savepoint keeps a failed
-/// insert from aborting the caller's transaction, and the database function gives up on a
-/// lock well before the caller's own deadline or deadlock detection.
+/// because its history is unavailable would leave access open.
 async fn best_effort_all(
     connection: &mut PgConnection,
     kind: &str,
@@ -431,22 +492,33 @@ async fn best_effort_all(
     application: Option<Uuid>,
     client: &Client,
 ) {
-    let recorded = async {
-        let mut savepoint = connection.begin().await?;
-        sqlx::query("SELECT record_sign_in_event($1,$2,$3,$4,$5::inet,$6)")
-            .bind(kind)
-            .bind(method)
-            .bind(users)
-            .bind(application)
-            .bind(client.ip())
-            .bind(client.country())
-            .execute(&mut *savepoint)
-            .await?;
-        savepoint.commit().await
-    };
-    if recorded.await.is_err() {
+    let recorded = record_event(connection, kind, method, users, application, client).await;
+    if recorded.is_err() {
         error!(kind, "Could not record sign-in activity");
     }
+}
+
+/// The savepoint keeps a failed insert from aborting the caller's transaction, and the database
+/// function gives up on a lock well before the caller's own deadline or deadlock detection.
+async fn record_event(
+    connection: &mut PgConnection,
+    kind: &str,
+    method: &str,
+    users: &[Uuid],
+    application: Option<Uuid>,
+    client: &Client,
+) -> Result<(), sqlx::Error> {
+    let mut savepoint = connection.begin().await?;
+    sqlx::query("SELECT record_sign_in_event($1,$2,$3,$4,$5::inet,$6)")
+        .bind(kind)
+        .bind(method)
+        .bind(users)
+        .bind(application)
+        .bind(client.ip())
+        .bind(client.country())
+        .execute(&mut *savepoint)
+        .await?;
+    savepoint.commit().await
 }
 
 /// Refuses to start on a schema that could not record logins.

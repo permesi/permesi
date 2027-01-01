@@ -11,12 +11,15 @@
 //!
 //! Lock order, for everything that signs in, ends sessions or deletes an account:
 //! 1. Accounts, in the order of their IDs, and as strongly as the transaction will ever need. A new
-//!    sign-in adds the owner of the session it replaces afterwards, but `FOR KEY SHARE`, for which only
-//!    a deletion has to wait.
-//! 2. Full sessions.
+//!    sign-in locks only its own one. It ends at most one session of somebody else, without their
+//!    account: it waits for nobody after it, except a moment for the record of that in their history,
+//!    which is written after the commit if that account is busy.
+//! 2. Full sessions. A deletion locks all of its account right after the account, before anything that
+//!    is deleted with them.
 //! 3. Limited sessions, those for an enrollment first.
 //! 4. The settings of a provider (`identity_providers`), which adding a connection of an account locks
-//!    too. A sign-in with a provider holds them to the end, so it locks the session it replaces before.
+//!    too. A sign-in with a provider holds them to the end, so it locks the session it ends before. One
+//!    that still needs the second factor ends none and locks none.
 //!    A change of an application's entry rules locks that application before all of these.
 //!
 //! Completing a limited session is the exception: it holds that one and then ends the full session
@@ -27,6 +30,7 @@
 //! record gives up after a moment.
 
 use super::{
+    activity::Owed,
     providers::entry,
     session::extract_session_token,
     session_kind::SessionKind,
@@ -51,6 +55,7 @@ pub(crate) enum Policy {
 
 /// Holds current identity and session locks until all new authority is committed.
 pub(crate) struct AuthorityGuard {
+    pool: PgPool,
     transaction: Transaction<'static, Postgres>,
     user: Uuid,
     hash: Vec<u8>,
@@ -136,6 +141,7 @@ impl AuthorityGuard {
         }
         lock_session(&mut transaction, user, &hash, SessionKind::Full).await?;
         Ok(Self {
+            pool: pool.clone(),
             transaction,
             user,
             hash,
@@ -203,6 +209,7 @@ impl AuthorityGuard {
             }
         }
         let mut guard = Self {
+            pool: pool.clone(),
             transaction,
             user,
             hash,
@@ -490,6 +497,7 @@ impl AuthorityGuard {
     ) -> Result<HeaderMap, StatusCode> {
         let user = self.user;
         self.limit_issuance(auth).await?;
+        let mut owed = Owed::default();
         let (token, ttl) = if matches!(self.kind, SessionKind::Full) {
             renew_session_on(&mut self.transaction, user, &self.hash).await
         } else {
@@ -499,7 +507,10 @@ impl AuthorityGuard {
                 .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
             insert_login_session_on(self.connection(), user, auth.config(), attempt, sign_in)
                 .await
-                .map(|token| (token, auth.config().session_ttl_seconds()))
+                .map(|(token, still)| {
+                    owed = still;
+                    (token, auth.config().session_ttl_seconds())
+                })
         }
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         self.consume_original()
@@ -521,7 +532,7 @@ impl AuthorityGuard {
         if let Some(known) = known {
             cookies.append(axum::http::header::SET_COOKIE, known);
         }
-        self.commit()
+        owed.commit(self.transaction, &self.pool)
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         Ok(cookies)

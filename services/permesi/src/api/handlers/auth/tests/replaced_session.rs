@@ -41,8 +41,8 @@ async fn sign_in(pool: &PgPool, user: Uuid, token: Option<&str>) -> Result<Strin
     let sign_in = first_factor(&mut tx, token).await?;
     let attempt = Attempt::new(Method::Password, &client);
     let config = AuthConfig::new("https://permesi.dev".to_owned());
-    let token = insert_login_session_on(&mut tx, user, &config, attempt, sign_in).await?;
-    tx.commit().await?;
+    let (token, owed) = insert_login_session_on(&mut tx, user, &config, attempt, sign_in).await?;
+    owed.commit(tx, pool).await?;
     Ok(token)
 }
 
@@ -279,19 +279,147 @@ async fn a_new_sign_in_gives_up_after_a_moment_and_changes_nothing() -> Result<(
     let user = insert_active_user(pool, "owner@example.test").await?;
     let other = insert_active_user(pool, "other@example.test").await?;
     let old = insert_session(pool, user).await?;
-    let mut busy = pool.begin().await?;
-    sqlx::query("SELECT FROM user_sessions FOR SHARE")
-        .execute(&mut *busy)
-        .await?;
-    let started = std::time::Instant::now();
-    assert!(sign_in(pool, other, Some(&old)).await.is_err());
-    assert!(started.elapsed() < Duration::from_millis(2500));
-    busy.rollback().await?;
-    assert!(alive(pool, &old).await?);
-    let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM user_sessions")
-        .fetch_one(pool)
-        .await?;
-    assert_eq!(sessions, 1);
+    reauthentication(pool, user, &old).await?;
+    for lock in [
+        "SELECT FROM user_sessions FOR SHARE",
+        // Ends with the session, which has to wait for it.
+        "SELECT FROM opaque_exchanges FOR UPDATE",
+    ] {
+        let mut busy = pool.begin().await?;
+        sqlx::query(lock).execute(&mut *busy).await?;
+        let started = std::time::Instant::now();
+        assert!(sign_in(pool, other, Some(&old)).await.is_err(), "{lock}");
+        assert!(started.elapsed() < Duration::from_millis(2500), "{lock}");
+        busy.rollback().await?;
+        assert!(alive(pool, &old).await?);
+        let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM user_sessions")
+            .fetch_one(pool)
+            .await?;
+        assert_eq!(sessions, 1);
+    }
+    Ok(())
+}
+
+/// The owner of the old session learns that it ended, even if their account was busy all the time.
+/// Whoever holds that session could arrange that.
+#[tokio::test]
+async fn a_new_sign_in_records_the_old_session_later_if_its_account_is_busy() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL")?;
+    let pool = &db.pool;
+    let other = insert_active_user(pool, "other@example.test").await?;
+    for second_factor in [false, true] {
+        let user = insert_active_user(pool, &format!("{}@example.test", Uuid::new_v4())).await?;
+        let old = insert_session(pool, user).await?;
+        let (_, limited) = limited_session(pool, other, &old, Policy::Challenge).await?;
+        let mut busy = pool.begin().await?;
+        sqlx::query("SELECT FROM users WHERE id=$1 FOR UPDATE")
+            .bind(user)
+            .execute(&mut *busy)
+            .await?;
+        if second_factor {
+            AuthorityGuard::acquire(pool, &browser(&limited)?, other, Policy::Challenge, 1000)
+                .await
+                .map_err(|status| anyhow!("guard: {status}"))?
+                .issue_full(
+                    &super::auth_state(),
+                    Attempt::new(Method::Totp, &Client::at("203.0.113.9")),
+                    ProvedAt::Now,
+                )
+                .await
+                .map_err(|status| anyhow!("issue: {status}"))?;
+        } else {
+            sign_in(pool, other, Some(&old)).await?;
+        }
+        assert!(!alive(pool, &old).await?);
+        blocked(pool).await?;
+        assert_eq!(
+            recorded(pool, user, "session_ended").await?,
+            Vec::<String>::new()
+        );
+        busy.rollback().await?;
+        let record = async {
+            loop {
+                let found = recorded(pool, user, "session_ended").await?;
+                if !found.is_empty() {
+                    return anyhow::Ok(found);
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let found = tokio::time::timeout(Duration::from_secs(10), record).await??;
+        assert_eq!(found, ["success system x1 203.0.113.9"]);
+    }
+    Ok(())
+}
+
+/// Somebody is about to confirm their password in the session of `token`.
+async fn reauthentication(pool: &PgPool, user: Uuid, token: &str) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO opaque_exchanges (id_hash,purpose,user_id,credential_hash,session_hash,sealed_state,created_at,expires_at)
+         VALUES (sha256('reauth'),'reauth',$1,sha256('record'),$2,decode(repeat('00',64),'hex'),NOW(),NOW()+INTERVAL '5 minutes')",
+    )
+    .bind(user)
+    .bind(hash_session_token(token))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The other way round: the sign-in has locked the session already when the deletion of its account
+/// starts. A database that was dumped and restored deletes what belongs to an account in another order.
+#[tokio::test]
+async fn a_deletion_waits_for_a_sign_in_that_holds_a_session_of_the_account() -> Result<()> {
+    for restored in [false, true] {
+        let db = TestDb::new().await?.context("PostgreSQL")?;
+        let pool = &db.pool;
+        if restored {
+            sqlx::query(
+                "ALTER TABLE user_sessions DROP CONSTRAINT user_sessions_user_id_fkey,
+                     ADD CONSTRAINT user_sessions_user_id_fkey
+                     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE",
+            )
+            .execute(pool)
+            .await?;
+        }
+        let user = insert_active_user(pool, "owner@example.test").await?;
+        let other = insert_active_user(pool, "other@example.test").await?;
+        let old = insert_session(pool, user).await?;
+        let elsewhere = insert_session(pool, user).await?;
+        reauthentication(pool, user, &old).await?;
+        let mut tx = operations::begin(pool, DEADLINE).await?;
+        sqlx::query("SELECT FROM users WHERE id=$1 FOR NO KEY UPDATE")
+            .bind(other)
+            .execute(&mut *tx)
+            .await?;
+        let mut replaced = storage::Replaced::read(&mut tx, &browser(&old)?).await?;
+        replaced.lock(&mut tx).await?;
+        let (own, headers) = (pool.clone(), browser(&elsewhere)?);
+        let deletion = tokio::spawn(async move {
+            let mut guard =
+                AuthorityGuard::acquire_for_target(&own, &headers, user, user, DEADLINE)
+                    .await
+                    .map_err(|status| anyhow!("{status}"))?;
+            let erased =
+                crate::api::handlers::users::deletion::erase(guard.connection(), user, user)
+                    .await?;
+            guard.commit().await?;
+            anyhow::Ok(erased)
+        });
+        blocked(pool).await?;
+        let client = Client::at("203.0.113.9");
+        let attempt = Attempt::new(Method::Password, &client);
+        let config = AuthConfig::new("https://permesi.dev".to_owned());
+        let sign_in = SignIn::begun(FirstFactor::Local).ending(replaced);
+        let (new, owed) = insert_login_session_on(&mut tx, other, &config, attempt, sign_in)
+            .await
+            .with_context(|| format!("restored: {restored}"))?;
+        owed.commit(tx, pool).await?;
+        assert_eq!(
+            deletion.await??,
+            crate::api::handlers::users::deletion::Erasure::Deleted
+        );
+        assert!(alive(pool, &new).await? && !alive(pool, &old).await?);
+    }
     Ok(())
 }
 
@@ -324,7 +452,7 @@ async fn a_new_sign_in_has_one_limit_for_all_waits_on_the_old_session() -> Resul
 
 /// The short limit is only for the old session, and not for what the transaction does after it.
 #[tokio::test]
-async fn a_new_sign_in_keeps_the_usual_lock_timeout_afterwards() -> Result<()> {
+async fn a_new_sign_in_keeps_the_usual_timeouts_afterwards() -> Result<()> {
     let db = TestDb::new().await?.context("PostgreSQL")?;
     let pool = &db.pool;
     let user = insert_active_user(pool, "owner@example.test").await?;
@@ -335,12 +463,13 @@ async fn a_new_sign_in_keeps_the_usual_lock_timeout_afterwards() -> Result<()> {
         let mut tx = operations::begin(pool, usual).await?;
         let sign_in = first_factor(&mut tx, Some(&old)).await?;
         let attempt = Attempt::new(Method::Password, &client);
-        insert_login_session_on(&mut tx, user, &config, attempt, sign_in).await?;
-        let limit: i64 =
-            sqlx::query_scalar("SELECT setting::bigint FROM pg_settings WHERE name='lock_timeout'")
-                .fetch_one(&mut *tx)
-                .await?;
-        assert_eq!(limit, usual);
+        let (_, _owed) = insert_login_session_on(&mut tx, user, &config, attempt, sign_in).await?;
+        let limits: Vec<i64> = sqlx::query_scalar(
+            "SELECT setting::bigint FROM pg_settings WHERE name IN ('lock_timeout','statement_timeout')",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        assert_eq!(limits, [usual, usual]);
         tx.rollback().await?;
     }
     Ok(())
@@ -372,11 +501,13 @@ async fn sign_ins_that_replace_each_others_accounts_do_not_block() -> Result<()>
             .await?;
     }
     let sign_in = first_factor(&mut left, Some(second)).await?;
-    insert_login_session_on(&mut left, *one, &config, attempt, sign_in).await?;
+    let (_, first_owed) =
+        insert_login_session_on(&mut left, *one, &config, attempt, sign_in).await?;
     let sign_in = first_factor(&mut right, Some(first)).await?;
-    insert_login_session_on(&mut right, *two, &config, attempt, sign_in).await?;
-    left.commit().await?;
-    right.commit().await?;
+    let (_, second_owed) =
+        insert_login_session_on(&mut right, *two, &config, attempt, sign_in).await?;
+    first_owed.commit(left, pool).await?;
+    second_owed.commit(right, pool).await?;
     assert!(!alive(pool, first).await? && !alive(pool, second).await?);
     Ok(())
 }
@@ -507,7 +638,7 @@ async fn released(new: tokio::task::JoinHandle<Result<String>>) -> Result<Option
                 .downcast_ref::<sqlx::Error>()
                 .and_then(sqlx::Error::as_database_error)
                 .and_then(sqlx::error::DatabaseError::code);
-            if code.as_deref() == Some("55P03") {
+            if matches!(code.as_deref(), Some("55P03" | "57014")) {
                 return Ok(None);
             }
             Err(error)

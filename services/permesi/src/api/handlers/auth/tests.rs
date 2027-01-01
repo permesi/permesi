@@ -2284,7 +2284,7 @@ async fn login_tracking_preserves_newer_timestamp_and_rolls_back_failed_issuance
         .fetch_one(&mut *older)
         .await?;
     let mut newer = db.pool.begin().await?;
-    super::storage::insert_login_session_on(
+    let (_, owed) = super::storage::insert_login_session_on(
         &mut newer,
         user,
         &five_minutes(),
@@ -2295,14 +2295,14 @@ async fn login_tracking_preserves_newer_timestamp_and_rolls_back_failed_issuance
         super::storage::SignIn::begun(super::storage::FirstFactor::Local),
     )
     .await?;
-    newer.commit().await?;
+    owed.commit(newer, &db.pool).await?;
     let recorded: jiff_sqlx::Timestamp =
         sqlx::query_scalar("SELECT last_login_at FROM users WHERE id=$1")
             .bind(user)
             .fetch_one(&db.pool)
             .await?;
     assert!(recorded > old_time);
-    super::storage::insert_login_session_on(
+    let (_, owed) = super::storage::insert_login_session_on(
         &mut older,
         user,
         &five_minutes(),
@@ -2313,7 +2313,7 @@ async fn login_tracking_preserves_newer_timestamp_and_rolls_back_failed_issuance
         super::storage::SignIn::begun(super::storage::FirstFactor::Local),
     )
     .await?;
-    older.commit().await?;
+    owed.commit(older, &db.pool).await?;
     assert_eq!(
         sqlx::query_scalar::<_, jiff_sqlx::Timestamp>(
             "SELECT last_login_at FROM users WHERE id=$1"
@@ -2325,7 +2325,7 @@ async fn login_tracking_preserves_newer_timestamp_and_rolls_back_failed_issuance
     );
     let other = insert_active_user(&db.pool, "aborted-login@example.test").await?;
     let mut aborted = db.pool.begin().await?;
-    super::storage::insert_login_session_on(
+    let (_, _owed) = super::storage::insert_login_session_on(
         &mut aborted,
         other,
         &five_minutes(),

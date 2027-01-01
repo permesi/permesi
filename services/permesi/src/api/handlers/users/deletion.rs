@@ -33,10 +33,12 @@ pub(crate) async fn erase(
     actor: Uuid,
     target: Uuid,
 ) -> Result<Erasure, sqlx::Error> {
-    // User, then profile, then image, like every other writer. The cascade alone follows the
-    // order in which the foreign keys were created, which a dump and restore can change.
+    // User, then sessions, then profile, then image, like every other writer. The cascade alone follows
+    // the order in which the foreign keys were created, which a dump and restore can change. Somebody
+    // who signs in over one of the sessions holds it and then ends what belongs to it.
     for lock in [
         "SELECT 1 FROM users WHERE id=$1 FOR UPDATE",
+        "SELECT 1 FROM user_sessions WHERE user_id=$1 ORDER BY id FOR UPDATE",
         "SELECT 1 FROM user_public_profiles WHERE user_id=$1 FOR UPDATE",
     ] {
         sqlx::query(lock)

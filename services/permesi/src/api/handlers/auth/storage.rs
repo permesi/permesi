@@ -11,6 +11,7 @@
 //! within that transaction. Limited MFA authority, full-session reauthentication,
 //! OAuth authorization and refresh issuance never record an interactive login.
 
+use super::activity::Owed;
 use crate::{api::handlers::auth::Client, oauth::tokens::UserRevocation};
 use anyhow::{Context, Result, anyhow};
 use jiff_sqlx::Timestamp;
@@ -192,10 +193,10 @@ impl SignIn {
     }
 }
 
-/// How long a sign-in waits for the session it replaces, in milliseconds, all its locks together.
+/// How long a sign-in works on the session it replaces, in milliseconds, all its waits together.
 const REPLACED_SESSION_WAIT_MS: u64 = 500;
 
-/// The full session that a browser had before, and how long the sign-in may still wait for it. Somebody
+/// The full session that a browser had before, and how long the sign-in may still spend on it. Somebody
 /// else may use that session or, with an old cookie, keep it busy, and a sign-in must not hold its
 /// connection and locks for that.
 #[derive(Clone, Debug)]
@@ -220,7 +221,7 @@ impl Replaced {
     /// Its lock makes a wrong code that is counted right now visible. It is given back at once: whoever
     /// ends all sessions of an account takes the limited ones last, so nobody may hold one of them while
     /// waiting for a full one.
-    async fn read(
+    pub(super) async fn read(
         connection: &mut PgConnection,
         headers: &axum::http::HeaderMap,
     ) -> Result<Self, sqlx::Error> {
@@ -250,7 +251,7 @@ impl Replaced {
         };
         let mut savepoint = connection.begin().await?;
         replaced
-            .wait_for(&mut savepoint, sqlx::query(lock).bind(&hash))
+            .within_limit(&mut savepoint, sqlx::query(lock).bind(&hash))
             .await?;
         replaced.hash = sqlx::query_scalar(usable)
             .bind(&hash)
@@ -261,27 +262,20 @@ impl Replaced {
         Ok(replaced)
     }
 
-    /// Reads the session and locks it already. For a sign-in that locks something which comes after
-    /// sessions in the order of [`super::authority_guard`], before it does so.
-    pub(super) async fn held(
-        connection: &mut PgConnection,
-        headers: &axum::http::HeaderMap,
-    ) -> Result<Self, sqlx::Error> {
-        let mut replaced = Self::read(connection, headers).await?;
-        replaced.lock(connection).await?;
-        Ok(replaced)
-    }
-
-    /// Locks the session and says whose it is, unless it is over.
+    /// Locks the session and says whose it is, unless it is over. A sign-in that will be complete and
+    /// locks something which comes after sessions in the order of [`super::authority_guard`] calls it
+    /// before that, and again when it ends the session.
     ///
-    /// Its owner may be somebody else. The order is the one of [`super::authority_guard`], account
-    /// before session. The lock on that account only keeps it from being deleted, which no other sign-in
-    /// or change holds up, so two sign-ins that replace each other's accounts can't block each other. For
-    /// the same account the caller's lock already keeps new requests away. The wait is short; when it
-    /// ends, the sign-in fails and both sessions are as before.
+    /// Its owner may be somebody else, whose account stays unlocked: that person may be signing in at
+    /// this moment over a session of this one, and then each would wait for the other. Whoever locks that
+    /// account and then wants the session waits for this sign-in, which needs nothing else of theirs.
+    /// The wait here is short; when it ends, the sign-in fails and both sessions are as before.
     ///
     /// A session that expired is left to the cleanup, which may be deleting it, and then the limited ones.
-    async fn lock(&mut self, connection: &mut PgConnection) -> Result<Option<Uuid>, sqlx::Error> {
+    pub(super) async fn lock(
+        &mut self,
+        connection: &mut PgConnection,
+    ) -> Result<Option<Uuid>, sqlx::Error> {
         let Some(hash) = self.hash.clone() else {
             return Ok(None);
         };
@@ -294,40 +288,39 @@ impl Replaced {
         let Some(owner) = owner else {
             return Ok(None);
         };
-        let account = sqlx::query("SELECT FROM users WHERE id=$1 FOR KEY SHARE").bind(owner);
-        self.wait_for(connection, account).await?;
         let session = sqlx::query("SELECT FROM user_sessions WHERE session_hash=$1 FOR UPDATE");
-        self.wait_for(connection, session.bind(&hash)).await?;
+        self.within_limit(connection, session.bind(&hash)).await?;
         Ok(Some(owner))
     }
 
-    /// Runs a statement that only takes a lock. It waits for what is left of the time, or as long as the
-    /// transaction usually does if that is shorter. Afterwards the usual limit applies again.
-    async fn wait_for(
+    /// Runs a statement about the old session in what is left of the time, or in the time that the
+    /// transaction usually gives a statement if that is shorter. That covers every lock it waits for.
+    /// Afterwards the usual limit applies again.
+    async fn within_limit(
         &mut self,
         connection: &mut PgConnection,
-        lock: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
-    ) -> Result<(), sqlx::Error> {
-        let usual: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+        statement: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
+    ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+        let usual: String = sqlx::query_scalar("SELECT current_setting('statement_timeout')")
             .fetch_one(&mut *connection)
             .await?;
         // Zero would mean no limit.
         let left = i64::try_from(self.patience.as_millis()).map_or(i64::MAX, |left| left.max(1));
         sqlx::query(
-            "SELECT set_config('lock_timeout',LEAST($1,NULLIF(setting::bigint,0))::text||'ms',true)
-             FROM pg_settings WHERE name='lock_timeout'",
+            "SELECT set_config('statement_timeout',LEAST($1,NULLIF(setting::bigint,0))::text||'ms',true)
+             FROM pg_settings WHERE name='statement_timeout'",
         )
         .bind(left)
         .execute(&mut *connection)
         .await?;
         let started = Instant::now();
-        lock.execute(&mut *connection).await?;
+        let done = statement.execute(&mut *connection).await?;
         self.patience = self.patience.saturating_sub(started.elapsed());
-        sqlx::query("SELECT set_config('lock_timeout',$1,true)")
+        sqlx::query("SELECT set_config('statement_timeout',$1,true)")
             .bind(usual)
             .execute(connection)
             .await?;
-        Ok(())
+        Ok(done)
     }
 }
 
@@ -599,17 +592,18 @@ pub(super) async fn insert_session(
 /// A login whose activity record cannot be written is not issued.
 /// The session that this browser had before ends, and so does its elevation. Other browsers keep theirs.
 /// An account over its number of sessions loses the ones unused for longest, not the new one.
-/// Call only after all required factors succeed, within the issuance transaction.
+/// Call only after all required factors succeed, within the issuance transaction, and commit that with
+/// what it returns next to the token.
 pub(super) async fn insert_login_session_on(
     connection: &mut PgConnection,
     user_id: Uuid,
     config: &super::AuthConfig,
     attempt: super::activity::Attempt<'_>,
     sign_in: SignIn,
-) -> Result<String> {
+) -> Result<(String, Owed)> {
     let ttl = config.session_ttl_seconds();
     let token = insert_session_on(connection, user_id, ttl, &sign_in).await?;
-    end_replaced_session(connection, sign_in.replaces, attempt).await?;
+    let owed = end_replaced_session(connection, sign_in.replaces, attempt).await?;
     end_surplus_sessions(connection, user_id, &token, config.max_sessions(), attempt).await?;
     super::activity::login_succeeded(connection, user_id, attempt)
         .await
@@ -620,7 +614,7 @@ pub(super) async fn insert_login_session_on(
     .bind(user_id)
     .execute(connection)
     .await?;
-    Ok(token)
+    Ok((token, owed))
 }
 
 /// Ends the session that the browser of a new one had before, and waits for a request that is using it.
@@ -629,25 +623,27 @@ async fn end_replaced_session(
     connection: &mut PgConnection,
     mut replaced: Replaced,
     attempt: super::activity::Attempt<'_>,
-) -> Result<()> {
+) -> Result<Owed> {
     let owner = replaced
         .lock(connection)
         .await
         .context("failed to lock the replaced session")?;
     let Some(owner) = owner else {
-        return Ok(());
+        return Ok(Owed::default());
     };
-    let ended = sqlx::query(
+    let hash = replaced.hash.clone();
+    let end = sqlx::query(
         "DELETE FROM user_sessions WHERE session_hash=$1 AND expires_at>clock_timestamp()",
-    )
-    .bind(&replaced.hash)
-    .execute(&mut *connection)
-    .await
-    .context("failed to end the replaced session")?
-    .rows_affected();
-    let cause = super::activity::Cause::System;
-    super::activity::sessions_ended(connection, owner, cause, ended, attempt.client()).await;
-    Ok(())
+    );
+    let ended = replaced
+        .within_limit(connection, end.bind(hash))
+        .await
+        .context("failed to end the replaced session")?
+        .rows_affected();
+    if ended == 0 {
+        return Ok(Owed::default());
+    }
+    Ok(super::activity::session_replaced(connection, owner, attempt.client()).await)
 }
 
 /// Ends the sessions beyond `most` that were unused for longest, never the one of `token`.
