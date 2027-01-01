@@ -358,6 +358,7 @@ async fn every_provider_reads_only_its_own_evidence() -> Result<()> {
     let trip = Trip {
         address: String::new(),
         cookie: String::new(),
+        session: String::new(),
         sent: Query::from([("nonce".into(), "n".into())]),
     };
     for case in &CASES {

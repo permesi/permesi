@@ -132,7 +132,7 @@ async fn added_server_connects_and_signs_in() -> Result<()> {
     lab.answers(ISSUER, &signer, &id_token).await?;
     let query = format!("state={}&code=one-time", trip.sent("state")?);
     let landing = lab
-        .land_at(RETURN, &lab.f.token, Some(&trip.cookie), &query)
+        .land_at(RETURN, &trip.session, Some(&trip.cookie), &query)
         .await?;
     assert_eq!(
         landing.location,

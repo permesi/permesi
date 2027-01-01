@@ -822,6 +822,42 @@ fn replica_with_mfa(f: &Fixture, required: bool) -> Router {
     )
 }
 
+/// A password sign-in ends the session of its browser, at once or after the second factor.
+#[tokio::test]
+async fn opaque_login_replaces_the_session_of_its_browser() -> Result<()> {
+    let f = Fixture::new(Duration::from_secs(300), 100)
+        .await?
+        .context("requires PostgreSQL")?;
+    let finish = async || -> Result<()> {
+        let proof = f.proof(None).await?;
+        let path = "/v1/auth/opaque/login/finish";
+        let response = post(&f.a, path, proof.payload(), &f.zero, Some(&f.first)).await?;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        Ok(())
+    };
+    let old = hash_session_token(&f.first);
+    sqlx::query("INSERT INTO user_mfa_state (user_id,state) VALUES ($1,'enabled')")
+        .bind(f.user)
+        .execute(&f.db.pool)
+        .await?;
+    finish().await?;
+    let remembered: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT replaces_hash FROM user_mfa_challenge_sessions")
+            .fetch_one(&f.db.pool)
+            .await?;
+    assert_eq!(remembered.as_ref(), Some(&old));
+    sqlx::query("UPDATE user_mfa_state SET state='disabled'")
+        .execute(&f.db.pool)
+        .await?;
+    finish().await?;
+    let left: Vec<Vec<u8>> = sqlx::query_scalar("SELECT session_hash FROM user_sessions")
+        .fetch_all(&f.db.pool)
+        .await?;
+    assert_eq!(left.len(), 2);
+    assert!(!left.contains(&old) && left.contains(&hash_session_token(&f.second)));
+    Ok(())
+}
+
 /// Shared password proofs retain bootstrap/challenge gating and required-MFA revocation.
 #[tokio::test]
 async fn opaque_login_cross_replica_preserves_mfa_session_authority() -> Result<()> {
@@ -1982,7 +2018,7 @@ async fn opaque_identity_lock_prevents_password_rotation_from_racing_issuance() 
         &mut guard,
         f.user,
         3600,
-        super::super::storage::SignIn::begun(super::super::storage::FirstFactor::Local),
+        &super::super::storage::SignIn::begun(super::super::storage::FirstFactor::Local),
     )
     .await?;
     guard.commit().await?;

@@ -901,7 +901,7 @@ pub async fn mfa_recovery(
         guard.connection(),
         principal.user_id,
         auth_state.mfa().bootstrap_session_ttl_seconds(),
-        sign_in,
+        &sign_in,
     )
     .await
     {

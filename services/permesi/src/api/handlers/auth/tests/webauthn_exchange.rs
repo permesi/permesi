@@ -893,10 +893,12 @@ async fn webauthn_http_login_commits_authority_and_rejects_replay_or_disabled_us
     let (id, challenge) = a.auth_begin(ORIGIN).await?;
     let proof = authenticator.authenticate(&challenge, user)?;
     let body = serde_json::to_vec(&json!({"auth_id":id,"response":proof}))?;
+    let old = super::insert_session(&db.pool, user).await?;
     let request = || {
         Request::builder()
             .method("POST")
             .uri("/finish")
+            .header(COOKIE, format!("__Host-permesi_session={old}"))
             .header(CONTENT_TYPE, "application/json")
             .header("Origin", ORIGIN)
             .header("x-permesi-client-ip", "203.0.113.5")
@@ -906,6 +908,17 @@ async fn webauthn_http_login_commits_authority_and_rejects_replay_or_disabled_us
     let response =
         tokio::time::timeout(Duration::from_secs(5), router.clone().oneshot(request()?)).await??;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let (sessions, replaced): (i64, bool) = sqlx::query_as(
+        "SELECT count(*), bool_and(session_hash<>$2) FROM user_sessions WHERE user_id=$1",
+    )
+    .bind(user)
+    .bind(super::hash_session_token(&old))
+    .fetch_one(&db.pool)
+    .await?;
+    assert!(
+        sessions == 1 && replaced,
+        "the old session of this browser ends"
+    );
     let recorded: jiff_sqlx::Timestamp =
         sqlx::query_scalar("SELECT last_login_at FROM users WHERE id=$1")
             .bind(user)

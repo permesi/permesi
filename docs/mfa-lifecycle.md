@@ -59,6 +59,11 @@ security key or recovery code that the account had before. It is the time of the
 provider alone leaves it empty, and so does a factor that is set up right after it; a code or security key after a provider
 fills it. Limited sessions carry it. It is empty for sessions from before the upgrade that brought it, because their time isn't known.
 
+A new sign-in ends the full session whose cookie the browser sent, even if it belongs to another account: the cookie is
+overwritten, so nobody could use or end that session any more. With a second factor this happens when the factor is accepted,
+and the limited session remembers which session it replaces. Operators open the admin pages again after it. Other browsers stay
+signed in. If a request is using the old session at that moment, the sign-in doesn't wait and the session is left to its expiry.
+
 No guarded path acquires another connection from its own pool. TOTP state/audit changes
 use the guard's connection. WebAuthn proof state is consumed before opening the guard;
 passkey login verifies against current locked credentials and resolves MFA on that same

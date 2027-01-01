@@ -341,6 +341,14 @@ pub async fn opaque_login_finish(
                         .into_response();
                 }
             };
+            let Ok(sign_in) = SignIn::begun(FirstFactor::Local)
+                .replacing(&mut tx, &headers)
+                .await
+            else {
+                error!("OPAQUE login session lookup failed");
+                return (StatusCode::SERVICE_UNAVAILABLE, "Login failed".to_string())
+                    .into_response();
+            };
             let mfa_state =
                 match mfa::resolve_login_mfa_state_on(&mut tx, user_id, auth_state.mfa()).await {
                     Ok(state) => state,
@@ -371,7 +379,7 @@ pub async fn opaque_login_finish(
                         &mut tx,
                         user_id,
                         auth_state.mfa().bootstrap_session_ttl_seconds(),
-                        SignIn::begun(FirstFactor::Local),
+                        &sign_in,
                     )
                     .await
                     {
@@ -389,7 +397,7 @@ pub async fn opaque_login_finish(
                         user_id,
                         auth_state.mfa().challenge_session_ttl_seconds(),
                         auth_state.config().mfa_challenge_max_attempts(),
-                        SignIn::begun(FirstFactor::Local),
+                        &sign_in,
                     )
                     .await
                     {
@@ -407,7 +415,7 @@ pub async fn opaque_login_finish(
                         user_id,
                         auth_state.config(),
                         attempt,
-                        SignIn::begun(FirstFactor::Local),
+                        sign_in,
                     )
                     .await
                     {

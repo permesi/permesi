@@ -343,6 +343,7 @@ async fn trip(response: Response) -> Result<Trip> {
     Ok(Trip {
         address: url.into(),
         cookie,
+        session: "none".into(),
         sent,
     })
 }

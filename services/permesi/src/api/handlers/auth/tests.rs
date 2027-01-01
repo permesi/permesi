@@ -24,6 +24,7 @@ mod password_reset;
 mod producer_job_linkage;
 mod providers;
 mod registration;
+mod replaced_session;
 mod session_limit;
 mod single_use;
 mod user_profile;

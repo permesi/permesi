@@ -97,7 +97,7 @@ async fn password_rotation_after_concurrent_elevation_revokes_new_authority() ->
         guard.connection(),
         user,
         300,
-        storage::SignIn::begun(storage::FirstFactor::Local),
+        &storage::SignIn::begun(storage::FirstFactor::Local),
     )
     .await?;
     guard.consume_original().await?;
@@ -132,7 +132,7 @@ async fn mfa_authority_consumes_exact_original_and_rolls_back_failed_issuance() 
         guard.connection(),
         user,
         300,
-        storage::SignIn::begun(storage::FirstFactor::Local),
+        &storage::SignIn::begun(storage::FirstFactor::Local),
     )
     .await?;
     guard.consume_original().await?;

@@ -49,6 +49,9 @@ struct Trip {
     /// Where the browser went, without parameters.
     address: String,
     cookie: String,
+    /// The session this browser shows: the operator's for a connection. People sign in with another
+    /// browser, so that the operator's session isn't replaced.
+    session: String,
     sent: Query,
 }
 
@@ -184,6 +187,11 @@ impl Lab {
         Ok(Trip {
             address: address.split('?').next().unwrap_or_default().to_owned(),
             cookie,
+            session: if path.ends_with("/login") {
+                "none".into()
+            } else {
+                self.f.token.clone()
+            },
             sent: url.query_pairs().into_owned().collect(),
         })
     }
@@ -241,7 +249,8 @@ impl Lab {
     /// Google confirms `subject` for this trip, and the browser returns with the right values.
     async fn return_as(&self, trip: &Trip, subject: &str) -> Result<Landing> {
         self.google_says(token(&claims(trip, subject)?)).await;
-        self.land(Some(&trip.cookie), &trip.query()?).await
+        self.land_as(&trip.session, Some(&trip.cookie), &trip.query()?)
+            .await
     }
 
     async fn sign_in(&self, subject: &str) -> Result<Landing> {
@@ -893,7 +902,9 @@ async fn provider_sign_in_keeps_the_second_factor() -> Result<()> {
     let lab = Lab::new().await?;
     lab.connect().await?;
     upsert_mfa_state(lab.pool(), lab.f.user, MfaState::Enabled, None).await?;
-    let landing = lab.sign_in(SUBJECT).await?;
+    let mut trip = lab.leave(LOGIN).await?;
+    trip.session.clone_from(&lab.f.token);
+    let landing = lab.return_as(&trip, SUBJECT).await?;
     assert_eq!(landing.location, "https://permesi.dev/login?provider=done");
     let session = landing.session.context("limited session")?;
     let hash = hash_session_token(&session);
@@ -910,6 +921,13 @@ async fn provider_sign_in_keeps_the_second_factor() -> Result<()> {
     .fetch_one(lab.pool())
     .await?;
     assert!(!local, "the second factor must not become a password proof");
+    let replaces: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT replaces_hash FROM user_mfa_challenge_sessions WHERE session_hash=$1",
+    )
+    .bind(&hash)
+    .fetch_one(lab.pool())
+    .await?;
+    assert_eq!(replaces, Some(hash_session_token(&lab.f.token)));
     let f = &lab.f;
     let (status, _) = call(&f.router, &session, &f.admission, "GET", "/v1/me", None).await?;
     assert_eq!(status, StatusCode::UNAUTHORIZED);

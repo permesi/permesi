@@ -141,6 +141,7 @@ impl Checked {
         Ok(Ok(Trip {
             address: String::new(),
             cookie: cookie.context("cookie")?,
+            session: "none".into(),
             sent: url.query_pairs().into_owned().collect(),
         }))
     }

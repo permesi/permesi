@@ -252,8 +252,14 @@ pub async fn passkey_login_finish(
         return *response;
     }
 
+    let Ok(sign_in) = SignIn::begun(FirstFactor::Local)
+        .replacing(&mut guard, &headers)
+        .await
+    else {
+        return login_storage_error();
+    };
     let attempt = Attempt::new(Method::Passkey, &client);
-    issue_session_for_user(&auth_state, user_id, guard, attempt, FirstFactor::Local).await
+    issue_session_for_user(&auth_state, user_id, guard, attempt, sign_in).await
 }
 
 /// One pending login ceremony and the limits it is verified under.
@@ -517,7 +523,7 @@ async fn create_session_token(
             activity::sessions_ended(connection, user_id, cause, ended, attempt.client()).await;
             let ttl = auth_state.mfa().bootstrap_session_ttl_seconds();
             (
-                insert_mfa_bootstrap_session_on(connection, user_id, ttl, sign_in).await,
+                insert_mfa_bootstrap_session_on(connection, user_id, ttl, &sign_in).await,
                 ttl,
             )
         }
@@ -529,7 +535,7 @@ async fn create_session_token(
                     user_id,
                     ttl,
                     auth_state.config().mfa_challenge_max_attempts(),
-                    sign_in,
+                    &sign_in,
                 )
                 .await,
                 ttl,
@@ -548,14 +554,14 @@ async fn create_session_token(
 }
 
 /// Commits credential usage and authority together while current user/credential locks remain held.
-/// The caller proved the first factor `first` for exactly this user; a second factor is still
+/// The caller proved the first factor of `sign_in` for exactly this user; a second factor is still
 /// asked for. Answers 204 with the cookies, or an error without any.
 pub(super) async fn issue_session_for_user(
     auth_state: &AuthState,
     user_id: Uuid,
     mut guard: Transaction<'_, Postgres>,
     attempt: Attempt<'_>,
-    first: FirstFactor,
+    sign_in: SignIn,
 ) -> axum::response::Response {
     let mfa_state =
         match mfa::resolve_login_mfa_state_on(&mut guard, user_id, auth_state.mfa()).await {
@@ -569,19 +575,13 @@ pub(super) async fn issue_session_for_user(
             }
         };
 
-    let (token, ttl_seconds) = match create_session_token(
-        &mut guard,
-        auth_state,
-        user_id,
-        mfa_state,
-        attempt,
-        SignIn::begun(first),
-    )
-    .await
-    {
-        Ok(result) => result,
-        Err(response) => return *response,
-    };
+    let (token, ttl_seconds) =
+        match create_session_token(&mut guard, auth_state, user_id, mfa_state, attempt, sign_in)
+            .await
+        {
+            Ok(result) => result,
+            Err(response) => return *response,
+        };
 
     let known = if matches!(mfa_state, MfaState::Disabled) {
         match remember(&mut guard, auth_state, attempt.client(), user_id).await {

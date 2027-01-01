@@ -132,10 +132,11 @@ impl ProvedAt {
 
 /// What a sign-in has shown so far. Every issuer of a session has to say it, so that neither a second
 /// factor nor a replacement can turn an old proof into a new one.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct SignIn {
     first: FirstFactor,
     proved_at: ProvedAt,
+    replaces: Option<Vec<u8>>,
 }
 
 impl SignIn {
@@ -145,12 +146,56 @@ impl SignIn {
             FirstFactor::Local => ProvedAt::Now,
             FirstFactor::External | FirstFactor::Origin => ProvedAt::Never,
         };
-        Self { first, proved_at }
+        Self {
+            first,
+            proved_at,
+            replaces: None,
+        }
     }
 
     /// The sign-in of a limited session, with what that session knew.
-    pub(super) const fn continued(first: FirstFactor, proved_at: ProvedAt) -> Self {
-        Self { first, proved_at }
+    pub(super) const fn continued(
+        first: FirstFactor,
+        proved_at: ProvedAt,
+        replaces: Option<Vec<u8>>,
+    ) -> Self {
+        Self {
+            first,
+            proved_at,
+            replaces,
+        }
+    }
+
+    /// Remembers the full session whose cookie this browser sent, whoever it belongs to. Nobody can
+    /// use it any more once the cookie is overwritten, so it ends when this sign-in is complete. A
+    /// browser that shows an unfinished sign-in instead passes on what that one remembered.
+    pub(super) async fn replacing(
+        mut self,
+        connection: &mut PgConnection,
+        headers: &axum::http::HeaderMap,
+    ) -> Result<Self, sqlx::Error> {
+        let Some(token) = super::session::extract_session_token(headers) else {
+            return Ok(self);
+        };
+        let hash = hash_session_token(&token);
+        let limited = match SessionKind::from_token(&token) {
+            SessionKind::Full => {
+                self.replaces = Some(hash);
+                return Ok(self);
+            }
+            SessionKind::MfaBootstrap => {
+                "SELECT replaces_hash FROM user_mfa_bootstrap_sessions WHERE session_hash=$1"
+            }
+            SessionKind::MfaChallenge => {
+                "SELECT replaces_hash FROM user_mfa_challenge_sessions WHERE session_hash=$1"
+            }
+        };
+        self.replaces = sqlx::query_scalar(limited)
+            .bind(hash)
+            .fetch_optional(connection)
+            .await?
+            .flatten();
+        Ok(self)
     }
 }
 
@@ -405,13 +450,14 @@ pub(super) async fn insert_session(
         &mut connection,
         user_id,
         ttl_seconds,
-        SignIn::begun(FirstFactor::Local),
+        &SignIn::begun(FirstFactor::Local),
     )
     .await
 }
 
 /// Issues a completed interactive login and records it, with its database-clock time, atomically.
 /// A login whose activity record cannot be written is not issued.
+/// The session that this browser had before ends, and so does its elevation. Other browsers keep theirs.
 /// An account over its number of sessions loses the ones unused for longest, not the new one.
 /// Call only after all required factors succeed, within the issuance transaction.
 pub(super) async fn insert_login_session_on(
@@ -422,7 +468,10 @@ pub(super) async fn insert_login_session_on(
     sign_in: SignIn,
 ) -> Result<String> {
     let ttl = config.session_ttl_seconds();
-    let token = insert_session_on(connection, user_id, ttl, sign_in).await?;
+    let token = insert_session_on(connection, user_id, ttl, &sign_in).await?;
+    if let Some(replaced) = &sign_in.replaces {
+        end_replaced_session(connection, replaced, attempt).await?;
+    }
     end_surplus_sessions(connection, user_id, &token, config.max_sessions(), attempt).await?;
     super::activity::login_succeeded(connection, user_id, attempt)
         .await
@@ -434,6 +483,32 @@ pub(super) async fn insert_login_session_on(
     .execute(connection)
     .await?;
     Ok(token)
+}
+
+/// Ends the session that the browser of a new one had before. Its owner may be somebody else, whom
+/// this transaction has not locked, so nothing here waits: a session or an account that a request is
+/// using right now is left to its expiry.
+async fn end_replaced_session(
+    connection: &mut PgConnection,
+    replaced: &[u8],
+    attempt: super::activity::Attempt<'_>,
+) -> Result<()> {
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "DELETE FROM user_sessions WHERE id IN (
+             SELECT s.id FROM user_sessions s JOIN users u ON u.id = s.user_id
+             WHERE s.session_hash = $1
+             FOR UPDATE OF s SKIP LOCKED FOR KEY SHARE OF u SKIP LOCKED
+         ) RETURNING user_id",
+    )
+    .bind(replaced)
+    .fetch_optional(&mut *connection)
+    .await
+    .context("failed to end the replaced session")?;
+    if let Some(owner) = owner {
+        let cause = super::activity::Cause::System;
+        super::activity::sessions_ended(connection, owner, cause, 1, attempt.client()).await;
+    }
+    Ok(())
 }
 
 /// Ends the sessions beyond `most` that were unused for longest, never the one of `token`.
@@ -474,7 +549,7 @@ pub(super) async fn insert_session_on(
     connection: &mut PgConnection,
     user_id: Uuid,
     ttl_seconds: i64,
-    sign_in: SignIn,
+    sign_in: &SignIn,
 ) -> Result<String> {
     // Generate a random token, store only its hash, and return the raw value
     // so the caller can set the session cookie.
@@ -635,7 +710,7 @@ pub(super) async fn insert_mfa_bootstrap_session(
         &mut connection,
         user_id,
         ttl_seconds,
-        SignIn::begun(FirstFactor::Local),
+        &SignIn::begun(FirstFactor::Local),
     )
     .await
 }
@@ -646,13 +721,13 @@ pub(super) async fn insert_mfa_bootstrap_session_on(
     connection: &mut PgConnection,
     user_id: Uuid,
     ttl_seconds: i64,
-    sign_in: SignIn,
+    sign_in: &SignIn,
 ) -> Result<String> {
     // TODO: Draft-only table `user_mfa_bootstrap_sessions` pending migrations.
     let query = r"
-        INSERT INTO user_mfa_bootstrap_sessions (user_id, session_hash, expires_at, local_auth, from_origin, proved_at)
+        INSERT INTO user_mfa_bootstrap_sessions (user_id, session_hash, expires_at, local_auth, from_origin, proved_at, replaces_hash)
         VALUES ($1, $2, clock_timestamp() + ($3 * INTERVAL '1 second'), $4, $5,
-                CASE WHEN $6 OR $7 > NOW() THEN NOW() ELSE $7 END)
+                CASE WHEN $6 OR $7 > NOW() THEN NOW() ELSE $7 END, $8)
         ON CONFLICT (session_hash) DO NOTHING
     ";
     let span = tracing::info_span!(
@@ -673,6 +748,7 @@ pub(super) async fn insert_mfa_bootstrap_session_on(
             .bind(sign_in.first.is_origin())
             .bind(sign_in.proved_at.is_now())
             .bind(sign_in.proved_at.earlier())
+            .bind(&sign_in.replaces)
             .execute(&mut *connection)
             .instrument(span.clone())
             .await;
@@ -702,7 +778,7 @@ pub(super) async fn insert_mfa_challenge_session(
         user_id,
         ttl_seconds,
         crate::cli::commands::DEFAULT_MFA_CHALLENGE_MAX_ATTEMPTS,
-        SignIn::begun(FirstFactor::Local),
+        &SignIn::begun(FirstFactor::Local),
     )
     .await
 }
@@ -714,14 +790,15 @@ pub(super) async fn insert_mfa_challenge_session_on(
     user_id: Uuid,
     ttl_seconds: i64,
     max_attempts: i32,
-    sign_in: SignIn,
+    sign_in: &SignIn,
 ) -> Result<String> {
     // TODO: Draft-only table `user_mfa_challenge_sessions` pending migrations.
     let query = r"
         INSERT INTO user_mfa_challenge_sessions
-            (user_id, session_hash, expires_at, max_attempts, local_auth, from_origin, proved_at)
+            (user_id, session_hash, expires_at, max_attempts, local_auth, from_origin, proved_at,
+             replaces_hash)
         VALUES ($1, $2, clock_timestamp() + ($3 * INTERVAL '1 second'), $4, $5, $6,
-                CASE WHEN $7 OR $8 > NOW() THEN NOW() ELSE $8 END)
+                CASE WHEN $7 OR $8 > NOW() THEN NOW() ELSE $8 END, $9)
         ON CONFLICT (session_hash) DO NOTHING
     ";
     let span = tracing::info_span!(
@@ -743,6 +820,7 @@ pub(super) async fn insert_mfa_challenge_session_on(
             .bind(sign_in.first.is_origin())
             .bind(sign_in.proved_at.is_now())
             .bind(sign_in.proved_at.earlier())
+            .bind(&sign_in.replaces)
             .execute(&mut *connection)
             .instrument(span.clone())
             .await;

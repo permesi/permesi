@@ -228,7 +228,7 @@ impl Case {
     }
 
     async fn land(&self, lab: &Lab, trip: &Trip, query: &str) -> Result<Landing> {
-        let token = &lab.f.token;
+        let token = &trip.session;
         lab.land_at(&self.callback(), token, Some(&trip.cookie), query)
             .await
     }
@@ -704,7 +704,7 @@ async fn every_provider_round_trip_leaves_no_secret_in_the_log() -> Result<()> {
                 &trip.cookie
             };
             let landing = lab
-                .land_at(&case.callback(), &lab.f.token, Some(cookie), &query)
+                .land_at(&case.callback(), &trip.session, Some(cookie), &query)
                 .with_subscriber(recording.subscriber())
                 .await?;
             assert_eq!(

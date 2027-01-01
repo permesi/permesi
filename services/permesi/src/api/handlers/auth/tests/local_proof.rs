@@ -165,7 +165,7 @@ async fn second_factor_and_renewal_never_create_a_local_proof() -> Result<()> {
                     user,
                     300,
                     5,
-                    SignIn::begun(first),
+                    &SignIn::begun(first),
                 )
                 .await?
             } else {
@@ -175,7 +175,7 @@ async fn second_factor_and_renewal_never_create_a_local_proof() -> Result<()> {
                     &mut connection,
                     user,
                     300,
-                    SignIn::begun(first),
+                    &SignIn::begun(first),
                 )
                 .await?
             };
@@ -224,7 +224,7 @@ async fn second_factor_and_renewal_never_create_a_local_proof() -> Result<()> {
         &mut connection,
         user,
         300,
-        SignIn::begun(FirstFactor::External),
+        &SignIn::begun(FirstFactor::External),
     )
     .await?;
     assert_eq!(times(pool, &token).await?, (None, true));
@@ -290,7 +290,8 @@ async fn proved_at_is_the_first_own_proof_of_the_sign_in() -> Result<()> {
         let mut connection = pool.acquire().await?;
         let sign_in = SignIn::begun(first);
         let limited = if matches!(policy, Policy::Challenge) {
-            storage::insert_mfa_challenge_session_on(&mut connection, user, 300, 5, sign_in).await?
+            storage::insert_mfa_challenge_session_on(&mut connection, user, 300, 5, &sign_in)
+                .await?
         } else {
             upsert_mfa_state(&mut *connection, user, MfaState::RequiredUnenrolled, None).await?;
             if first == FirstFactor::Origin {
@@ -307,7 +308,7 @@ async fn proved_at_is_the_first_own_proof_of_the_sign_in() -> Result<()> {
                 .execute(&mut *connection)
                 .await?;
             }
-            storage::insert_mfa_bootstrap_session_on(&mut connection, user, 300, sign_in).await?
+            storage::insert_mfa_bootstrap_session_on(&mut connection, user, 300, &sign_in).await?
         };
         drop(connection);
         for table in ["user_mfa_challenge_sessions", "user_mfa_bootstrap_sessions"] {

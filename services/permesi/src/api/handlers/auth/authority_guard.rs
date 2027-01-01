@@ -284,13 +284,13 @@ impl AuthorityGuard {
         let query = match self.kind {
             SessionKind::Full => return Err(sqlx::Error::RowNotFound),
             SessionKind::MfaBootstrap => {
-                "SELECT proved_at FROM user_mfa_bootstrap_sessions WHERE user_id=$1 AND session_hash=$2"
+                "SELECT proved_at,replaces_hash FROM user_mfa_bootstrap_sessions WHERE user_id=$1 AND session_hash=$2"
             }
             SessionKind::MfaChallenge => {
-                "SELECT proved_at FROM user_mfa_challenge_sessions WHERE user_id=$1 AND session_hash=$2"
+                "SELECT proved_at,replaces_hash FROM user_mfa_challenge_sessions WHERE user_id=$1 AND session_hash=$2"
             }
         };
-        let earlier: Option<Timestamp> = sqlx::query_scalar(query)
+        let (earlier, replaces): (Option<Timestamp>, Option<Vec<u8>>) = sqlx::query_as(query)
             .bind(self.user)
             .bind(&self.hash)
             .fetch_one(&mut *self.transaction)
@@ -302,7 +302,7 @@ impl AuthorityGuard {
             }
             None => ProvedAt::Never,
         };
-        Ok(SignIn::continued(first, proved_at))
+        Ok(SignIn::continued(first, proved_at, replaces))
     }
 
     /// Whether the locked limited session began with the account's own password or passkey.

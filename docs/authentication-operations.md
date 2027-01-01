@@ -333,7 +333,8 @@ does not promise forward secrecy or erasure from archived WAL/backups.
 An account can be signed in with 50 browsers at once (`--max-sessions-per-account`,
 `PERMESI_MAX_SESSIONS_PER_ACCOUNT`, 1 to 1000). One more sign-in works as usual and signs out the
 browser that was unused for longest. Refusing it instead would let whoever fills up the account lock
-its owner out. The account's activity shows the ended session.
+its owner out. The account's activity shows the ended session. Signing in again in the same
+browser replaces the session it had, so it doesn't count twice.
 
 A session that a request is using at that moment is skipped, and two sign-ins at the same moment can
 leave one session too many; the next sign-in removes it. After lowering the number, each account is

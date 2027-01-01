@@ -12,7 +12,7 @@ use super::{
         human_check::{ChallengeEnvelope, Passed, Purpose as Check},
         mfa::{self, MfaState},
         operations, passkeys,
-        storage::FirstFactor,
+        storage::{FirstFactor, SignIn},
         zero_token::{require_zero_token, zero_token_error_response},
     },
     Failure, Provider, ProviderRedirect, Providers, back_to,
@@ -520,7 +520,7 @@ impl Visit<'_> {
         let locked = self
             .lock_account(description, person, pending, checked, &mut attributed)
             .await;
-        let (user, first, tx) = match locked {
+        let (user, first, mut tx) = match locked {
             Ok(locked) => locked,
             Err(failure) => {
                 if matches!(
@@ -536,7 +536,12 @@ impl Visit<'_> {
             }
         };
         let attempt = Attempt::new(self.provider.method(), self.client);
-        let response = passkeys::issue_session_for_user(self.auth, user, tx, attempt, first).await;
+        let sign_in = SignIn::begun(first)
+            .replacing(&mut tx, self.headers)
+            .await
+            .map_err(|_| Failure::Unavailable)?;
+        let response =
+            passkeys::issue_session_for_user(self.auth, user, tx, attempt, sign_in).await;
         if response.status() == StatusCode::NO_CONTENT {
             Ok(response.into_parts().0.headers)
         } else {
