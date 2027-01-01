@@ -99,5 +99,19 @@ async fn applications_browser_real_postgres() -> Result<()> {
         entries,
         [("Browser shop".to_owned(), person, "allowed".to_owned())]
     );
+    let machines: Vec<(String, Vec<String>, bool, i64)> = sqlx::query_as(
+        "SELECT m.name, ARRAY(SELECT s.name FROM application_machine_scopes ms JOIN oauth_scopes s ON s.id=ms.scope_id WHERE ms.machine_id=m.id), m.disabled_at IS NOT NULL, (SELECT COUNT(*) FROM application_machine_secrets c WHERE c.machine_id=m.id AND c.revoked_at IS NOT NULL) FROM application_machines m",
+    )
+    .fetch_all(&f.db.pool)
+    .await?;
+    assert_eq!(
+        machines,
+        [(
+            "Agent of server 12".to_owned(),
+            vec!["metrics:write".to_owned()],
+            true,
+            2
+        )]
+    );
     Ok(())
 }
