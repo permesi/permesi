@@ -220,9 +220,8 @@ The PKI hierarchy provides short-lived runtime roles (`permesi-runtime`, `genesi
 OpenBao Agent renders templates when the underlying secret changes. For PKI templates, that means the first render issues a certificate, and subsequent renders happen when the agent renews and re-issues the certificate before the TTL expires. Keep the agent running continuously so it can renew its auth token and rotate certificates on schedule.
 If the agent is stopped long enough for the cert-auth token and runtime certificates to expire, it
 cannot re-issue certs until restarted with valid bootstrap certificates.
-After an Agent restart, and when the Agent logs in again at its token's max TTL, the service
-[restarts once](../../README.md#agent-tokens-and-database-leases) to move its database lease
-to the new token.
+After an Agent restart or a new login, the service normally
+[replaces its database credentials while running](../../README.md#agent-tokens-and-database-leases).
 
 Example bootstrap issuance (run with an operator token):
 ```bash
@@ -244,11 +243,16 @@ the service units require: `openbao-agent-permesi.service` and `openbao-agent-ge
 Permesi and Genesis create the system users `permesi` and `genesis`; when you install from an archive instead, run
 `useradd --system --shell /usr/sbin/nologin permesi`, and the same for `genesis`. The user `openbao` comes with OpenBao.
 
-Each Agent unit owns its service's runtime directory and runs as the `openbao` user with the service's group, so the socket (`0660`) and the rendered TLS bundle (`0640`) are readable by the service and by nobody else. The service units in `contrib/systemd` therefore do not declare `RuntimeDirectory` themselves.
+Each Agent unit owns its service's runtime directory and runs as the `openbao`
+user with the service's group. The owner and group can connect to the socket
+(`0660`) and read the TLS bundle (`0640`). Keep unrelated users out of that
+group. The service units in `contrib/systemd` do not declare `RuntimeDirectory`.
 
-For reboot safety, keep the bootstrap cert/key on persistent disk and rotate them before expiration at the same paths referenced by `client_cert` and `client_key` in the agent config. `reload = "true"` allows OpenBao Agent to pick up refreshed files, and `Restart=always` helps it recover after host restarts, but an expired bootstrap certificate will still block `auth/cert/login` until a valid replacement is written.
-
-In practice, automate bootstrap re-issuance (for example with a systemd timer), atomically replace the bootstrap files, and restart or reload the OpenBao Agent. This prevents outages when a VM reboots after the previous bootstrap certificate has expired.
+Keep the bootstrap pair on protected persistent storage and replace it as a
+matched pair before expiry. In the local copies use `reload = true` under
+`method "cert"`: 2.7.4 rejects the quoted string in the examples. This rereads
+the pair at the next login, not on every request. Restart the helper to use it
+immediately. See also the [optional split setup](../../README.md#optional-proxy-on-a-systemd-server).
 
 ### 5. Provision the mail key ring and relay credentials
 
