@@ -176,7 +176,9 @@ impl SignIn {
 
     /// Remembers the full session whose cookie this browser sent, whoever it belongs to. Nobody can
     /// use it any more once the cookie is overwritten, so it ends when this sign-in is complete. A
-    /// browser that shows an unfinished sign-in instead passes on what that one remembered.
+    /// browser that shows an unfinished sign-in instead passes on what that one remembered, if it could
+    /// still be completed. An expired or used-up one gives no right to end anything. Its lock keeps a
+    /// wrong code that is counted right now from being overlooked.
     pub(super) async fn replacing(
         mut self,
         connection: &mut PgConnection,
@@ -192,10 +194,14 @@ impl SignIn {
                 return Ok(self);
             }
             SessionKind::MfaBootstrap => {
-                "SELECT replaces_hash FROM user_mfa_bootstrap_sessions WHERE session_hash=$1"
+                "SELECT CASE WHEN expires_at>clock_timestamp() AND session_allowed(user_id)
+                     THEN replaces_hash END
+                 FROM user_mfa_bootstrap_sessions WHERE session_hash=$1 FOR UPDATE"
             }
             SessionKind::MfaChallenge => {
-                "SELECT replaces_hash FROM user_mfa_challenge_sessions WHERE session_hash=$1"
+                "SELECT CASE WHEN expires_at>clock_timestamp() AND failed_attempts<max_attempts
+                     AND session_allowed(user_id) THEN replaces_hash END
+                 FROM user_mfa_challenge_sessions WHERE session_hash=$1 FOR UPDATE"
             }
         };
         self.replaces = sqlx::query_scalar(limited)

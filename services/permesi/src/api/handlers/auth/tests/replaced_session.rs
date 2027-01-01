@@ -146,6 +146,79 @@ async fn an_unfinished_sign_in_ends_the_old_session_when_it_is_complete() -> Res
     Ok(())
 }
 
+/// A limited session that can't be completed any more gives no right to end the full one.
+#[tokio::test]
+async fn an_unfinished_sign_in_that_is_over_ends_nothing() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL")?;
+    let pool = &db.pool;
+    let user = insert_active_user(pool, "owner@example.test").await?;
+    let other = insert_active_user(pool, "other@example.test").await?;
+    let past =
+        "created_at=NOW()-INTERVAL '2 minutes',proved_at=NULL,expires_at=NOW()-INTERVAL '1 minute'";
+    for (policy, over) in [
+        (Policy::Challenge, past),
+        (Policy::Challenge, "failed_attempts=max_attempts"),
+        (Policy::Enrollment, past),
+    ] {
+        for ended in [true, false] {
+            let old = insert_session(pool, user).await?;
+            let mut connection = pool.acquire().await?;
+            let first = first_factor(&mut connection, Some(&old)).await?;
+            let (table, limited) = if matches!(policy, Policy::Challenge) {
+                (
+                    "user_mfa_challenge_sessions",
+                    storage::insert_mfa_challenge_session_on(&mut connection, user, 300, 5, &first)
+                        .await?,
+                )
+            } else {
+                (
+                    "user_mfa_bootstrap_sessions",
+                    storage::insert_mfa_bootstrap_session_on(&mut connection, user, 300, &first)
+                        .await?,
+                )
+            };
+            drop(connection);
+            if !ended {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "UPDATE {table} SET {over} WHERE session_hash=$1"
+                )))
+                .bind(hash_session_token(&limited))
+                .execute(pool)
+                .await?;
+            }
+            sign_in(pool, other, Some(&limited)).await?;
+            assert_eq!(!alive(pool, &old).await?, ended, "{table} {over}");
+        }
+    }
+    Ok(())
+}
+
+/// The last wrong code may be counted while the next sign-in reads the limited session.
+#[tokio::test]
+async fn a_limited_session_is_read_after_the_code_that_is_being_counted() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL")?;
+    let pool = &db.pool;
+    let user = insert_active_user(pool, "owner@example.test").await?;
+    let other = insert_active_user(pool, "other@example.test").await?;
+    let old = insert_session(pool, user).await?;
+    let mut connection = pool.acquire().await?;
+    let first = first_factor(&mut connection, Some(&old)).await?;
+    let limited =
+        storage::insert_mfa_challenge_session_on(&mut connection, user, 300, 5, &first).await?;
+    drop(connection);
+    let mut counting = pool.begin().await?;
+    sqlx::query("UPDATE user_mfa_challenge_sessions SET failed_attempts=max_attempts")
+        .execute(&mut *counting)
+        .await?;
+    let mut new = std::pin::pin!(sign_in(pool, other, Some(&limited)));
+    let early = tokio::time::timeout(Duration::from_secs(1), &mut new).await;
+    assert!(early.is_err());
+    counting.commit().await?;
+    new.await?;
+    assert!(alive(pool, &old).await?);
+    Ok(())
+}
+
 /// A resumed authorization holds the old session and its account. The sign-in waits for it, and then the
 /// old session is gone, whoever it belongs to.
 #[tokio::test]

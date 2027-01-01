@@ -62,12 +62,12 @@ fills it. Limited sessions carry it. It is empty for sessions from before the up
 
 A new sign-in ends the full session whose cookie the browser sent, even if it belongs to another account: the cookie is
 overwritten, so nobody could use or end that session any more. With a second factor this happens when the factor is accepted,
-and the limited session remembers which session it replaces. Operators open the admin pages again after it. Other browsers stay
+and the limited session remembers which session it replaces, for as long as it can be completed. Operators open the admin pages again after it. Other browsers stay
 signed in. If a request is using the old session at that moment, the sign-in waits for it, up to the usual
 deadline of a sign-in. After that it fails, with 503 or back on the sign-in page after a provider, and the old session is as before.
 
 If a browser finishes two sign-ins at the same moment, both new sessions exist and the browser keeps only the cookie that arrives
-last. The other session stays until it expires or its owner signs out everywhere. Permesi can't tell which cookie won, and
+last. The other session stays until it expires or its owner ends it under **Security**. Permesi can't tell which cookie won, and
 ending the session that was stored first could end the one the browser uses.
 
 No guarded path acquires another connection from its own pool. TOTP state/audit changes
