@@ -1144,6 +1144,95 @@ async fn client_scopes_from_an_outdated_page_change_nothing() -> Result<()> {
     Ok(())
 }
 
+/// Saves `jobs:read` again, while somebody deletes that permission and makes another one with the
+/// same name. `edges` is the table with the permissions of the client or machine. A view in its place
+/// holds the save in the middle of its first look at them.
+async fn save_while_a_scope_is_replaced(
+    f: &Fixture,
+    edges: &str,
+    path: &str,
+    expected: &[&str],
+) -> Result<(StatusCode, Value)> {
+    const GATE: i64 = 46;
+    let pool = &f.db.pool;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION gate() RETURNS boolean LANGUAGE plpgsql VOLATILE AS
+             'BEGIN PERFORM pg_advisory_xact_lock_shared({GATE}); RETURN true; END';
+         ALTER TABLE {edges} RENAME TO held;
+         CREATE VIEW {edges} AS SELECT * FROM held WHERE gate();"
+    )))
+    .execute(pool)
+    .await?;
+    let mut gate = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(GATE)
+        .execute(&mut *gate)
+        .await?;
+    let body = json!({"expected_scopes":expected,"scopes":["jobs:read"]});
+    let save = f.call("PUT", path, &f.token, Some(body));
+    let replace = async {
+        let waits = "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype='advisory'
+             AND objid=$1::bigint::oid AND NOT granted)";
+        let waiting = async {
+            while !sqlx::query_scalar::<_, bool>(waits)
+                .bind(GATE)
+                .fetch_one(pool)
+                .await?
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok::<_, sqlx::Error>(())
+        };
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .context("the save did not reach the gate")??;
+        // The statements of the registry.
+        for statement in [
+            "DELETE FROM oauth_scopes WHERE application_id=$1 AND name='jobs:read'",
+            "INSERT INTO oauth_scopes (application_id,name,kind) VALUES ($1,'jobs:read','application')",
+        ] {
+            sqlx::query(statement)
+                .bind(f.application)
+                .execute(pool)
+                .await?;
+        }
+        Ok(gate.commit().await?)
+    };
+    let (answer, ()) = tokio::try_join!(save, replace)?;
+    let given: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM held h JOIN oauth_scopes s ON s.id=h.scope_id WHERE s.name='jobs:read'",
+    )
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(given, 0, "nobody assigned the new permission: {answer:?}");
+    Ok(answer)
+}
+
+#[tokio::test]
+async fn client_scopes_never_get_a_new_scope_with_an_old_name() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    sqlx::query(
+        "INSERT INTO oauth_scopes (application_id,name,kind) VALUES ($1,'jobs:read','application')",
+    )
+    .bind(f.application)
+    .execute(&f.db.pool)
+    .await?;
+    let client = f.client("website").await?;
+    let path = format!("/clients/{}/scopes", id(&client, "client_id")?);
+    let both = ["openid", "jobs:read"];
+    let first = json!({"expected_scopes":["openid"],"scopes":both});
+    let (status, _) = f.call("PUT", &path, &f.token, Some(first)).await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, answer) =
+        save_while_a_scope_is_replaced(&f, "oauth_client_scopes", &path, &both).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(
+        answer.pointer("/error/code"),
+        Some(&json!("scopes_changed"))
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn oauth_scope_replacement_and_scope_deletion_do_not_deadlock() -> Result<()> {
     let Some(f) = Fixture::new().await? else {
@@ -1201,8 +1290,8 @@ async fn oauth_scope_replacement_and_scope_deletion_do_not_deadlock() -> Result<
     let (status, _) = replace.await??;
     assert_eq!(
         status,
-        StatusCode::BAD_REQUEST,
-        "deleted scope should fail validation, without a deadlock/500"
+        StatusCode::CONFLICT,
+        "the client has lost the deleted scope, without a deadlock/500"
     );
     Ok(())
 }

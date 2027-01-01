@@ -357,6 +357,24 @@ async fn machine_scopes_from_an_outdated_page_change_nothing() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn machine_scopes_never_get_a_new_scope_with_an_old_name() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    for name in ["jobs:read", "jobs:write"] {
+        f.scope(name).await?;
+    }
+    let both = ["jobs:read", "jobs:write"];
+    let path = format!("{}/scopes", f.machine("collector", &both).await?.path);
+    let (status, answer) =
+        save_while_a_scope_is_replaced(&f, "application_machine_scopes", &path, &both).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(
+        answer.pointer("/error/code"),
+        Some(&json!("scopes_changed"))
+    );
+    Ok(())
+}
+
 /// An old sign-in can't give a machine anything, but can take everything away.
 #[tokio::test]
 async fn machine_changes_that_give_access_need_a_recent_sign_in() -> Result<()> {

@@ -463,23 +463,14 @@ pub(crate) async fn get_client_scopes(
     client_id: Uuid,
 ) -> Result<Vec<String>, Error> {
     let client = get_client(pool, context, client_id).await?;
-    Ok(read_client_scopes(pool, context, client.id).await?)
-}
-
-/// Reads the allow-list of a client whose application the caller has checked.
-async fn read_client_scopes(
-    executor: impl sqlx::PgExecutor<'_>,
-    context: &ApplicationContext,
-    client: Uuid,
-) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
+    Ok(sqlx::query_scalar(
         "SELECT s.name FROM oauth_scopes s JOIN oauth_client_scopes cs ON cs.scope_id = s.id
          WHERE cs.client_id = $1 AND cs.application_id = $2 ORDER BY s.name",
     )
-    .bind(client)
+    .bind(client.id)
     .bind(context.application_id)
-    .fetch_all(executor)
-    .await
+    .fetch_all(pool)
+    .await?)
 }
 
 /// Replaces the allow-list under bounded application/client locks, rejecting unknown/cross-application names.
@@ -497,7 +488,16 @@ pub(crate) async fn replace_client_scopes(
     let scopes = OAuthScope::validate_list(values)?;
     let mut tx = service_utils::database::begin(pool).await?;
     let client = lock_client(&mut tx, context, client_id, lock_timeout_ms).await?;
-    let present = read_client_scopes(&mut *tx, context, client.id).await?;
+    // Locked as in `resolve_scope_ids`, so that each name still means the same scope there. Otherwise
+    // one that is deleted and made again in between would be assigned.
+    let present: Vec<String> = sqlx::query_scalar(
+        "SELECT s.name FROM oauth_scopes s JOIN oauth_client_scopes cs ON cs.scope_id = s.id
+         WHERE cs.client_id = $1 AND cs.application_id = $2 ORDER BY s.id FOR KEY SHARE OF s",
+    )
+    .bind(client.id)
+    .bind(context.application_id)
+    .fetch_all(&mut *tx)
+    .await?;
     if BTreeSet::from_iter(present) != BTreeSet::from_iter(expected) {
         return Err(Error::ScopesChanged);
     }

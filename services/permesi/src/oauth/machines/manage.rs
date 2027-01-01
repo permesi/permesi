@@ -315,7 +315,15 @@ pub(crate) async fn replace_scopes(
     .on(application);
     let mut tx = policy.begin(pool).await?;
     lock(&mut tx, &plain, id).await?;
-    let present = read(&mut tx, &plain, id).await?.scopes;
+    // Locked as in `choose_scopes`, so that each name still means the same scope there. Otherwise one
+    // that is deleted and made again in between would be assigned.
+    let present: Vec<String> = sqlx::query_scalar(
+        "SELECT s.name FROM oauth_scopes s JOIN application_machine_scopes ms ON ms.scope_id = s.id
+         WHERE ms.machine_id = $1 ORDER BY s.id FOR KEY SHARE OF s",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
     if BTreeSet::from_iter(present) != BTreeSet::from_iter(expected) {
         return Err(Error::ScopesChanged);
     }
