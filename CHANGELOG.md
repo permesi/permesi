@@ -27,6 +27,8 @@ What changed
   and ran it on that key afterwards, `min_decryption_version` must not be lower than the number you set. If it is, follow
   [the steps after a leak](docs/ending-access.md#if-the-signing-key-leaks) again: set both minimums, then sign everybody out. For the key of Genesis
   the script now needs `OPENBAO_TRANSIT_VERSION_IN_USE`, so that it never deletes the version that signs.
+- A new client secret is no longer shown again when you leave the console with its window open and use the Back button of
+  the browser.
 - A question in the console, such as "Lower a request limit?", no longer opens again after it was answered. It could block
   the page until it was loaded again. [#122](https://github.com/permesi/permesi/issues/122)
 - The answers of `/authorize` also send `X-Frame-Options: DENY`, for older browsers.
