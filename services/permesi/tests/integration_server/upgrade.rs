@@ -232,6 +232,11 @@ async fn installed() -> Result<&'static Installed> {
             // The same partitions as in the old database: they belong to days, not to the schema.
             sqlx::raw_sql(GENESIS_USED).execute(&mut genesis).await?;
             let mut permesi = PgConnection::connect(&new.admin_dsn_for_db("permesi")).await?;
+            assert_eq!(
+                tables(&mut permesi).await?,
+                releases::required_tables(i32::MAX)?,
+                "a new table belongs in required_tables.sql"
+            );
             let permesi = definitions(&mut permesi).await?;
             assert!(permesi.len() > 1000, "the comparison sees the schema");
             Ok(Installed {
