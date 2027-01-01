@@ -20,6 +20,7 @@ This directory holds the engineering, security, protocol, and operational docume
 - [A Second Instance on the Same Servers](second-instance.md) — Another Permesi and Genesis on one PostgreSQL cluster and one OpenBao, with its own database names, OpenBao namespace and state, and what the two still share.
 - [What an Upgrade Needs From Your Version](upgrade-by-version.md) — What to do besides the [steps of every upgrade](../SETUP.md#upgrading-the-database), for each release since 0.7.0.
 - [Backup and Recovery](backup-recovery.md) — What to back up from PostgreSQL and OpenBao, how to restore both on new servers, what to watch, and `just rehearse-recovery`, which proves it.
+- [PostgreSQL with Patroni](patroni.md) — Settings of the cluster, HAProxy, the daily cleanup, what happens when the leader changes, and upgrades.
 - [Database Ownership & Runtime Authority](database-hardening.md) — Non-superuser service ownership, explicit least-privilege runtime grants, retained authorization history, and rollout requirements.
 
 ## Authentication & Identity Lifecycle

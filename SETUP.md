@@ -460,6 +460,7 @@ Choose one, never two:
 | PostgreSQL | Scheduler |
 | --- | --- |
 | Your own server or VM | [`pg_cron`](#pg_cron-setup-one-time), with `cron.host` set to the directory of the socket |
+| Your own servers with Patroni | [`pg_cron` with background workers](docs/patroni.md#daily-cleanup) |
 | CloudNativePG | the [CronJobs of the Helm charts](https://github.com/permesi/permesi-helm/blob/main/docs/install-guide.md#cleanup-without-pg_cron) |
 | Managed PostgreSQL | `pg_cron` if the provider has it, otherwise those CronJobs or [another scheduler](#daily-cleanup-without-pg_cron) |
 
@@ -478,6 +479,8 @@ Permesi uses `pg_cron` for scheduled maintenance tasks when available:
 - Genesis partition rollover (`genesis_tokens_rollover()` from `db/sql/partitioning.sql`)
 - Permesi token cleanup (`cleanup_expired_tokens()` from `db/sql/02_permesi.sql`)
 - Job registration is centralized in `db/sql/cron_jobs.sql` (run against `postgres`)
+
+With Patroni these settings belong somewhere else, see [PostgreSQL with Patroni](docs/patroni.md).
 
 To enable `pg_cron` (copy/paste recipe):
 
