@@ -454,8 +454,8 @@ The document advertises only implemented behavior:
   refused with `request_not_supported` and `request_uri_not_supported`, and `claims` is ignored. There is
   no end-session, registration, device or PAR endpoint.
 
-OIDC conformance and additional claim disclosure remain separately tracked; protocol
-metadata does not claim certification.
+Permesi is not certified. [OpenID Connect conformance](oidc-conformance.md) has the results of the official test suite
+and what is missing.
 
 Verify a deployment with:
 
@@ -605,7 +605,7 @@ See the [controlled beta tracker](https://github.com/permesi/permesi/issues/22) 
 
 - **Additional grant types:** the Device Authorization flow, and `private_key_jwt` as a second way for machines and clients to authenticate.
 - **Broader governance & UX:** Administrator grant/family management views and consent history without widening consent.
-- **Operations & conformance:** Formal OIDC certification/conformance testing, Firefox/Safari browser coverage, multi-host load/fault testing (including PostgreSQL MultiXact churn under shared application locks and fair writer coordination).
+- **Operations & conformance:** The open differences in [OpenID Connect conformance](oidc-conformance.md), Firefox/Safari browser coverage, multi-host load/fault testing (including PostgreSQL MultiXact churn under shared application locks and fair writer coordination).
 
 ## Deliberate deviations from RFC 9700
 
