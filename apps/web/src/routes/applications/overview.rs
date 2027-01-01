@@ -169,9 +169,9 @@ fn PauseSection(context: ApplicationContext) -> impl IntoView {
         "Pause sign-in"
     };
     let effect = if paused {
-        "People can sign in again and are asked for their approval once more. The client secrets still work."
+        "People can sign in again and are asked for their approval once more. The secrets of clients and machines still work."
     } else {
-        "Nobody can sign in until you resume. Open sessions with this application end now. An access token issued before stays valid until it expires."
+        "Nobody can sign in until you resume, and machines get no tokens. Open sessions with this application end now. An access token issued before stays valid until it expires."
     };
     view! {
         <section class=format!("space-y-3 {CARD}") aria-labelledby="pause-heading">

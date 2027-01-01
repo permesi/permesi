@@ -104,6 +104,25 @@ try {
  await wait(newClient);await evaluate(`(${newClient}).click()`);
  const checked=name=>`[...document.querySelectorAll('input[type=checkbox]')].find(e=>e.closest('label')?.textContent.startsWith('${name}'))?.checked`;
  await wait(`${text('https://shop.example/callback')}&&${checked('openid')}===true&&${checked('email')}===true&&${checked('profile')}===false`);
+ // A machine: its permission is one that people can get too, and the server has the last word.
+ await clickLink(created+'/scopes');await clickButton('+ Create Scope');await input('scope-resource','metrics');await input('scope-action','write');await evaluate("(()=>{const e=document.querySelector('#scope-description');e.value='Send metrics';e.dispatchEvent(new Event('input',{bubbles:true}));})()");await evaluate("document.querySelector('#create-oauth-scope button[type=submit]').click()");await wait("!document.querySelector('#create-oauth-scope').open&&document.body.innerText.includes('metrics:write')");
+ await clickLink(created+'/clients');await wait(newClient);await evaluate(`(${newClient}).click()`);
+ const box="[...document.querySelectorAll('input[type=checkbox]')].find(e=>e.closest('label')?.innerText.includes('metrics:write'))";
+ await wait(box);await evaluate(`(${box}).click()`);await clickButton('Save Allowed Scopes');
+ await wait(`!${text('Unsaved changes')}`);
+ await clickLink(created+'/machines');await wait(text('No machines'));await clickButton('+ Add a machine');await wait("document.querySelector('input[name=machine-permission]')");
+ await input('machine-name','Agent of server 12');await evaluate("document.querySelector('input[name=machine-permission]').click()");
+ await wait("document.querySelector('#add-machine-error-shared')");await evaluate("document.querySelector('#add-machine-error-shared').click()");
+ await clickButton('Add machine');await wait("document.querySelector('#one-time-machine-secret')");
+ const machineId=await content('new-machine-id');
+ assert.match(await content('one-time-machine-secret'),new RegExp(`^pms\\.${uuid}\\..{43}$`));
+ await clickButton('I saved the secret');await wait(`location.pathname===${JSON.stringify(created+'/machines/'+machineId)}&&${text('No network got a token in the last 30 days.')}`);
+ assert(!await evaluate("document.documentElement.innerHTML.includes('pms.')"),'The secret is gone with its window');
+ const working="document.querySelectorAll('ul[aria-label=\"Secrets that work\"] > li').length";
+ await clickButton('Create a new secret');await clickButton('Create secret');await wait("document.querySelector('#one-time-machine-secret')");await clickButton('I saved the secret');
+ await wait(`${working}===2&&${text('Works until')}`);
+ await clickButton('Stop machine');await evaluate("[...document.querySelectorAll('#machine-status button')].at(-1).click()");await wait(`${working}===0&&${text('Secrets that no longer work (2)')}`);
+ await clickLink(created+'/clients');await wait(newClient);await evaluate(`(${newClient}).click()`);await wait(text('A machine has this too.'));
  // Sign-in activity of one application, then of everybody.
  const rows="document.querySelectorAll('ul[aria-label=\"Activity\"] > li').length";
  const unfinished='Sign-in with a password started but not completed';

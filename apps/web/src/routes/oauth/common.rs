@@ -147,6 +147,7 @@ pub fn ApplicationNav(paths: StoredValue<ApplicationPaths>) -> impl IntoView {
         <NavigationLink href=paths.console() label="Overview" icon=IconName::Overview />
         <NavigationLink href=paths.people() label="Who can sign in" icon=IconName::Users />
         <NavigationLink href=paths.clients() label="Clients" icon=IconName::Clients descendants=true />
+        <NavigationLink href=paths.machines() label="Machines" icon=IconName::Machine descendants=true />
         <NavigationLink href=paths.scopes() label="Scopes" icon=IconName::Scopes />
         <NavigationLink href=paths.activity() label="Activity" icon=IconName::Health />
     </nav> }

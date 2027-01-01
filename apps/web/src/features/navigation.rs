@@ -241,6 +241,12 @@ fn application_breadcrumbs(rest: &str) -> Vec<String> {
                     segments.push("Client");
                 }
             }
+            Some("machines") => {
+                segments.push("Machines");
+                if parts.next().is_some() {
+                    segments.push("Machine");
+                }
+            }
             Some("scopes") => segments.push("Scopes"),
             _ => {}
         }
@@ -392,6 +398,16 @@ mod tests {
         assert_eq!(
             header_breadcrumbs("/console/applications/app-id/clients/client-id"),
             ["Admin", "Applications", "Application", "Clients", "Client"]
+        );
+        assert_eq!(
+            header_breadcrumbs("/console/applications/app-id/machines/machine-id"),
+            [
+                "Admin",
+                "Applications",
+                "Application",
+                "Machines",
+                "Machine"
+            ]
         );
         assert_eq!(
             header_breadcrumbs("/console/applications/app-id/people"),

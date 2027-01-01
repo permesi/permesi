@@ -17,9 +17,13 @@ discovery document lists `client_credentials` in `grant_types_supported`.
 
 ## Create the machine
 
-You need an application for the API and a scope that it defines, here `metrics:write`. There is no page for
-machines in the console yet, so an operator who signed in within the last ten minutes uses the
-[API](applications.md#api):
+You need an application for the API and a scope that it defines, here `metrics:write`. Open the application in
+the console, then **Machines** and **Add a machine**. Give it a name, choose the permission, and copy the ID and
+the secret: the secret is shown only now. **Set it up** on the page of the machine has the settings below with its
+real values.
+
+A program can do the same through the [API](applications.md#api), with the session of an operator who signed in
+within the last ten minutes:
 
 ```http
 POST /v1/applications/<application ID>/machines
@@ -51,9 +55,9 @@ For vmagent 1.159:
   tries again with the secret in the form and logs only that second answer, `invalid_client`. The log of Permesi has
   the reason of the first one with the ID of the machine.
 
-**A new secret:** create it, with the ID of the present one in `expected_current`, and write it into the file. vmagent
-reads the file again and needs no restart. The old secret works for another day. End it as soon as the machine page of
-the API (`GET …/machines/<machine ID>`) shows that the new one was used.
+**A new secret:** create it on the page of the machine and write it into the file. vmagent reads the file again and
+needs no restart. The old secret works for another day, or for the time that you choose. End it as soon as the page
+shows that the new one was used. In the API, `expected_current` names the secret that the new one replaces.
 
 ## How many machines
 

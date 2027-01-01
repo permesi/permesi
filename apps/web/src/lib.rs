@@ -13,6 +13,9 @@ pub mod navigation;
 #[path = "features/applications/types.rs"]
 pub mod applications_types;
 
+#[path = "features/machines/domain.rs"]
+pub mod machines;
+
 #[path = "features/me/types.rs"]
 pub mod me_types;
 
@@ -36,3 +39,7 @@ pub mod errors;
 
 #[path = "lib/version.rs"]
 pub mod version;
+
+#[cfg(test)]
+#[path = "lib/published_api.rs"]
+mod published_api;

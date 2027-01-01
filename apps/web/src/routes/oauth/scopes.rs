@@ -194,7 +194,7 @@ fn ScopeControls(
         </Dialog>
         <Dialog id=format!("delete-scope-{}", scope.id) title="Delete OAuth Scope" icon=IconName::Delete open=delete_open busy=delete.pending()>
             <form class="space-y-4" on:submit=move |ev| { ev.prevent_default(); if confirmation.get_untracked() == name.get_value() && !delete.pending().get_untracked() { delete.dispatch(()); } }>
-                <p class="text-sm">"Deleting this scope removes it from client allow-lists and saved grants. Creating the same name later will not restore those assignments."</p>
+                <p class="text-sm">"Deleting this scope removes it from client allow-lists, machines and saved grants. Creating the same name later will not restore those assignments."</p>
                 <label for=confirmation_id.clone() class=LABEL>"Type the scope name to confirm"</label><code class="block break-all">{name.get_value()}</code>
                 <input id=confirmation_id class=INPUT autocomplete="off" spellcheck="false" aria-describedby=delete_error_id.clone() prop:value=move || confirmation.get() disabled=move || delete.pending().get() on:input=move |ev| confirmation.set(event_target_value(&ev)) />
                 <div id=delete_error_id aria-live="polite">{move || if delete_error.get().is_empty() { ().into_any() } else { view! { <Alert kind=AlertKind::Error message=delete_error.get() /> }.into_any() }}</div>

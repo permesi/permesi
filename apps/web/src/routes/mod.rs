@@ -37,7 +37,7 @@ pub(crate) use admin::AdminPage;
 pub(crate) use admin_claim::AdminClaimPage;
 use applications::{
     ApplicationLayout, ApplicationOverviewPage, ApplicationsPage, CreateApplicationPage,
-    OperatorArea, PeoplePage,
+    MachinePage, MachinesPage, OperatorArea, PeoplePage,
 };
 pub(crate) use dashboard::DashboardPage;
 pub(crate) use health::HealthPage;
@@ -167,6 +167,8 @@ pub fn AppRoutes() -> impl IntoView {
                     <ParentRoute path=path!(":app_id") view=ApplicationLayout>
                         <Route path=path!("") view=ApplicationOverviewPage />
                         <Route path=path!("people") view=PeoplePage />
+                        <Route path=path!("machines") view=MachinesPage />
+                        <Route path=path!("machines/:machine_id") view=MachinePage />
                         <Route path=path!("clients") view=ClientsPage />
                         <Route path=path!("clients/:client_id") view=ClientDetailPage />
                         <Route path=path!("scopes") view=ScopesPage />

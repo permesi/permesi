@@ -13,6 +13,7 @@ import {checkSecuritySettings} from './security_settings.mjs';
 import {checkProviderConnection, checkProviderChoice, checkProviderSettings, checkProviderSignIn, checkApplicationRules, checkWithoutPassword, checkSignOutPerson, knownProviders, providerReply} from './providers.mjs';
 import {checkManyProviders, checkServerRules, checkServers, serverReply} from './servers.mjs';
 import {checkRegistrationCard, checkSignupSettings, emailRegistrationSetting, registrationReply} from './email_registration.mjs';
+import {checkMachines, machineReply} from './machines.mjs';
 import {checkMonitor, flowReply, monitorInfra, monitorReply} from './monitor.mjs';
 import {requestLimitsReply} from './traffic.mjs';
 import {checkUsers, findUsers} from './users.mjs';
@@ -322,6 +323,7 @@ const server=http.createServer(async(req,res)=>{
    return send(201,{application,client,credential:input.client.client_type==='confidential'?{credential,client_secret:`pcs.${credential.id}.${'B'.repeat(43)}`,previous:null}:null});
   }
   if(p.startsWith(base)&&!application)return send(404,'');
+  const machine=await machineReply(req.method,url,input,base);if(machine)return send(...machine);
   if(p===base) {
    if(req.method==='GET')return send(200,application);
    if(req.method==='DELETE') {
@@ -510,7 +512,7 @@ try {
   await call('Emulation.setDeviceMetricsOverride',{width:1280,height:950,deviceScaleFactor:1,mobile:false});
  };
  const screenshots=async(name)=>{
-  const detailed=/^((monitor|registration|signup|server)-|users)/.test(name);
+  const detailed=/^((monitor|registration|signup|server|machine)-|users)/.test(name);
   const sizes=detailed ? [1280,390,320].flatMap(width=>[[width,'light'],[width,'dark']]) : [[1280,'light'],[390,'light'],[390,'dark']];
   for(const [width,scheme] of sizes) {
    await call('Emulation.setDeviceMetricsOverride',{width,height:950,deviceScaleFactor:1,mobile:false});
@@ -887,6 +889,8 @@ try {
  manyApplications=false;
  await goto('/console/applications');await wait("document.body.innerText.includes('Crono')");await screenshots('applications');
  assert(!await evaluate("[...document.querySelectorAll('button')].some(e=>e.textContent==='Next')"),'A listing that fits on one page must not offer another');
+ await checkMachines({goto,wait,click,fill,evaluate,call,requests,screenshots,route,pause:paused=>{application={...application,disabled_at:paused?time:null};}});
+ await goto('/console/applications');await wait("document.body.innerText.includes('Crono')");
  await evaluateWith(href=>{[...document.querySelectorAll('a')].find(e=>e.getAttribute('href')===href).click();},route);await wait("document.querySelector('#rename-application')");
  const assertNavigation=async(section)=>{
   assert.equal(await evaluate("document.querySelector('nav[aria-label=Application] a[aria-current=page]').getAttribute('aria-label')"),section);

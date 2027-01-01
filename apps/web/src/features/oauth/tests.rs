@@ -158,7 +158,36 @@ fn scope(name: &str, kind: ScopeKind) -> ScopeResponse {
         kind,
         created_at: String::new(),
         updated_at: String::new(),
+        used_by_clients: false,
+        used_by_machines: false,
     }
+}
+
+#[test]
+fn machine_paths_keep_ids_and_searches_in_their_place() {
+    let app = ApplicationPaths::new("app");
+    let api = "/v1/applications/app/machines";
+    assert_eq!(
+        app.machine("a/b"),
+        "/console/applications/app/machines/a%2Fb"
+    );
+    assert_eq!(
+        app.machine_secret_api("m", "s/.."),
+        format!("{api}/m/secrets/s%2F..")
+    );
+    assert_eq!(app.machines_page_api("", None), api);
+    assert_eq!(
+        app.machines_page_api("", Some("x")),
+        format!("{api}?after=x")
+    );
+    assert_eq!(
+        app.machines_page_api("a b&after=c", None),
+        format!("{api}?q=a%20b%26after%3Dc")
+    );
+    assert_eq!(
+        app.machines_page_api("é", Some("x")),
+        format!("{api}?after=x&q=%C3%A9")
+    );
 }
 
 #[test]

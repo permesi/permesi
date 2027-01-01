@@ -21,7 +21,7 @@ use crate::{
 use leptos::prelude::*;
 use leptos_router::{NavigateOptions, hooks::use_navigate};
 
-const EFFECT: &str = "This deletes the application with all its clients and secrets, and ends the sessions of everybody who uses it. It cannot be undone.";
+const EFFECT: &str = "This deletes the application with all its clients, machines and secrets, and ends the sessions of everybody who uses it. It cannot be undone.";
 
 #[component]
 pub(super) fn DeleteApplication(context: ApplicationContext) -> impl IntoView {

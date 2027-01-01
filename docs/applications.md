@@ -217,8 +217,14 @@ Application names are unique among applications that are not deleted.
 Operators find applications under Platform admin → Applications (`/console/applications`). The page
 for a new one asks for the name, who can sign in, the kind of client and its callback address, and shows
 beside the form what people will see. Afterwards it shows the client ID, issuer, audience and, once, the
-secret. An application has pages for Overview, Who can sign in, Clients and Scopes. The Activity
-link opens [sign-in activity](sign-in-activity.md) filtered by this application.
+secret. An application has pages for Overview, Who can sign in, Clients, Machines and Scopes. The
+Activity link opens [sign-in activity](sign-in-activity.md) filtered by this application.
+
+The list of machines shows their state, permissions and last use, and finds one by its name, its ID or the ID of
+one of its secrets. The page of a machine changes its permissions, makes and ends secrets, stops and deletes it, and
+lists the networks that got a token in the last 30 days. It also has ready settings for vmagent and Envoy Gateway,
+without the secret. When people can get a permission too, the page says so and asks once more; the page of a client
+shows which permissions a machine has.
 
 When a change needs a recent sign-in, the dialog asks for the password and keeps what was entered.
 Confirming the password never repeats the change by itself. Deleting asks for the exact name. One-time

@@ -463,6 +463,9 @@ fn ScopeChoice(
             </span>
             <code class="block break-all text-xs">{name.get_value()}</code>
             <span class="block break-words text-xs text-gray-500 dark:text-gray-400">{scope.description}</span>
+            {scope.used_by_machines.then(|| view! {
+                <span class="mt-1 flex items-center gap-1 text-xs text-amber-800 dark:text-amber-200"><Icon name=IconName::Machine size=14 />"A machine has this too. Your API has to check the principal_kind to tell them apart."</span>
+            })}
         </span>
     </label> }
 }

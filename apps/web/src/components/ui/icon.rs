@@ -23,9 +23,9 @@ use lucide_leptos::{
     Activity, AppWindow, ArrowLeft, Ban, CalendarDays, Check, ChevronRight, CircleAlert,
     CircleCheck, CircleUser, Clock3, Copy, Database, FingerprintPattern, Globe, GraphStar,
     Hourglass, House, IdCardLanyard, Inbox, Info, KeyRound, LayoutPanelLeft, ListChecks, Lock,
-    LogIn, LogOut, Mail, Moon, Pencil, RectangleEllipsis, RefreshCw, RotateCcw, Search, Settings2,
-    Shield, ShieldAlert, ShieldCheck, ShieldKeyhole, ShieldUser, Smartphone, Sun, Tag, Trash,
-    TrendingUp, TriangleAlert, Unlink, UserKey, UserRound, UserRoundPlus, UserX, Users, X,
+    LogIn, LogOut, Mail, Moon, Pencil, RectangleEllipsis, RefreshCw, RotateCcw, Search, Server,
+    Settings2, Shield, ShieldAlert, ShieldCheck, ShieldKeyhole, ShieldUser, Smartphone, Sun, Tag,
+    Trash, TrendingUp, TriangleAlert, Unlink, UserKey, UserRound, UserRoundPlus, UserX, Users, X,
 };
 
 /// Icon pixel sizes for the contexts used across the console.
@@ -63,6 +63,7 @@ pub enum IconName {
     Identity,
     Info,
     LockedKey,
+    Machine,
     Operator,
     AppWindow,
     Overview,
@@ -129,6 +130,7 @@ pub fn Icon(
         IconName::Identity => view! { <IdCardLanyard size=size /> }.into_any(),
         IconName::Info => view! { <Info size=size /> }.into_any(),
         IconName::LockedKey => view! { <Lock size=size /> }.into_any(),
+        IconName::Machine => view! { <Server size=size /> }.into_any(),
         IconName::Operator => view! { <ShieldCheck size=size /> }.into_any(),
         IconName::AppWindow => view! { <AppWindow size=size /> }.into_any(),
         IconName::Overview => view! { <LayoutPanelLeft size=size /> }.into_any(),

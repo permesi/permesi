@@ -121,6 +121,63 @@ impl ApplicationPaths {
         format!("{}/{}", self.scopes_api(), segment(scope_id))
     }
 
+    /// Returns the route of the machine list.
+    #[must_use]
+    pub fn machines(&self) -> String {
+        format!("{}/machines", self.console())
+    }
+
+    /// Returns the route of one machine.
+    #[must_use]
+    pub fn machine(&self, machine_id: &str) -> String {
+        format!("{}/{}", self.machines(), segment(machine_id))
+    }
+
+    /// Returns the machine collection endpoint.
+    #[must_use]
+    pub fn machines_api(&self) -> String {
+        format!("{}/machines", self.api())
+    }
+
+    /// Returns one page of the machines that match a search.
+    #[must_use]
+    pub fn machines_page_api(&self, search: &str, after: Option<&str>) -> String {
+        let path = page_path(&self.machines_api(), after);
+        if search.is_empty() {
+            return path;
+        }
+        let separator = if after.is_some() { '&' } else { '?' };
+        format!("{path}{separator}q={}", segment(search))
+    }
+
+    /// Returns the endpoint of one machine.
+    #[must_use]
+    pub fn machine_api(&self, machine_id: &str) -> String {
+        format!("{}/{}", self.machines_api(), segment(machine_id))
+    }
+
+    /// Returns the endpoint for the permissions of a machine.
+    #[must_use]
+    pub fn machine_scopes_api(&self, machine_id: &str) -> String {
+        format!("{}/scopes", self.machine_api(machine_id))
+    }
+
+    /// Returns the endpoint for the secrets of a machine.
+    #[must_use]
+    pub fn machine_secrets_api(&self, machine_id: &str) -> String {
+        format!("{}/secrets", self.machine_api(machine_id))
+    }
+
+    /// Returns the endpoint of one secret of a machine, named by its ID.
+    #[must_use]
+    pub fn machine_secret_api(&self, machine_id: &str, secret_id: &str) -> String {
+        format!(
+            "{}/{}",
+            self.machine_secrets_api(machine_id),
+            segment(secret_id)
+        )
+    }
+
     /// Returns the collection of people who are allowed or blocked individually.
     #[must_use]
     pub fn people_api(&self) -> String {

@@ -113,6 +113,12 @@ pub struct ScopeResponse {
     pub kind: ScopeKind,
     pub created_at: String,
     pub updated_at: String,
+    /// A client has it, so people can get it.
+    #[serde(default)]
+    pub used_by_clients: bool,
+    /// A machine has it.
+    #[serde(default)]
+    pub used_by_machines: bool,
 }
 
 impl ScopeResponse {

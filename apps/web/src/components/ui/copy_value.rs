@@ -69,12 +69,14 @@ fn CopyFeedback(status: RwSignal<String>, failed: RwSignal<bool>) -> impl IntoVi
 ///
 /// `label` names the value for assistive technology ("client ID" gives the button the
 /// accessible name "Copy client ID"). `compact` renders a monospaced inline identifier
-/// with an icon-only button instead of the labelled "Copy" button.
+/// with an icon-only button instead of the labelled "Copy" button. `block` keeps the lines of a
+/// longer text and scrolls it sideways, also with the keyboard.
 #[component]
 pub fn CopyValue(
     #[prop(into)] value: String,
     label: &'static str,
     #[prop(optional)] compact: bool,
+    #[prop(optional)] block: bool,
     #[prop(optional)] code_id: Option<&'static str>,
     #[prop(default = "Copy")] button_text: &'static str,
 ) -> impl IntoView {
@@ -129,6 +131,18 @@ pub fn CopyValue(
                             on:click=on_copy>{icon}</button>
                     </span></code>
                 </div>
+                <CopyFeedback status failed />
+            </div>
+        }
+        .into_any();
+    }
+    if block {
+        return view! {
+            <div class="copy-value min-w-0 space-y-2">
+                <pre tabindex="0" role="region" aria-label=label class="overflow-x-auto rounded border border-gray-200 bg-gray-50 p-3 text-xs focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-700 dark:bg-gray-900"><code>{value}</code></pre>
+                <button type="button" aria-label=aria_label.clone() title=aria_label
+                    class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded border border-gray-300 px-2 py-1 text-xs hover:bg-gray-100 focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-600 dark:hover:bg-gray-700"
+                    on:click=on_copy>{icon}{button_text}</button>
                 <CopyFeedback status failed />
             </div>
         }

@@ -58,7 +58,8 @@ separate account types:
     cropped in the browser; public keys, a preview and the addresses follow below.
 - **Administration** (platform operators, with first-operator setup available while bootstrap is open):
   - `/console/applications`: Applications, `/new` to create one, and per application the overview,
-    `/people`, `/clients`, `/clients/:client_id` and `/scopes`. **Activity** opens Sign-in Activity
+    `/people`, `/clients`, `/clients/:client_id`, `/machines`, `/machines/:machine_id` and `/scopes`.
+    **Activity** opens Sign-in Activity
     filtered to that application. `/people` also lists who is connected, and the page of a user
     under `/console/users` the applications this user is connected to.
   - `/console/providers`: The [sign-in providers](../../docs/sign-in-providers.md) with the steps and the form for each registration.
@@ -95,7 +96,7 @@ Refresh refetches these server-owned values without changing login history.
 
 ## Applications console
 
-An application has links for Overview, Who can sign in, Clients, Scopes and Activity, which opens the
+An application has links for Overview, Who can sign in, Clients, Machines, Scopes and Activity, which opens the
 platform's sign-in activity filtered by this application. What each of them does is described in
 [Applications](../../docs/applications.md#console).
 
@@ -136,7 +137,12 @@ Authorization-code token exchange and signed access/ID tokens are implemented by
 hashed rotating refresh families require explicit offline consent. Broader grants and
 refresh-family management screens remain planned. [Grant administration](https://github.com/permesi/permesi/issues/45)
 tracks the policy decision.
-Confidential secret management does not implement the OAuth `client_credentials` M2M grant.
+
+Programs that sign in by themselves are [machines](../../docs/applications.md#machines), not clients.
+`src/features/machines` has their types and requests and `src/routes/applications/machines` their pages. A new
+secret is only in a signal of the open dialog, never in the result of an action, and closing the dialog drops
+it. Requests that make a secret are never repeated by the console: without an answer the page says where to look.
+The search refuses a text that looks like a secret before it becomes part of an address.
 
 `src/features/oauth/client.rs` uses the existing cookie-authenticated HTTP helpers;
 PATCH and PUT use the same API base, request timeout and error decoder. Pure DTOs,
