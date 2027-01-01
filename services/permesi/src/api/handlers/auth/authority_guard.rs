@@ -15,6 +15,9 @@
 //!    a deletion has to wait.
 //! 2. Full sessions.
 //! 3. Limited sessions, those for an enrollment first.
+//! 4. The settings of a provider (`identity_providers`), which adding a connection of an account locks
+//!    too. A sign-in with a provider holds them to the end, so it locks the session it replaces before.
+//!    A change of an application's entry rules locks that application before all of these.
 //!
 //! Completing a limited session is the exception: it holds that one and then ends the full session
 //! that it replaces. Whoever needs both needs its account first, another sign-in of the browser doesn't

@@ -16,6 +16,7 @@ use anyhow::{Context, Result, anyhow};
 use jiff_sqlx::Timestamp;
 use service_utils::database::safe_error_summary;
 use sqlx::{Connection, PgConnection, PgPool, Row};
+use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 use tracing::{Instrument, warn};
 use uuid::Uuid;
@@ -137,7 +138,7 @@ impl ProvedAt {
 pub(super) struct SignIn {
     first: FirstFactor,
     proved_at: ProvedAt,
-    replaces: Option<Vec<u8>>,
+    replaces: Replaced,
 }
 
 impl SignIn {
@@ -150,7 +151,7 @@ impl SignIn {
         Self {
             first,
             proved_at,
-            replaces: None,
+            replaces: Replaced::by_hash(None),
         }
     }
 
@@ -170,33 +171,70 @@ impl SignIn {
         Self {
             first,
             proved_at,
-            replaces,
+            replaces: Replaced::by_hash(replaces),
         }
     }
 
-    /// Remembers the full session whose cookie this browser sent, whoever it belongs to. Nobody can
-    /// use it any more once the cookie is overwritten, so it ends when this sign-in is complete. A
+    /// Remembers the full session that [`Replaced::read`] finds, so that it ends with this sign-in.
+    pub(super) async fn replacing(
+        self,
+        connection: &mut PgConnection,
+        headers: &axum::http::HeaderMap,
+    ) -> Result<Self, sqlx::Error> {
+        let replaces = Replaced::read(connection, headers).await?;
+        Ok(self.ending(replaces))
+    }
+
+    /// The same sign-in, which ends `replaces` when it is complete.
+    pub(super) fn ending(mut self, replaces: Replaced) -> Self {
+        self.replaces = replaces;
+        self
+    }
+}
+
+/// How long a sign-in waits for the session it replaces, in milliseconds, all its locks together.
+const REPLACED_SESSION_WAIT_MS: u64 = 500;
+
+/// The full session that a browser had before, and how long the sign-in may still wait for it. Somebody
+/// else may use that session or, with an old cookie, keep it busy, and a sign-in must not hold its
+/// connection and locks for that.
+#[derive(Clone, Debug)]
+pub(super) struct Replaced {
+    hash: Option<Vec<u8>>,
+    patience: Duration,
+}
+
+impl Replaced {
+    const fn by_hash(hash: Option<Vec<u8>>) -> Self {
+        Self {
+            hash,
+            patience: Duration::from_millis(REPLACED_SESSION_WAIT_MS),
+        }
+    }
+
+    /// Reads which full session this browser's cookie stands for, whoever it belongs to. Nobody can
+    /// use it any more once the cookie is overwritten, so it ends when the sign-in is complete. A
     /// browser that shows an unfinished sign-in instead passes on what that one remembered, if it could
     /// still be completed. An expired or used-up one gives no right to end anything.
     ///
     /// Its lock makes a wrong code that is counted right now visible. It is given back at once: whoever
     /// ends all sessions of an account takes the limited ones last, so nobody may hold one of them while
     /// waiting for a full one.
-    pub(super) async fn replacing(
-        mut self,
+    async fn read(
         connection: &mut PgConnection,
         headers: &axum::http::HeaderMap,
     ) -> Result<Self, sqlx::Error> {
+        let mut replaced = Self::by_hash(None);
         let Some(token) = super::session::extract_session_token(headers) else {
-            return Ok(self);
+            return Ok(replaced);
         };
         let hash = hash_session_token(&token);
         // The conditions belong into a second statement: PostgreSQL checks those of the locking one
         // before it waits.
         let (lock, usable) = match SessionKind::from_token(&token) {
             SessionKind::Full => {
-                self.replaces = Some(hash);
-                return Ok(self);
+                replaced.hash = Some(hash);
+                return Ok(replaced);
             }
             SessionKind::MfaBootstrap => (
                 "SELECT FROM user_mfa_bootstrap_sessions WHERE session_hash=$1 FOR UPDATE",
@@ -211,36 +249,86 @@ impl SignIn {
             ),
         };
         let mut savepoint = connection.begin().await?;
-        wait_briefly(&mut savepoint).await?;
-        sqlx::query(lock)
-            .bind(&hash)
-            .execute(&mut *savepoint)
+        replaced
+            .wait_for(&mut savepoint, sqlx::query(lock).bind(&hash))
             .await?;
-        self.replaces = sqlx::query_scalar(usable)
+        replaced.hash = sqlx::query_scalar(usable)
             .bind(&hash)
             .fetch_optional(&mut *savepoint)
             .await?
             .flatten();
         savepoint.rollback().await?;
-        Ok(self)
+        Ok(replaced)
     }
-}
 
-/// How long a sign-in waits for the session it replaces, in milliseconds.
-const REPLACED_SESSION_WAIT_MS: i64 = 500;
+    /// Reads the session and locks it already. For a sign-in that locks something which comes after
+    /// sessions in the order of [`super::authority_guard`], before it does so.
+    pub(super) async fn held(
+        connection: &mut PgConnection,
+        headers: &axum::http::HeaderMap,
+    ) -> Result<Self, sqlx::Error> {
+        let mut replaced = Self::read(connection, headers).await?;
+        replaced.lock(connection).await?;
+        Ok(replaced)
+    }
 
-/// From here on the transaction waits [`REPLACED_SESSION_WAIT_MS`] for a lock at most, or as long as it
-/// did before if that is shorter. For the session that a browser had before: somebody else may use it or, with an
-/// old cookie, keep it busy, and a sign-in must not hold its connection and locks for that.
-async fn wait_briefly(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "SELECT set_config('lock_timeout',LEAST($1,NULLIF(setting::bigint,0))::text||'ms',true)
-         FROM pg_settings WHERE name='lock_timeout'",
-    )
-    .bind(REPLACED_SESSION_WAIT_MS)
-    .execute(connection)
-    .await?;
-    Ok(())
+    /// Locks the session and says whose it is, unless it is over.
+    ///
+    /// Its owner may be somebody else. The order is the one of [`super::authority_guard`], account
+    /// before session. The lock on that account only keeps it from being deleted, which no other sign-in
+    /// or change holds up, so two sign-ins that replace each other's accounts can't block each other. For
+    /// the same account the caller's lock already keeps new requests away. The wait is short; when it
+    /// ends, the sign-in fails and both sessions are as before.
+    ///
+    /// A session that expired is left to the cleanup, which may be deleting it, and then the limited ones.
+    async fn lock(&mut self, connection: &mut PgConnection) -> Result<Option<Uuid>, sqlx::Error> {
+        let Some(hash) = self.hash.clone() else {
+            return Ok(None);
+        };
+        let owner: Option<Uuid> = sqlx::query_scalar(
+            "SELECT user_id FROM user_sessions WHERE session_hash=$1 AND expires_at>clock_timestamp()",
+        )
+        .bind(&hash)
+        .fetch_optional(&mut *connection)
+        .await?;
+        let Some(owner) = owner else {
+            return Ok(None);
+        };
+        let account = sqlx::query("SELECT FROM users WHERE id=$1 FOR KEY SHARE").bind(owner);
+        self.wait_for(connection, account).await?;
+        let session = sqlx::query("SELECT FROM user_sessions WHERE session_hash=$1 FOR UPDATE");
+        self.wait_for(connection, session.bind(&hash)).await?;
+        Ok(Some(owner))
+    }
+
+    /// Runs a statement that only takes a lock. It waits for what is left of the time, or as long as the
+    /// transaction usually does if that is shorter. Afterwards the usual limit applies again.
+    async fn wait_for(
+        &mut self,
+        connection: &mut PgConnection,
+        lock: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
+    ) -> Result<(), sqlx::Error> {
+        let usual: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+            .fetch_one(&mut *connection)
+            .await?;
+        // Zero would mean no limit.
+        let left = i64::try_from(self.patience.as_millis()).map_or(i64::MAX, |left| left.max(1));
+        sqlx::query(
+            "SELECT set_config('lock_timeout',LEAST($1,NULLIF(setting::bigint,0))::text||'ms',true)
+             FROM pg_settings WHERE name='lock_timeout'",
+        )
+        .bind(left)
+        .execute(&mut *connection)
+        .await?;
+        let started = Instant::now();
+        lock.execute(&mut *connection).await?;
+        self.patience = self.patience.saturating_sub(started.elapsed());
+        sqlx::query("SELECT set_config('lock_timeout',$1,true)")
+            .bind(usual)
+            .execute(connection)
+            .await?;
+        Ok(())
+    }
 }
 
 /// The clock of the database, which dates every proof. Read it before a check that happens outside the
@@ -521,9 +609,7 @@ pub(super) async fn insert_login_session_on(
 ) -> Result<String> {
     let ttl = config.session_ttl_seconds();
     let token = insert_session_on(connection, user_id, ttl, &sign_in).await?;
-    if let Some(replaced) = &sign_in.replaces {
-        end_replaced_session(connection, replaced, attempt).await?;
-    }
+    end_replaced_session(connection, sign_in.replaces, attempt).await?;
     end_surplus_sessions(connection, user_id, &token, config.max_sessions(), attempt).await?;
     super::activity::login_succeeded(connection, user_id, attempt)
         .await
@@ -539,39 +625,22 @@ pub(super) async fn insert_login_session_on(
 
 /// Ends the session that the browser of a new one had before, and waits for a request that is using it.
 /// Leaving it instead would keep a session that nobody can see, with the admin pages open.
-///
-/// Its owner may be somebody else. The order is the one of [`super::authority_guard`], account before
-/// session. The lock on that account only keeps it from being deleted, which no other sign-in or change
-/// holds up, so two sign-ins that replace each other's accounts can't block each other. For the same
-/// account the caller's lock already keeps new requests away. The wait is short; when it ends, the
-/// sign-in fails and both sessions are as before.
-///
-/// A session that expired is left to the cleanup, which may be deleting it, and then the limited ones.
 async fn end_replaced_session(
     connection: &mut PgConnection,
-    replaced: &[u8],
+    mut replaced: Replaced,
     attempt: super::activity::Attempt<'_>,
 ) -> Result<()> {
-    let owner: Option<Uuid> = sqlx::query_scalar(
-        "SELECT user_id FROM user_sessions WHERE session_hash=$1 AND expires_at>clock_timestamp()",
-    )
-    .bind(replaced)
-    .fetch_optional(&mut *connection)
-    .await
-    .context("failed to read the replaced session")?;
+    let owner = replaced
+        .lock(connection)
+        .await
+        .context("failed to lock the replaced session")?;
     let Some(owner) = owner else {
         return Ok(());
     };
-    wait_briefly(connection).await?;
-    sqlx::query("SELECT FROM users WHERE id=$1 FOR KEY SHARE")
-        .bind(owner)
-        .execute(&mut *connection)
-        .await
-        .context("failed to lock the account of the replaced session")?;
     let ended = sqlx::query(
         "DELETE FROM user_sessions WHERE session_hash=$1 AND expires_at>clock_timestamp()",
     )
-    .bind(replaced)
+    .bind(&replaced.hash)
     .execute(&mut *connection)
     .await
     .context("failed to end the replaced session")?
@@ -818,7 +887,7 @@ pub(super) async fn insert_mfa_bootstrap_session_on(
             .bind(sign_in.first.is_origin())
             .bind(sign_in.proved_at.is_now())
             .bind(sign_in.proved_at.earlier())
-            .bind(&sign_in.replaces)
+            .bind(&sign_in.replaces.hash)
             .execute(&mut *connection)
             .instrument(span.clone())
             .await;
@@ -890,7 +959,7 @@ pub(super) async fn insert_mfa_challenge_session_on(
             .bind(sign_in.first.is_origin())
             .bind(sign_in.proved_at.is_now())
             .bind(sign_in.proved_at.earlier())
-            .bind(&sign_in.replaces)
+            .bind(&sign_in.replaces.hash)
             .execute(&mut *connection)
             .instrument(span.clone())
             .await;

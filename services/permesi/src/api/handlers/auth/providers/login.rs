@@ -12,7 +12,7 @@ use super::{
         human_check::{ChallengeEnvelope, Passed, Purpose as Check},
         mfa::{self, MfaState},
         operations, passkeys,
-        storage::{FirstFactor, SignIn},
+        storage::{FirstFactor, Replaced, SignIn},
         zero_token::{require_zero_token, zero_token_error_response},
     },
     Failure, Provider, ProviderRedirect, Providers, back_to,
@@ -520,7 +520,7 @@ impl Visit<'_> {
         let locked = self
             .lock_account(description, person, pending, checked, &mut attributed)
             .await;
-        let (user, first, mut tx) = match locked {
+        let (user, sign_in, tx) = match locked {
             Ok(locked) => locked,
             Err(failure) => {
                 if matches!(
@@ -536,10 +536,6 @@ impl Visit<'_> {
             }
         };
         let attempt = Attempt::new(self.provider.method(), self.client);
-        let sign_in = SignIn::begun(first)
-            .replacing(&mut tx, self.headers)
-            .await
-            .map_err(|_| Failure::Unavailable)?;
         let response =
             passkeys::issue_session_for_user(self.auth, user, tx, attempt, sign_in).await;
         if response.status() == StatusCode::NO_CONTENT {
@@ -621,7 +617,8 @@ impl Visit<'_> {
         })
     }
 
-    /// Finds the account, or creates it for somebody who may enter, and leaves it locked.
+    /// Finds the account, or creates it for somebody who may enter, and leaves it locked, with the
+    /// session of this browser that the sign-in ends.
     async fn lock_account(
         &self,
         description: &Description<'_>,
@@ -629,7 +626,7 @@ impl Visit<'_> {
         pending: &Pending,
         checked: Checked,
         attributed: &mut Option<Uuid>,
-    ) -> Result<(Uuid, FirstFactor, Transaction<'static, Postgres>), Failure> {
+    ) -> Result<(Uuid, SignIn, Transaction<'static, Postgres>), Failure> {
         let timeout = self.auth.config().opaque_exchange_timeout_ms();
         let mut tx = operations::begin_issuance(self.pool, timeout)
             .await
@@ -640,15 +637,30 @@ impl Visit<'_> {
             let policy = self.auth.config().registration();
             let subject = &person.subject;
             let revision = pending.revision;
-            match entry::create(&mut tx, policy, self.provider, subject, address, revision).await? {
-                Created::Account(user) => {
+            let headers = self.headers;
+            match entry::create(
+                &mut tx,
+                policy,
+                self.provider,
+                subject,
+                address,
+                revision,
+                headers,
+            )
+            .await?
+            {
+                Created::Account(user, replaced) => {
                     if !entry::admitted(&mut tx, user, description).await? {
                         return Err(self.refused("no rule lets this address in"));
                     }
                     if !entry::named(&mut tx, user, description).await? {
                         self.accept_stranger(address, checked)?;
                     }
-                    return Ok((user, FirstFactor::Origin, tx));
+                    return Ok((
+                        user,
+                        SignIn::begun(FirstFactor::Origin).ending(replaced),
+                        tx,
+                    ));
                 }
                 // Two first clicks at once: the other one may have created it.
                 Created::RefusedDomain => {
@@ -664,10 +676,10 @@ impl Visit<'_> {
                 "the address already has an account, which must connect the provider first",
             )
         })?;
-        let first = self
+        let sign_in = self
             .lock_owner(description, &mut tx, owner, person, pending, attributed)
             .await?;
-        Ok((owner, first, tx))
+        Ok((owner, sign_in, tx))
     }
 
     /// Authorizes a new account that no operator asked for: as the signup form would, by the signup
@@ -684,8 +696,9 @@ impl Visit<'_> {
         }
     }
 
-    /// Locks the account first, then the connection and the settings, as every change of them
-    /// does. A round trip from before a suspension or containment of the account is refused.
+    /// Locks the account first, then the connection, the session that this sign-in ends and the
+    /// settings, as every change of them does. A round trip from before a suspension or containment of
+    /// the account is refused.
     async fn lock_owner(
         &self,
         description: &Description<'_>,
@@ -694,7 +707,7 @@ impl Visit<'_> {
         person: &Person,
         pending: &Pending,
         attributed: &mut Option<Uuid>,
-    ) -> Result<FirstFactor, Failure> {
+    ) -> Result<SignIn, Failure> {
         let storage = |error: &dyn std::fmt::Display| unavailable("sign in", error);
         // The cutoff is `-infinity` for most accounts, which only PostgreSQL can compare.
         let usable: Option<bool> = sqlx::query_scalar(
@@ -725,6 +738,9 @@ impl Visit<'_> {
         if usable != Some(true) {
             return Err(self.refused("the account is suspended, or was contained meanwhile"));
         }
+        let replaced = Replaced::held(tx, self.headers)
+            .await
+            .map_err(|error| storage(&error))?;
         settings::hold(tx, self.provider, pending.revision).await?;
         let came_this_way = entry::came_with(&mut **tx, owner, self.provider, &person.subject)
             .await
@@ -756,11 +772,12 @@ impl Visit<'_> {
         {
             return Err(Failure::PasswordNeeded);
         }
-        Ok(if came_this_way {
+        let first = if came_this_way {
             FirstFactor::Origin
         } else {
             FirstFactor::External
-        })
+        };
+        Ok(SignIn::begun(first).ending(replaced))
     }
 
     /// Counts a refused sign-in after its transaction ended. A failure to count is only logged.

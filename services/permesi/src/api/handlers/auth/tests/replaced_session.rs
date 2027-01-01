@@ -295,6 +295,57 @@ async fn a_new_sign_in_gives_up_after_a_moment_and_changes_nothing() -> Result<(
     Ok(())
 }
 
+/// Each wait is shorter than the limit, but not both together.
+#[tokio::test]
+async fn a_new_sign_in_has_one_limit_for_all_waits_on_the_old_session() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL")?;
+    let pool = &db.pool;
+    let user = insert_active_user(pool, "owner@example.test").await?;
+    let other = insert_active_user(pool, "other@example.test").await?;
+    let old = insert_session(pool, user).await?;
+    let (_, limited) = limited_session(pool, user, &old, Policy::Challenge).await?;
+    let mut first = pool.begin().await?;
+    sqlx::query("SELECT FROM user_mfa_challenge_sessions FOR UPDATE")
+        .execute(&mut *first)
+        .await?;
+    let mut second = pool.begin().await?;
+    sqlx::query("SELECT FROM user_sessions FOR UPDATE")
+        .execute(&mut *second)
+        .await?;
+    let new = blocked_sign_in(pool, other, &limited).await?;
+    for held in [first, second] {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        held.rollback().await?;
+    }
+    assert!(new.await?.is_err());
+    assert!(alive(pool, &old).await?);
+    Ok(())
+}
+
+/// The short limit is only for the old session, and not for what the transaction does after it.
+#[tokio::test]
+async fn a_new_sign_in_keeps_the_usual_lock_timeout_afterwards() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL")?;
+    let pool = &db.pool;
+    let user = insert_active_user(pool, "owner@example.test").await?;
+    let old = insert_session(pool, user).await?;
+    let client = Client::at("203.0.113.9");
+    let config = AuthConfig::new("https://permesi.dev".to_owned());
+    for usual in [DEADLINE, 200] {
+        let mut tx = operations::begin(pool, usual).await?;
+        let sign_in = first_factor(&mut tx, Some(&old)).await?;
+        let attempt = Attempt::new(Method::Password, &client);
+        insert_login_session_on(&mut tx, user, &config, attempt, sign_in).await?;
+        let limit: i64 =
+            sqlx::query_scalar("SELECT setting::bigint FROM pg_settings WHERE name='lock_timeout'")
+                .fetch_one(&mut *tx)
+                .await?;
+        assert_eq!(limit, usual);
+        tx.rollback().await?;
+    }
+    Ok(())
+}
+
 /// Two browsers can each show a session of the other's account. Each sign-in has its own account
 /// locked when it ends the session of the other.
 #[tokio::test]

@@ -23,9 +23,11 @@ use super::{
 use crate::api::handlers::auth::{
     authority_guard::FACTOR_RECENT_AUTH_SECONDS,
     registration::{Policy, parse_domain},
+    storage::Replaced,
     types::AccountKind,
     utils::{normalize_email, valid_email},
 };
+use axum::http::HeaderMap;
 use serde_json::Value;
 use sqlx::{PgConnection, PgExecutor};
 use uuid::Uuid;
@@ -108,7 +110,8 @@ impl Address {
 
 /// The result of trying to create an account.
 pub(super) enum Created {
-    Account(Uuid),
+    /// With the session of this browser that the sign-in ends, locked already.
+    Account(Uuid, Replaced),
     /// The address or the identifier has an account already, maybe since a moment ago.
     Exists,
     /// This server takes no addresses of that domain.
@@ -127,6 +130,7 @@ pub(super) async fn create(
     subject: &str,
     address: &Address,
     revision: Uuid,
+    headers: &HeaderMap,
 ) -> Result<Created, Failure> {
     let storage = |error: sqlx::Error| unavailable("create an account", &error);
     if !policy.accepts_from_provider(&address.email) {
@@ -146,6 +150,10 @@ pub(super) async fn create(
     let Some(user) = created else {
         return Ok(Created::Exists);
     };
+    // The connection refers to the provider and locks its settings.
+    let replaced = Replaced::held(connection, headers)
+        .await
+        .map_err(|error| unavailable("lock the old session", &error))?;
     let connected = sqlx::query(
         "INSERT INTO user_identities (user_id,provider,subject,last_used_at) VALUES ($1,$2,$3,NOW())
          ON CONFLICT DO NOTHING",
@@ -192,7 +200,7 @@ pub(super) async fn create(
             "somebody came in with this account before and disconnected it",
         ));
     }
-    Ok(Created::Account(user))
+    Ok(Created::Account(user, replaced))
 }
 
 /// Whether no account has this address. An unconfirmed signup is deleted, but never an operator.
@@ -482,8 +490,17 @@ pub(in crate::api::handlers::auth) async fn exercise(
         .await?
         .map_err(|refused| anyhow!("{refused:?}"))?;
     let policy = Policy::development();
-    let created = create(&mut tx, &policy, google, "1", &address, revision).await;
-    let Created::Account(user) = created.map_err(failed)? else {
+    let created = create(
+        &mut tx,
+        &policy,
+        google,
+        "1",
+        &address,
+        revision,
+        &HeaderMap::new(),
+    )
+    .await;
+    let Created::Account(user, _) = created.map_err(failed)? else {
         anyhow::bail!("no account");
     };
     ensure!(admitted(&mut tx, user, description).await.map_err(failed)?);

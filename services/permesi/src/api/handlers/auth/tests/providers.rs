@@ -28,6 +28,7 @@ const CONNECTION: &str = "/v1/me/providers/google";
 const CALLBACK: &str = "/v1/auth/provider/google/callback";
 const COOKIE_NAME: &str = "__Host-permesi_provider";
 
+mod changes;
 mod email_registration;
 mod every;
 mod hinted;
