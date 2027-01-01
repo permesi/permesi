@@ -435,6 +435,29 @@ back is not supported.
 Both services compare the revision when they start and refuse an older one. Upgrades with old and
 new replicas running together are not supported yet.
 
+### Daily cleanup
+
+Permesi and Genesis need a cleanup once a day. It creates the daily tables of Genesis for the next days,
+drops its old ones, and deletes expired rows of Permesi. One scheduler has to run it. `pg_cron` is only one
+of them; **nothing requires `pg_cron`**. If no scheduler runs the cleanup, old data stays, but sign-ins go on:
+Genesis then uses its table `tokens_default`.
+
+Choose one, never two:
+
+| PostgreSQL | Scheduler |
+| --- | --- |
+| Your own server or VM | [`pg_cron`](#pg_cron-setup-one-time), with `cron.host` set to the directory of the socket |
+| CloudNativePG | the [CronJobs of the Helm charts](https://github.com/permesi/permesi-helm/blob/main/docs/install-guide.md#cleanup-without-pg_cron) |
+| Managed PostgreSQL | `pg_cron` if the provider has it, otherwise those CronJobs or [another scheduler](#daily-cleanup-without-pg_cron) |
+
+The Helm charts do not install `pg_cron`, because it belongs to the PostgreSQL server. Their own CronJobs are
+off until you set `cleanup.enabled`. So a new installation has no cleanup until you set up one of the two.
+
+The official images of CloudNativePG do not contain `pg_cron`: two of its files have a license that the
+project may not publish. You may still use `pg_cron`. A
+[community image](https://github.com/cnpg-extensions/postgres-extensions-containers/tree/main/pg-cron) exists;
+it was not tested with Permesi.
+
 ### pg_cron setup (one-time)
 
 Permesi uses `pg_cron` for scheduled maintenance tasks when available:
@@ -505,7 +528,7 @@ FROM cron.job_run_details JOIN cron.job USING (jobid) ORDER BY start_time DESC L
 
 ### Daily cleanup without pg_cron
 
-A PostgreSQL without `pg_cron`, for example a managed one, needs another scheduler. Use either
+A PostgreSQL without `pg_cron`, for example CloudNativePG or a managed one, needs another scheduler. Use either
 `pg_cron` or the other scheduler, never both.
 
 Run `cleanup_role.sql` once in each database, as the administrator:

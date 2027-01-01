@@ -53,6 +53,9 @@ What changed
 - **The example files for the OpenBao Agent start with OpenBao 2.7.4.** If you copied `contrib/openbao-agent/*.hcl`, write
   `reload = true` without quotes, and remove the line `cache {}`: with it, the Agent can hand out a database login that was
   already revoked. The Helm charts are not affected. [#36](https://github.com/permesi/permesi/issues/36)
+- The guide explains the [daily cleanup](SETUP.md#daily-cleanup) before `pg_cron`: nothing requires `pg_cron`, and a table
+  says what to use on your own server, on CloudNativePG and on a managed PostgreSQL.
+  [#123](https://github.com/permesi/permesi/issues/123)
 - A [note on OpenBao Proxy](openbao/proxy-transition.md) says when to change from the Agent, and how to try it.
 - The [results of the OpenID Connect conformance suite](docs/oidc-conformance.md) show what Permesi passes and what not.
 
