@@ -5,9 +5,11 @@
 //! Flow Overview: Start OPAQUE with the server, finish the exchange, then fetch
 //! the session and redirect to the home route. A provider such as Google leaves this app and
 //! returns to this page with a session that the server already set. An application can ask for a
-//! provider; `choice` then comes before the form.
+//! provider; `choice` then comes before the form. It can also ask for a new sign-in, which `fresh`
+//! explains on the form.
 
 mod choice;
+mod fresh;
 mod passkey;
 mod password;
 mod provider;
@@ -21,6 +23,7 @@ use crate::{
     routes::paths,
 };
 use choice::{ProviderChoice, ProviderWish};
+use fresh::{FreshSignIn, FreshSignInPage};
 use leptos::prelude::*;
 use password::LoginForm;
 pub(super) use provider::{FIRST, ProviderSignIn};
@@ -42,19 +45,23 @@ pub fn LoginPage() -> impl IntoView {
     provide_context(Solving::default());
     let expired_authorization = crate::features::auth::authorization::expired_request_hint();
     let wish = ProviderWish::from_page();
+    let fresh = FreshSignIn::from_page(wish, provider::signed_in());
     view! {
         <ProviderReturn />
         <ProviderChoice wish />
         {move || {
             if wish.is_open() {
                 ().into_any()
-            } else if auth.is_full_session.get() && !wish.wants_sign_in() {
+            } else if fresh.is_open() {
+                view! { <FreshSignInPage fresh /> }.into_any()
+            } else if auth.is_full_session.get() && !wish.wants_sign_in() && !fresh.wants_sign_in() {
+                let expired_authorization = expired_authorization || fresh.is_expired();
                 view! {
                     {expired_authorization.then(|| view! { <Alert kind=AlertKind::Info message="The authorization request expired. Start sign-in again from the application; this login cannot resume it.".to_owned() /> })}
                     <AlreadySignedInPanel />
                 }.into_any()
             } else {
-                view! { <LoginForm expired_authorization /> }.into_any()
+                view! { <LoginForm expired_authorization=expired_authorization || fresh.is_expired() fresh /> }.into_any()
             }
         }}
     }

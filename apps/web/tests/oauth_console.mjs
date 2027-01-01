@@ -14,6 +14,7 @@ import {checkProviderConnection, checkProviderChoice, checkProviderSettings, che
 import {checkManyProviders, checkServerRules, checkServers, serverReply} from './servers.mjs';
 import {checkRegistrationCard, checkSignupSettings, emailRegistrationSetting, registrationReply} from './email_registration.mjs';
 import {checkMachines, machineReply} from './machines.mjs';
+import {checkFreshSignIn, demandReply} from './fresh_sign_in.mjs';
 import {checkOutdatedScopes, replaceScopes} from './client_scopes.mjs';
 import {checkMonitor, flowReply, monitorInfra, monitorReply} from './monitor.mjs';
 import {requestLimitsReply} from './traffic.mjs';
@@ -143,6 +144,7 @@ const server=http.createServer(async(req,res)=>{
   const registration=await registrationReply(req.method,p,input);if(registration)return send(...registration);
   const added=serverReply(req.method,p,input);if(added){Object.entries(added[2]??{}).forEach(([name,value])=>res.setHeader(name,value));return send(added[0],added[1]);}
   const provider=providerReply(req.method,p,input);if(provider)return send(...provider);
+  const demand=demandReply(req.method,p,input);if(demand)return send(...demand);
   if(p==='/v1/auth/mfa/totp/verify'&&req.method==='POST'){if(lockTotpCodes){res.setHeader('Retry-After','86400');return send(429,'Rate limited');}if(exhaustMfaChallenge)return send(429,{error:{code:'mfa_challenge_exhausted',message:'MFA challenge exhausted. Sign in again.'}});assert.equal(input.code,'123456');sessionKind='full';return send(200,null);}
   if(p==='/v1/auth/mfa/recovery'&&req.method==='POST'){assert.equal(input.code,'TEST-RECOVERY');sessionKind='mfa_bootstrap';return send(200,null);}
   if(factorsStale&&['/v1/auth/mfa/totp/enroll/start','/v1/auth/mfa/webauthn/register/start','/v1/me/webauthn/register/options'].includes(p))return send(401,{error:{code:'reauthentication_required',message:'Verify your password before this change.'}});
@@ -788,6 +790,7 @@ try {
  sessionKind='none';await checkPasskeySignIn({goto,wait,click,evaluate,requests});sessionKind='full';
  await checkProviderSignIn({goto,wait,click,evaluate,requests,session:kind=>{sessionKind=kind;}});
  await checkProviderChoice({goto,wait,click,evaluate,requests,screenshots,session:kind=>{sessionKind=kind;}});
+ await checkFreshSignIn({goto,wait,click,evaluate,requests,screenshots,session:kind=>{sessionKind=kind;}});
  await checkProviderConnection({goto,wait,click,evaluate,requests});
  await checkManyProviders({goto,wait,click,evaluate,screenshots,session:kind=>{sessionKind=kind;}});
  sessionIsOperator=true;await checkProviderSettings({goto,wait,click,fill,evaluate,call,requests,screenshots});

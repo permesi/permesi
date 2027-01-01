@@ -212,6 +212,12 @@ pub(crate) fn ProviderSignIn(
     }
 }
 
+/// Whether the address says that somebody came back from a provider and is signed in.
+pub(super) fn signed_in() -> bool {
+    let query = use_query_map().get_untracked();
+    Outcome::from_lookup(|name| query.get(name)) == Some(Outcome::Done)
+}
+
 /// Finishes a sign-in that comes back from a provider, or says why it did not work. It stays
 /// outside of the form, which disappears as soon as somebody is signed in.
 #[component]

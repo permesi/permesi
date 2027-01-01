@@ -6,6 +6,7 @@
 
 use super::{
     LoginResult,
+    fresh::{FormBack, FormHeading, FreshSignIn},
     passkey::PasskeySignIn,
     provider::{ProviderSignIn, Solving},
 };
@@ -38,7 +39,7 @@ struct LoginInput {
 
 /// Owns browser-local password and passkey sign-in state.
 #[component]
-pub(super) fn LoginForm(expired_authorization: bool) -> impl IntoView {
+pub(super) fn LoginForm(expired_authorization: bool, fresh: FreshSignIn) -> impl IntoView {
     let auth = use_auth();
     let navigate = use_navigate();
     let (email, set_email) = signal(String::new());
@@ -72,7 +73,7 @@ pub(super) fn LoginForm(expired_authorization: bool) -> impl IntoView {
                                 on:submit=on_submit
                             >
                                 {expired_authorization.then(|| view! { <Alert kind=AlertKind::Info message="The authorization request expired. Start sign-in again from the application; this login cannot resume it.".to_owned() /> })}
-                                {sign_in_heading()}
+                                <FormHeading fresh />
 
                                 <div class="mt-6 space-y-4">
                                     <div>
@@ -133,6 +134,7 @@ pub(super) fn LoginForm(expired_authorization: bool) -> impl IntoView {
                                             }
                                         })
                                 }}
+                                <FormBack fresh />
                             </form>
         </div>
     }
@@ -248,18 +250,6 @@ fn PasswordFields(set_password: WriteSignal<String>, disabled: Signal<bool>) -> 
             </A>
         </p>
         </Show>
-    </div> }
-}
-
-/// Presents the shared sign-in heading without repeating the navbar brand mark.
-fn sign_in_heading() -> impl IntoView {
-    view! { <div class="space-y-1.5">
-        <h1 class="text-2xl font-semibold text-slate-900 dark:text-white">
-            "Sign in"
-        </h1>
-        <p class="text-sm text-slate-500 dark:text-slate-300">
-            "Use a passkey for a faster, passwordless sign-in."
-        </p>
     </div> }
 }
 

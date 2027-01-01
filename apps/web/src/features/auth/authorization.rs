@@ -84,12 +84,27 @@ const STORAGE_KEY: &str = "permesi_oauth_request";
 const DEADLINE_KEY: &str = "permesi_oauth_expires";
 #[cfg(target_arch = "wasm32")]
 const CHOICE_KEY: &str = "permesi_oauth_provider";
+#[cfg(target_arch = "wasm32")]
+const SIGN_IN_KEY: &str = "permesi_oauth_sign_in";
 
 /// Whether the sign-in page has to ask the server about a wanted provider before the pending
 /// authorization goes on by itself. It only holds this page back; the server decides on its own.
 #[cfg(target_arch = "wasm32")]
 #[must_use]
 pub fn choice_waits() -> bool {
+    is_marked(CHOICE_KEY)
+}
+
+/// The same for a new sign-in that the application demands.
+#[cfg(target_arch = "wasm32")]
+#[must_use]
+pub fn sign_in_waits() -> bool {
+    is_marked(SIGN_IN_KEY)
+}
+
+/// Whether the sign-in page is open and has this mark.
+#[cfg(target_arch = "wasm32")]
+fn is_marked(key: &str) -> bool {
     let Some(window) = web_sys::window() else {
         return false;
     };
@@ -98,16 +113,35 @@ pub fn choice_waits() -> bool {
             .session_storage()
             .ok()
             .flatten()
-            .is_some_and(|storage| storage.get_item(CHOICE_KEY).ok().flatten().is_some())
+            .is_some_and(|storage| storage.get_item(key).ok().flatten().is_some())
 }
 
 /// Lets the pending authorization go on by itself again.
 #[cfg(target_arch = "wasm32")]
 pub fn release_choice() {
+    release(&[CHOICE_KEY, SIGN_IN_KEY]);
+}
+
+/// Forgets only the wanted provider. A demanded sign-in still has to be asked about.
+#[cfg(target_arch = "wasm32")]
+pub fn release_provider() {
+    release(&[CHOICE_KEY]);
+}
+
+/// Forgets an authorization that is over.
+#[cfg(target_arch = "wasm32")]
+pub fn forget_request() {
+    clear_request();
+}
+
+#[cfg(target_arch = "wasm32")]
+fn release(keys: &[&str]) {
     if let Some(storage) =
         web_sys::window().and_then(|window| window.session_storage().ok().flatten())
     {
-        let _ = storage.remove_item(CHOICE_KEY);
+        for key in keys {
+            let _ = storage.remove_item(key);
+        }
     }
 }
 
@@ -129,6 +163,7 @@ fn clear_request() {
         let _ = storage.remove_item(STORAGE_KEY);
         let _ = storage.remove_item(DEADLINE_KEY);
         let _ = storage.remove_item(CHOICE_KEY);
+        let _ = storage.remove_item(SIGN_IN_KEY);
     }
 }
 
@@ -177,11 +212,16 @@ pub fn capture_request() {
                 && storage.set_item(DEADLINE_KEY, expiry).is_ok()
             {
                 // Without the mark this is another authorization than the one a mark was for.
-                let _ = if params.get("oauth_provider").as_deref() == Some("1") {
-                    storage.set_item(CHOICE_KEY, "1")
-                } else {
-                    storage.remove_item(CHOICE_KEY)
-                };
+                for (name, key) in [
+                    ("oauth_provider", CHOICE_KEY),
+                    ("oauth_sign_in", SIGN_IN_KEY),
+                ] {
+                    let _ = if params.get(name).as_deref() == Some("1") {
+                        storage.set_item(key, "1")
+                    } else {
+                        storage.remove_item(key)
+                    };
+                }
                 return;
             }
             clear_request();

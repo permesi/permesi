@@ -3,6 +3,7 @@
 
 pub(crate) mod authorization;
 pub(crate) mod client;
+pub(crate) mod demand;
 
 mod guards;
 

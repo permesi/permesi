@@ -85,7 +85,7 @@ impl AuthContext {
 
     /// Updates the session and resumes a pending OAuth login before route navigation.
     /// Only full sessions on login/challenge resume; MFA setup waits for recovery-code acknowledgement,
-    /// and the sign-in page for the answer about a wanted provider.
+    /// and the sign-in page for the answer about a wanted provider or a demanded sign-in.
     /// Returns `true` when browser navigation to `/authorize/resume` was started so callers and
     /// reactive layout guards do not redirect the user to the account home during a third-party
     /// authentication flow. The backend validates every stored binding.
@@ -98,6 +98,7 @@ impl AuthContext {
                     .pathname()
                     .is_ok_and(|path| super::authorization::automatic_resume_path(&path))
             }) && !super::authorization::choice_waits()
+                && !super::authorization::sign_in_waits()
                 && self.resume_authorization();
         self.set_session_preserving_mfa(session);
         resuming

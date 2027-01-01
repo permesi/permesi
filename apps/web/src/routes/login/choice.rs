@@ -27,13 +27,13 @@ use leptos::{html::H1, prelude::*, task::spawn_local};
 use leptos_router::hooks::use_query_map;
 use std::time::Duration;
 
-const CARD: &str = "min-w-0 w-full max-w-md space-y-5 rounded-2xl border border-slate-200 bg-white/95 p-5 shadow-[0_20px_60px_-40px_rgba(15,23,42,0.35)] backdrop-blur sm:p-8 dark:border-slate-700 dark:bg-slate-900 dark:shadow-none";
-const HEADING: &str =
+pub(super) const CARD: &str = "min-w-0 w-full max-w-md space-y-5 rounded-2xl border border-slate-200 bg-white/95 p-5 shadow-[0_20px_60px_-40px_rgba(15,23,42,0.35)] backdrop-blur sm:p-8 dark:border-slate-700 dark:bg-slate-900 dark:shadow-none";
+pub(super) const HEADING: &str =
     "rounded text-2xl font-semibold text-slate-900 focus:outline-none dark:text-white";
-const TEXT: &str = "text-sm text-slate-600 [overflow-wrap:anywhere] dark:text-slate-300";
-const PRIMARY: &str = "flex min-w-0 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-blue-800 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-70 dark:bg-blue-600 dark:hover:bg-blue-700";
-const SECONDARY: &str = "flex min-w-0 w-full cursor-pointer items-center justify-center gap-2.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-800 shadow-xs transition hover:border-slate-400 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-70 sm:px-4 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 dark:hover:border-slate-500 dark:hover:bg-slate-700";
-const QUIET: &str = "inline-flex cursor-pointer items-center gap-1.5 rounded py-1 text-sm font-medium text-slate-600 underline decoration-slate-300 underline-offset-4 transition hover:text-slate-900 focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-70 dark:text-slate-300 dark:decoration-slate-600 dark:hover:text-white";
+pub(super) const TEXT: &str = "text-sm text-slate-600 [overflow-wrap:anywhere] dark:text-slate-300";
+pub(super) const PRIMARY: &str = "flex min-w-0 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-blue-800 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-70 dark:bg-blue-600 dark:hover:bg-blue-700";
+pub(super) const SECONDARY: &str = "flex min-w-0 w-full cursor-pointer items-center justify-center gap-2.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-800 shadow-xs transition hover:border-slate-400 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-70 sm:px-4 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 dark:hover:border-slate-500 dark:hover:bg-slate-700";
+pub(super) const QUIET: &str = "inline-flex cursor-pointer items-center gap-1.5 rounded py-1 text-sm font-medium text-slate-600 underline decoration-slate-300 underline-offset-4 transition hover:text-slate-900 focus-visible:ring-2 focus-visible:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-70 dark:text-slate-300 dark:decoration-slate-600 dark:hover:text-white";
 /// After this long, the page says that it takes longer than usual.
 const SLOW: Duration = Duration::from_secs(4);
 /// Answers that the session or the choice changed meanwhile are read again this often.
@@ -231,11 +231,12 @@ impl ProviderWish {
         }
     }
 
-    /// Hands over to the usual page. Whoever is signed in goes on to the application.
+    /// Hands over to the usual page. Whoever is signed in goes on to the application, unless the page
+    /// asks about a demanded sign-in next.
     fn usual(self) {
-        authorization::release_choice();
+        authorization::release_provider();
         self.view.set(View::Usual { sign_in: false });
-        if self.auth.is_full_session.get_untracked() {
+        if self.auth.is_full_session.get_untracked() && !authorization::sign_in_waits() {
             self.auth.resume_authorization();
         }
     }
