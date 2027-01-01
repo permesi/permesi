@@ -120,14 +120,26 @@ export async function checkFreshSignIn({goto, wait, click, evaluate, requests, s
   for (let tries = 0; tries < 50 && asked === reads; tries++) await new Promise(resolve => setTimeout(resolve, 100));
   assert(asked > reads, 'An old page does not stay as it was');
   await wait(`location.pathname==='/login' && ${says('Create a passkey first.')}`);
-  await click('Use another account');
-  await wait(form);
+  const another = async picture => {
+    await click('Use another account');
+    await wait(form);
+    assert(await evaluate(says('Notes asks you to sign in before you go on.')));
+    if (picture) await screenshots(picture);
+    const before = declines.length;
+    await click('Back to Notes');
+    await wait(left);
+    assert.deepEqual(declines.slice(before), [{request_id: handle, proof: 'proof-1'}]);
+  };
+  await another('login-another-account');
 
   pending = {state: 'company', application: 'Notes', proof: 'proof-1'};
   await open();
   await wait(says("Your company's sign-in can't confirm this yet. Ask your administrator."));
   assert(!await evaluate(says('Create a passkey')));
   await screenshots('login-company');
+  await another();
+  await open();
+  await wait(says('Ask your administrator.'));
   await click('Back to Notes');
   await wait(left);
 

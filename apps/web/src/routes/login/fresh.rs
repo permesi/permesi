@@ -149,6 +149,19 @@ impl FreshSignIn {
     }
 }
 
+/// The form for somebody else than the person who is signed in. The application still waits, and the
+/// way back to it stays.
+fn another_account(application: &str, proof: &str) -> Pending {
+    Pending::SignIn {
+        application: application.to_owned(),
+        demand: Demand::Login,
+        signed_in: false,
+        provider_only: false,
+        provider: None,
+        proof: proof.to_owned(),
+    }
+}
+
 /// Heading and first sentence of the form.
 fn words(answer: Option<&Pending>) -> (&'static str, String) {
     const AGAIN: &str = "Sign in again";
@@ -311,6 +324,7 @@ fn Lacking(
             let _ = heading.focus();
         }
     });
+    let another = StoredValue::new(another_account(&application, &proof));
     let next = create.then(|| {
         format!("Create a passkey first. Then start again from {application} and sign in with it.")
     });
@@ -330,7 +344,7 @@ fn Lacking(
                 })}
                 <Back fresh application proof class=SECONDARY />
                 <div class="flex justify-center">
-                    <button type="button" class=QUIET on:click=move |_| fresh.view.set(View::Form(None))>
+                    <button type="button" class=QUIET on:click=move |_| fresh.view.set(View::Form(Some(another.get_value())))>
                         "Use another account"
                     </button>
                 </div>
