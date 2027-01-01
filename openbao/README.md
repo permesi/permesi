@@ -379,7 +379,7 @@ uses **cert auth only**. Proxy owns the socket; Agent renders the TLS bundle.
    `ExecStart=/usr/bin/bao proxy -config=/etc/openbao/NAME-proxy.hcl`.
    Keep `User=openbao`, `Group=NAME`, `RuntimeDirectory=NAME` and
    `RuntimeDirectoryMode=0750`. Add `RuntimeDirectoryPreserve=yes` and
-   `UMask=0007` to **both** `[Service]` sections so stopping one helper
+   change `UMask` to `0007` in **both** `[Service]` sections so stopping one helper
    does not remove the other's files. Add `/etc/systemd/system/NAME.service.d/proxy.conf`:
 
    ```ini

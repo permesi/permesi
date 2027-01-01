@@ -1,7 +1,9 @@
 [Unit]
 Description=OpenBao Agent (Genesis)
-After=network.target
-Wants=network.target
+Wants=network-online.target
+# OpenBao on the same server starts first. Elsewhere, or while it is sealed, the Agent keeps trying.
+After=network-online.target openbao.service
+StartLimitIntervalSec=0
 
 [Service]
 User=openbao
@@ -11,6 +13,38 @@ Restart=always
 RestartSec=2s
 RuntimeDirectory=genesis
 RuntimeDirectoryMode=0750
+
+# Hardening
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+# Empty instead of closed: bao looks for a file in its home directory and stops if it may not.
+ProtectHome=tmpfs
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+# It gives its socket to the group of the service.
+SystemCallFilter=@chown
+SystemCallErrorNumber=EPERM
+# A core dump would hold keys.
+LimitCORE=0
 
 [Install]
 WantedBy=multi-user.target

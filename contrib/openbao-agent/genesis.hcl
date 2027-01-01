@@ -8,6 +8,8 @@ vault {
 auto_auth {
   method "cert" {
     mount_path = "auth/cert"
+    # While OpenBao is down or sealed, try again at least this often. The default is 5 minutes.
+    max_backoff = "30s"
     config = {
       name        = "genesis-agent"
       ca_cert     = "/etc/genesis/bootstrap/ca_cert.pem"

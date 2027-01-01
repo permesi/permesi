@@ -268,7 +268,9 @@ Permesi and Genesis create the system users `permesi` and `genesis`; when you in
 Each Agent unit owns its service's runtime directory and runs as the `openbao`
 user with the service's group. The owner and group can connect to the socket
 (`0660`) and read the TLS bundle (`0640`). Keep unrelated users out of that
-group. The service units in `contrib/systemd` do not declare `RuntimeDirectory`.
+group. The service units in `contrib/systemd` do not declare `RuntimeDirectory`. They
+wait until both files are there, however long OpenBao is down. With these units a
+restart of the Agent restarts its service too.
 
 Keep the bootstrap pair on protected persistent storage and replace it as a
 matched pair before expiry, by hand or as in [Renew the bootstrap

@@ -1,8 +1,10 @@
 [Unit]
 Description=Genesis admission token service
 Wants=network-online.target openbao-agent-genesis.service
-After=network-online.target openbao-agent-genesis.service
+# PostgreSQL is here for a server that runs it too; its name depends on the distribution.
+After=network-online.target openbao-agent-genesis.service postgresql.service postgresql-19.service
 Requires=openbao-agent-genesis.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -21,9 +23,9 @@ EnvironmentFile=/etc/genesis/genesis.env
 Environment=GENESIS_OPENBAO_URL=unix:///run/genesis/agent.sock
 Environment=GENESIS_TLS_PEM_BUNDLE=/run/genesis/tls.bundle.pem
 
-# Wait for OpenBao Agent to render TLS bundle and listen on the socket
-ExecStartPre=/usr/bin/test -s /run/genesis/tls.bundle.pem
-ExecStartPre=/usr/bin/test -S /run/genesis/agent.sock
+# Wait until the Agent has rendered the TLS bundle and listens on the socket. That takes as long as
+# OpenBao is down or sealed. When the start times out, systemd begins again and never gives up.
+ExecStartPre=/bin/sh -c 'ready() { test -s /run/genesis/tls.bundle.pem && test -S /run/genesis/agent.sock; }; ready || echo "Waiting for the files of openbao-agent-genesis.service"; until ready; do sleep 0.5; done'
 
 ExecStart=/usr/bin/genesis
 
@@ -32,14 +34,36 @@ Restart=always
 RestartSec=2s
 
 # Hardening
+UMask=0077
 NoNewPrivileges=true
+# None is given. A drop-in with AmbientCapabilities=CAP_NET_BIND_SERVICE allows a port below 1024.
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
-# Allow access to the runtime directory (where agent socket and certs live)
-ReadWritePaths=/run/genesis
+# The runtime directory, where the Agent socket and the TLS bundle live
+ReadWritePaths=-/run/genesis
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectProc=invisible
+ProcSubset=pid
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
 LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+# A core dump would hold keys.
+LimitCORE=0
 
 [Install]
 WantedBy=multi-user.target

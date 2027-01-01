@@ -978,6 +978,20 @@ The setting takes one IP address, without a port and not a name. A service whose
 not start, and never listens on more addresses instead. Leave it unset in containers and on Kubernetes, where
 requests and health checks arrive at the address of the pod. Metrics have [their own address](docs/metrics.md).
 
+### The units for systemd
+
+The packages install `permesi.service` and `genesis.service`; the units of the Agents are examples in the same
+documentation directory. All four may only do what the services need: no capabilities, no devices, a read-only system
+and a short list of system calls.
+
+- **A port below 1024** needs a drop-in, `systemctl edit permesi.service`, with `AmbientCapabilities=CAP_NET_BIND_SERVICE`
+  under `[Service]`.
+- **Files** such as the CA of the database belong in `/etc/permesi` and `/etc/genesis`. The units see neither
+  `/home` nor `/root`, and write only to their runtime directory. For another one add `ReadWritePaths=` in a drop-in.
+- **Start.** A service waits until its Agent has written the TLS bundle and opened the socket. Its journal says
+  `Waiting for the files of openbao-agent-permesi.service` meanwhile, and `systemctl start` does not return. If OpenBao stays
+  sealed, systemd begins again after 90 seconds, for as long as it takes.
+
 ### Log format
 
 Both services log in a multi-line, coloured format meant for a terminal. For a log

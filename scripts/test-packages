@@ -69,7 +69,23 @@ done
 if command -v systemctl >/dev/null; then
   echo "checking the units with systemd"
   if [[ $2 != agents ]]; then touch /usr/bin/bao; chmod 755 /usr/bin/bao; fi
-  systemd-analyze verify permesi.service genesis.service openbao-agent-{permesi,genesis}.service
+  units="permesi.service genesis.service openbao-agent-permesi.service openbao-agent-genesis.service"
+  timer=""
+  if test -e /usr/share/doc/permesi/openbao-bootstrap-renew; then
+    cp /usr/share/doc/permesi/openbao-bootstrap-renew@.* /etc/systemd/system/
+    command install -m 755 /usr/share/doc/permesi/openbao-bootstrap-renew /usr/local/sbin/
+    units="$units openbao-bootstrap-renew@permesi.service"
+    timer=openbao-bootstrap-renew@permesi.timer
+  fi
+  # shellcheck disable=SC2086 # A list of names
+  messages="$(systemd-analyze verify $units $timer 2>&1)" || fail "$messages"
+  # An older systemd only warns about a setting that it does not know, and then ignores it.
+  ! grep -iE "unknown|failed to parse|invalid" <<<"$messages" || fail "a setting of a unit does not work here"
+  # 0 is closed and 100 open. Lower the limit when a unit gets stricter.
+  for unit in $units; do
+    systemd-analyze security --no-pager --offline=true --threshold=20 "$unit" >/dev/null ||
+      fail "$unit: $(systemd-analyze security --no-pager --offline=true "$unit" | tail -n 1)"
+  done
 fi
 for service in permesi genesis; do
   remove "$service"
