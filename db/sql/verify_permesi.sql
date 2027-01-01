@@ -784,6 +784,9 @@ DECLARE
     client uuid;
     before_change timestamptz;
     app_name text := 'app-' || substr(replace(uuidv4()::text, '-', ''), 1, 12);
+    started timestamptz;
+    place text;
+    kept timestamptz[];
 BEGIN
     -- Users: lowercase enforcement + basic insert.
     INSERT INTO users (id, email, opaque_registration_record, status)
@@ -1186,6 +1189,30 @@ BEGIN
     VALUES ('ip', decode(repeat('08', 32), 'hex'), 'login', 2, NOW() - INTERVAL '2 hours', 3, NOW() - INTERVAL '2 hours'),
         ('ip', decode(repeat('09', 32), 'hex'), 'login', 2, NOW() - INTERVAL '25 hours', 3, NOW() - INTERVAL '25 hours');
 
+    -- Sign-ins that nobody finished, each with one that can still go on.
+    FOR started IN SELECT NOW() - INTERVAL '2 minutes' UNION ALL SELECT NOW() LOOP
+        INSERT INTO user_mfa_bootstrap_sessions (user_id, session_hash, created_at, expires_at)
+        VALUES (v_user_id, sha256(started::text::bytea), started, started + INTERVAL '1 minute');
+        INSERT INTO user_mfa_challenge_sessions (user_id, session_hash, created_at, expires_at)
+        VALUES (v_user_id, sha256(started::text::bytea), started, started + INTERVAL '1 minute');
+        INSERT INTO webauthn_exchanges (id_hash, purpose, origin, rp_id, sealed_state, created_at, expires_at)
+        VALUES (sha256(started::text::bytea), 'passkey_login', 'https://example.com', 'example.com',
+            decode(repeat('00', 40), 'hex'), started, started + INTERVAL '1 minute');
+        INSERT INTO opaque_exchanges (id_hash, purpose, sealed_state, created_at, expires_at)
+        VALUES (sha256(started::text::bytea), 'login', decode(repeat('00', 41), 'hex'), started, started + INTERVAL '1 minute');
+        INSERT INTO provider_exchanges (state_hash, browser_hash, provider, revision, purpose, subject_tag, created_at, expires_at)
+        VALUES (sha256(started::text::bytea), sha256('browser'), 'google', uuidv4(), 'login', sha256('subject'),
+            started, started + INTERVAL '1 minute');
+    END LOOP;
+
+    -- Signups from long ago. Only the one that nobody confirmed and that has no link goes.
+    INSERT INTO users (email, opaque_registration_record, status, email_verified_at, created_at)
+    SELECT kind || '-' || suffix || '@signup.invalid', decode('00', 'hex'), status::user_status, verified, NOW() - INTERVAL '31 days'
+    FROM (VALUES ('abandoned', 'pending_verification', NULL::timestamptz), ('linked', 'pending_verification', NULL),
+        ('verified', 'pending_verification', NOW()), ('confirmed', 'active', NULL)) AS signup (kind, status, verified);
+    INSERT INTO email_verification_tokens (user_id, token_hash, expires_at)
+    SELECT id, sha256('linked'), NOW() + INTERVAL '1 hour' FROM users WHERE email = 'linked-' || suffix || '@signup.invalid';
+
     IF current_setting('permesi_verify.inside', true) = 'on' THEN
         PERFORM pg_temp.cleanup_expired_tokens();
     ELSE
@@ -1252,6 +1279,25 @@ BEGIN
              WHERE subject_hash IN (decode(repeat('08', 32), 'hex'), decode(repeat('09', 32), 'hex')))
         <> ARRAY[decode(repeat('08', 32), 'hex')] THEN
         RAISE EXCEPTION 'expected a block to be remembered for one day by cleanup_expired_tokens';
+    END IF;
+
+    FOR place, kept IN
+        SELECT 'user_mfa_bootstrap_sessions', array_agg(created_at) FROM user_mfa_bootstrap_sessions WHERE user_id = v_user_id
+        UNION ALL SELECT 'user_mfa_challenge_sessions', array_agg(created_at) FROM user_mfa_challenge_sessions WHERE user_id = v_user_id
+        UNION ALL SELECT 'webauthn_exchanges', array_agg(created_at) FROM webauthn_exchanges
+            WHERE id_hash IN (sha256((NOW() - INTERVAL '2 minutes')::text::bytea), sha256(NOW()::text::bytea))
+        UNION ALL SELECT 'opaque_exchanges', array_agg(created_at) FROM opaque_exchanges
+            WHERE id_hash IN (sha256((NOW() - INTERVAL '2 minutes')::text::bytea), sha256(NOW()::text::bytea))
+        UNION ALL SELECT 'provider_exchanges', array_agg(created_at) FROM provider_exchanges WHERE browser_hash = sha256('browser')
+    LOOP
+        IF kept IS DISTINCT FROM ARRAY[NOW()] THEN
+            RAISE EXCEPTION 'expected cleanup_expired_tokens to delete exactly the expired row of %', place;
+        END IF;
+    END LOOP;
+
+    IF (SELECT array_agg(split_part(email, '-', 1) ORDER BY email) FROM users WHERE email LIKE '%-' || suffix || '@signup.invalid')
+        IS DISTINCT FROM ARRAY['confirmed', 'linked', 'verified'] THEN
+        RAISE EXCEPTION 'expected cleanup_expired_tokens to delete exactly the signup that nobody confirmed';
     END IF;
 
     PERFORM set_config('search_path', 'public, pg_temp', true);

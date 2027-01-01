@@ -5,6 +5,8 @@
 
 #[path = "upgrade/account.rs"]
 mod account;
+#[path = "upgrade/checks.rs"]
+mod checks;
 #[path = "upgrade/options.rs"]
 mod options;
 #[path = "upgrade/releases.rs"]

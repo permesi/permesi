@@ -89,6 +89,7 @@ async fn upgrade_trial_reports_and_changes_nothing() -> Result<()> {
     for part in [
         "New tables: application_machine",
         "user_sessions.from_origin",
+        "user_sessions.proved_at",
         "This was a trial",
     ] {
         ensure!(said.contains(part), "{part} is missing: {said}");
