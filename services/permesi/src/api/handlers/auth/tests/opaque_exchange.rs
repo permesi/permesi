@@ -2,6 +2,8 @@
 //! No fixture copies pending protocol state between replicas; only the OpenBao seed
 //! and server identifier are shared. Replay never creates an additional session.
 
+mod authorization;
+
 use super::super::{
     opaque::exchange::{ExchangeIdentity, ExchangePurpose, hash_id, lock_identity},
     session_kind::SessionKind,

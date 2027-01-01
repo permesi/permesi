@@ -485,11 +485,16 @@ pub(crate) async fn current_scopes(
 }
 
 /// Accepts only a live full session of an active account and holds both rows. It says who is
-/// asking; whether they may use the application is [`access_allowed`].
+/// asking; whether they may use the application is [`access_allowed`]. The account comes first, as
+/// everywhere else: a sign-in or a change that ends its sessions locks it before them.
 pub(super) async fn lock_session(
     tx: &mut Transaction<'_, Postgres>,
     session: &SessionBinding,
 ) -> Result<(Timestamp, String), Error> {
+    sqlx::query("SELECT FROM users WHERE id=$1 FOR SHARE")
+        .bind(session.user_id)
+        .execute(&mut **tx)
+        .await?;
     sqlx::query_as("SELECT s.auth_time,u.email::text FROM user_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_hash=$1 AND s.user_id=$2 AND s.expires_at>clock_timestamp() AND u.status='active' AND session_allowed(u.id) FOR SHARE OF s,u")
         .bind(&session.hash).bind(session.user_id).fetch_optional(&mut **tx).await?.ok_or_else(|| Error::protocol(ProtocolError::AccessDenied))
 }
