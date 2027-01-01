@@ -61,7 +61,9 @@ commits later.
 
 `02_permesi.sql` describes a new database. An existing one is changed only by `upgrade_permesi.sql`,
 and one of Genesis only by `upgrade_genesis.sql`; see
-[SETUP.md](../../SETUP.md#upgrading-the-database). There is no row-level security. Codes, browser bindings and
+[SETUP.md](../../SETUP.md#upgrading-the-database). An upgraded table has the same columns as a new one, but
+maybe in another order: `oauth_clients.auth_method` is the sixth column in a new database and the last one after an
+upgrade. The order is not guaranteed, so name the columns in your own queries and in `COPY`. There is no row-level security. Codes, browser bindings and
 CSRF values of an authorization are stored as hashes, for a limited time and for one use. The cleanup function
 removes expired OAuth state after seven days.
 
