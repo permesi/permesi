@@ -183,6 +183,36 @@ async fn a_database_of_0_6_is_refused_and_left_unchanged() -> Result<()> {
     Ok(())
 }
 
+/// Every table, without the one that records the upgrade itself.
+async fn tables(admin: &mut PgConnection) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT relname::text FROM pg_class WHERE relnamespace = 'public'::regnamespace
+             AND relkind IN ('r', 'p') AND relname <> 'schema_revisions' ORDER BY relname COLLATE \"C\"",
+    )
+    .fetch_all(admin)
+    .await?)
+}
+
+/// Renames a table for the time of `check`.
+async fn without_table(
+    admin: &mut PgConnection,
+    table: &str,
+    check: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "ALTER TABLE {table} RENAME TO aside"
+    )))
+    .execute(&mut *admin)
+    .await?;
+    check.await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "ALTER TABLE aside RENAME TO {table}"
+    )))
+    .execute(admin)
+    .await?;
+    Ok(())
+}
+
 /// What a new installation of this version looks like, which every upgrade has to lead to.
 struct Installed {
     permesi: Vec<String>,
@@ -282,6 +312,12 @@ async fn used(network: &str, release: Release, issuer: &str) -> Result<PostgresC
         .fetch_one(&mut admin)
         .await?;
     assert_eq!(found, release.revision, "{} in releases.txt", release.name);
+    assert_eq!(
+        tables(&mut admin).await?,
+        releases::required_tables(release.revision)?,
+        "{} in required_tables.sql",
+        release.name
+    );
     rows::fill(&mut admin, release, issuer, &account::password_record()?).await?;
     Ok(postgres)
 }
@@ -340,6 +376,14 @@ async fn upgrade_both(release: Release) -> Result<()> {
     let postgres = used(network.name(), release, "https://issuer.example").await?;
     let (owner_password, genesis_password) = postgres.bootstrap_owner_passwords();
     let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
+    // The tables that came after 0.7.0 are as much part of its revision as the first ones.
+    let first = releases::required_tables(releases::oldest()?.revision)?;
+    for table in releases::required_tables(release.revision)? {
+        if !first.contains(&table) {
+            let missing = format!("are missing: {table}. Restore");
+            without_table(&mut admin, &table, refused(&postgres, &missing)).await?;
+        }
+    }
     let before = rows::Stored::now(&mut admin).await?;
     let past = history(&mut admin).await?;
     let (status, messages) = postgres.upgrade_permesi(OWNER, owner_password).await?;
@@ -477,27 +521,10 @@ async fn upgrade_names_a_missing_table_and_keeps_added_ones() -> Result<()> {
     let oldest = releases::oldest()?;
     let postgres = used(network.name(), oldest, "https://issuer.example").await?;
     let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
-    let tables: Vec<String> = sqlx::query_scalar(
-        "SELECT relname::text FROM pg_class WHERE relnamespace = 'public'::regnamespace
-             AND relkind IN ('r', 'p') AND relname <> 'schema_revisions'",
-    )
-    .fetch_all(&mut admin)
-    .await?;
-    // It needs every table of the oldest release. That each later release has them too is shown by
-    // the other tests, which could not upgrade it otherwise.
-    for table in &tables {
-        let rename = format!("ALTER TABLE {table} RENAME TO aside");
-        sqlx::raw_sql(sqlx::AssertSqlSafe(rename))
-            .execute(&mut admin)
-            .await?;
-        // Without the table of accounts in an application this looks like 0.6, were it not for the revision.
-        refused(&postgres, &format!("are missing: {table}. Restore")).await?;
-        let undo = format!("ALTER TABLE aside RENAME TO {table}");
-        sqlx::raw_sql(sqlx::AssertSqlSafe(undo))
-            .execute(&mut admin)
-            .await?;
+    for table in tables(&mut admin).await? {
+        let missing = format!("are missing: {table}. Restore");
+        without_table(&mut admin, &table, refused(&postgres, &missing)).await?;
     }
-
     sqlx::raw_sql(
         "CREATE TABLE of_the_operator AS SELECT 1 AS id; ALTER TABLE users ADD COLUMN note text DEFAULT 'kept'",
     )
@@ -509,6 +536,36 @@ async fn upgrade_names_a_missing_table_and_keeps_added_ones() -> Result<()> {
         .await?;
     ensure!(status == 0, "{messages}");
     before.unchanged(&mut admin).await?;
+
+    // The same at the revision of this version, for a repeated upgrade and for the bootstrap.
+    let (status, messages) = upgrade_genesis(
+        &postgres,
+        "genesis",
+        GENESIS_OWNER,
+        postgres.bootstrap_owner_passwords().1,
+    )
+    .await?;
+    ensure!(status == 0, "{messages}");
+    let mut genesis = PgConnection::connect(&postgres.admin_dsn_for_db("genesis")).await?;
+    for table in [
+        "application_users",
+        "entry_rule_audit_log",
+        "application_machines",
+    ] {
+        let both = async {
+            refused(&postgres, &format!("are missing: {table}. Restore")).await?;
+            bootstrap_refused(
+                &postgres,
+                &format!("permesi has lost tables of Permesi: {table}"),
+            )
+            .await?;
+            preflight_stops_it(postgres.bootstrap().await)
+        };
+        without_table(&mut admin, table, both).await?;
+    }
+    let lost = bootstrap_refused(&postgres, "genesis has lost tables of Genesis: clients");
+    without_table(&mut genesis, "clients", lost).await?;
+    postgres.bootstrap().await?;
     Ok(())
 }
 
@@ -674,6 +731,22 @@ async fn traps_stop_the_bootstrap(
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("{undo}; DROP FUNCTION trap")))
             .execute(&mut *admin)
             .await?;
+    }
+    // Child tables and rules count only while they exist. PostgreSQL may keep a sign of them for longer.
+    for (trap, undo) in [
+        (
+            "CREATE TABLE child () INHERITS (schema_revisions)",
+            "DROP TABLE child",
+        ),
+        (
+            "CREATE RULE trapped AS ON INSERT TO schema_revisions DO ALSO NOTHING",
+            "DROP RULE trapped ON schema_revisions",
+        ),
+    ] {
+        sqlx::raw_sql(trap).execute(&mut *admin).await?;
+        bootstrap_refused(postgres, &format!("is not the one of {service}")).await?;
+        sqlx::raw_sql(undo).execute(&mut *admin).await?;
+        bootstrap_refused(postgres, "schema revision").await?;
     }
     sqlx::raw_sql("CREATE TABLE kept AS TABLE schema_revisions; DELETE FROM schema_revisions")
         .execute(&mut *admin)

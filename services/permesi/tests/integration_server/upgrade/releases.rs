@@ -107,6 +107,21 @@ pub(super) fn target(script: &str) -> Result<i32> {
     named.first().copied().context("the script names none")
 }
 
+/// The tables that a database of this revision has to have, as the scripts read them.
+pub(super) fn required_tables(revision: i32) -> Result<Vec<String>> {
+    let list = include_str!("../../../../../db/sql/required_tables.sql");
+    let words: String = list.split('\'').skip(1).step_by(2).skip(1).collect();
+    let mut tables = Vec::new();
+    for line in words.split(';') {
+        let (since, names) = line.split_once(": ").context("a line without a revision")?;
+        if since.parse::<i32>()? <= revision {
+            tables.extend(names.split_whitespace().map(str::to_owned));
+        }
+    }
+    tables.sort();
+    Ok(tables)
+}
+
 /// The revision is written down in several files, which have to agree.
 #[test]
 fn schema_revision_is_the_same_everywhere() -> Result<()> {

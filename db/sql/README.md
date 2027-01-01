@@ -7,6 +7,8 @@
 - `00_init.sql` — creates databases, roles, grants, and loads service schemas. Run it once at a time on a server.
 - `preflight.sql` — part of `00_init.sql`: checks the databases of Permesi and Genesis first. If one has an older
   or newer schema, it stops before anything is changed and names the upgrade script.
+- `required_tables.sql` — the tables of each revision of Permesi. Add a new table here; the bootstrap and the upgrade
+  stop when one is missing.
 - `01_genesis.sql` — Genesis schema (includes `partitioning.sql`).
 - `02_permesi.sql` — Permesi schema, retained-history constraints and canonical runtime privilege policy.
 - `upgrade_permesi.sql` — offline upgrade from every release since 0.7.0, but not from 0.6; see
