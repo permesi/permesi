@@ -137,12 +137,16 @@ OPENBAO_TRANSIT_VERSION_IN_USE=1 \
 all newer versions stay. The script stops without it for `genesis-signing`, because Genesis keeps signing with the version
 you set, however many newer ones there are. During a rollout, or while you may have to go back, use the oldest version that
 any Genesis server still signs with. Leave it out for `oidc-signing`: Permesi changes to a new version by itself. Keep two
-versions or more there, because the previous one still signs for a moment after a rotation.
+versions or more there, because the previous one still signs for a moment after a rotation. If you rotate twice in a row,
+run the script only after the new version signs.
 
 The keys `totp` and `identity-providers` encrypt stored secrets, which need the old versions. The script refuses them.
+An RSA key can sign or encrypt, and OpenBao doesn't say which. So the script trims one with another name than
+`oidc-signing` only with `OPENBAO_TRANSIT_SIGNING_ONLY=true`. Set that only if nothing was ever encrypted with the key.
 
 The script never lowers a minimum version, so versions that somebody [withdrew](../docs/ending-access.md#if-the-signing-key-leaks) stay withdrawn.
-Stop its schedule while you withdraw versions: a run at the same moment could write the minimum it read before.
+Before you withdraw versions, stop its schedule and wait until no run is left: one that runs at the same moment could
+write the minimum it read before.
 
 Note: OpenBao requires `deletion_allowed=true` on the key config for version deletes:
 

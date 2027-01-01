@@ -8,6 +8,8 @@ set -euo pipefail
 : "${OPENBAO_TRANSIT_KEEP_VERSIONS:=2}"
 # The version that signs now, if a setting chooses it. It and all newer ones stay.
 : "${OPENBAO_TRANSIT_VERSION_IN_USE:=}"
+# "true" confirms that an RSA key only signs.
+: "${OPENBAO_TRANSIT_SIGNING_ONLY:=}"
 
 export BAO_ADDR BAO_TOKEN
 
@@ -22,10 +24,7 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 
 case "$OPENBAO_TRANSIT_KEEP_VERSIONS" in
-'' | *[!0-9]*)
-    keep=2
-    ;;
-0* | ??????????*)
+0* | *[!0-9]* | ??????????*)
     echo "OPENBAO_TRANSIT_KEEP_VERSIONS must be a number from 1 on." >&2
     exit 1
     ;;
@@ -65,7 +64,14 @@ for version in "$latest" "$decryption" "$encryption" "$available"; do
 done
 
 case "$type" in
-rsa-* | ed25519 | ecdsa-*) ;;
+ed25519 | ecdsa-*) ;;
+rsa-*)
+    # OpenBao encrypts with RSA keys as well, and doesn't say what a key was used for.
+    if [ "$OPENBAO_TRANSIT_KEY" != oidc-signing ] && [ "$OPENBAO_TRANSIT_SIGNING_ONLY" != true ]; then
+        echo "${key_path} may encrypt stored data, which needs its old versions. Set OPENBAO_TRANSIT_SIGNING_ONLY=true if it only signs." >&2
+        exit 1
+    fi
+    ;;
 *)
     echo "${key_path} encrypts stored data, which needs its old versions. Only signing keys can be trimmed." >&2
     exit 1

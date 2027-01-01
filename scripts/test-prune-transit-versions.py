@@ -79,7 +79,7 @@ class PruneTests(unittest.TestCase):
         self.assertEqual(self.prune(6, minimum=3, encryption=6), (0, 5, 6, 5))
 
     def test_version_in_use_stays(self):
-        genesis = {"OPENBAO_TRANSIT_KEY": "genesis-signing"}
+        genesis = {"OPENBAO_TRANSIT_KEY": "genesis-signing", "kind": "ed25519"}
         self.assertEqual(self.prune(4, **genesis), (1, 1, 0, 0))
         for version, minimums in (("1", (0, 1, 0, 0)), ("2", (0, 2, 2, 2)), ("4", (0, 3, 3, 3))):
             with self.subTest(version=version):
@@ -95,12 +95,23 @@ class PruneTests(unittest.TestCase):
                 )
 
     def test_impossible_number_of_versions_changes_nothing(self):
-        for keep in ("0", "08", "9" * 20):
+        for keep in ("0", "08", "two", "3x", "-1", " 3", "9" * 20):
             with self.subTest(keep=keep):
                 self.assertEqual(self.prune(4, OPENBAO_TRANSIT_KEEP_VERSIONS=keep), (1, 1, 0, 0))
 
     def test_keys_that_encrypt_keep_every_version(self):
         self.assertEqual(self.prune(6, kind="aes256-gcm96"), (1, 1, 0, 0))
+
+    def test_rsa_key_of_unknown_use_keeps_every_version(self):
+        other = {"OPENBAO_TRANSIT_KEY": "documents"}
+        for confirmed in ("", "false", "yes"):
+            with self.subTest(confirmed=confirmed):
+                self.assertEqual(
+                    self.prune(6, OPENBAO_TRANSIT_SIGNING_ONLY=confirmed, **other), (1, 1, 0, 0)
+                )
+        self.assertEqual(
+            self.prune(6, OPENBAO_TRANSIT_SIGNING_ONLY="true", **other), (0, 5, 5, 5)
+        )
 
     def test_unreadable_key_changes_nothing(self):
         self.assertEqual(self.prune(None), (1, 1, 0, 0))

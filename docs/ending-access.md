@@ -173,5 +173,5 @@ Then, with an operator token of OpenBao. If you changed the mount or `PERMESI_OI
 4. [Sign everybody out](#sign-everybody-out), and ask the people who run applications to load the published keys again.
 
 A later `tofu apply` leaves the withdrawn versions withdrawn. If you run
-`openbao/prune_transit_versions.sh` on a schedule, stop it before step 1 and start it again after step 3, but only the one of
+`openbao/prune_transit_versions.sh` on a schedule, stop it before step 1, wait until no run is left, and start it again after step 3, but only the one of
 0.7.7 or later: earlier ones make withdrawn versions valid again.
