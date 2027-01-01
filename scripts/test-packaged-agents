@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs inside the disposable Debian package test. Exercise installed HCL unchanged.
+# Runs inside the disposable Debian package test. Exercise installed HCL unchanged, with the
+# bootstrap pair from the commands of the guide, and the installed script that renews it.
 set -euo pipefail
 umask 077
 [[ $(bao version) == "OpenBao v2.7.4 "* ]]
@@ -29,26 +30,45 @@ for _ in {1..50}; do
 done
 bao auth enable cert
 bao secrets enable -path=pki-int pki
-bao write -field=certificate pki-int/root/generate/internal common_name=fixture ttl=72h >root.pem
+bao write -field=certificate pki-int/root/generate/internal common_name=fixture ttl=768h >root.pem
+
+# The guide's own block, with the name of this fixture.
+issue_pair() {
+  local block
+  # shellcheck disable=SC2016 # Markdown fences
+  block=$(sed -n "/^Issue the first bootstrap certificate/,/^For Genesis use/p" /fixture/guide.md | sed -n '/^```bash$/,/^```$/p' | sed '/^```/d')
+  [[ $block == *"service=permesi name=auth.example.com"* ]]
+  block=${block/service=permesi name=auth.example.com/service=$1 name=$2}
+  BAO_CACERT=$PWD/server.pem bash -c "$block"
+}
 
 check_agent() {
   local service=$1 dns=$2 bootstrap=/etc/$1/bootstrap dir=/run/$1
   local socket=$dir/agent.sock bundle=$dir/tls.bundle.pem
   install -d -o openbao -g "$service" -m 0750 "$dir"
-  install -d -o openbao -m 0700 "$bootstrap"
-  install -o openbao -m 0600 server.pem "$bootstrap/ca_cert.pem"
-  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
-    -subj "/CN=$dns" -addext "subjectAltName=DNS:$dns" -addext extendedKeyUsage=clientAuth \
-    -addext basicConstraints=CA:FALSE -out "$bootstrap/cert_file.pem" \
-    -keyout "$bootstrap/key_file.pem" 2>/dev/null
-  chown openbao "$bootstrap"/{cert,key}_file.pem
+  bao write "pki-int/roles/$service-bootstrap" allowed_domains="$dns" allow_bare_domains=true \
+    key_type=ec key_bits=256 client_flag=true ttl=24h max_ttl=720h >/dev/null
+  issue_pair "$service" "$dns" >issued.log 2>&1 || { grep -v PRIVATE issued.log >&2; exit 1; }
+  if grep -q "PRIVATE KEY" issued.log; then echo "FAILED: the guide prints the key" >&2; exit 1; fi
+  [[ $(stat -c '%U:%G:%a' "$bootstrap") == openbao:openbao:700 ]]
+  [[ $(stat -c '%n:%U:%G:%a' "$bootstrap"/*) == "$bootstrap/ca_cert.pem:openbao:openbao:600
+$bootstrap/cert_file.pem:openbao:openbao:600
+$bootstrap/key_file.pem:openbao:openbao:600" ]]
+  if setpriv --reuid "$service" --regid "$service" --clear-groups cat "$bootstrap/key_file.pem" >/dev/null 2>&1; then
+    echo "FAILED: $service can read the key of its Agent" >&2; exit 1
+  fi
   bao write "pki-int/roles/$service-runtime" allowed_domains="$dns" allow_bare_domains=true \
     client_flag=false server_flag=true max_ttl=24h >/dev/null
   bao policy write "$service-agent" - <<EOF
 path "pki-int/issue/$service-runtime" { capabilities = ["update"] }
 EOF
-  bao write "auth/cert/certs/$service-agent" certificate=@"$bootstrap/cert_file.pem" \
+  bao write "auth/cert/certs/$service-agent" certificate=@root.pem \
     allowed_dns_sans="$dns" token_policies="$service-agent"
+  bao policy write "$service-renew" - <<EOF
+path "pki-int/sign/$service-bootstrap" { capabilities = ["update"] }
+EOF
+  bao write "auth/cert/certs/$service-renew" certificate=@root.pem allowed_dns_sans="$dns" \
+    token_policies="$service-renew" token_no_default_policy=true token_num_uses=1 token_bound_cidrs=127.0.0.1/32
 
   setpriv --reuid openbao --regid "$service" --clear-groups env -i PATH="$PATH" \
     bao agent -config="/usr/share/doc/$service/openbao-agent.hcl" >/dev/null 2>&1 &
@@ -66,6 +86,7 @@ EOF
       setpriv --reuid "$service" --regid "$service" --clear-groups \
         openssl pkey -in "$bundle" -pubout -outform PEM >key.pub
       openssl x509 -in "$bundle" -noout -pubkey | cmp - key.pub
+      check_renewal "$service" "$bootstrap"
       kill "$agent"
       wait "$agent"
       unset agent
@@ -75,6 +96,21 @@ EOF
   done
   echo "FAILED: packaged $service Agent did not serve an authenticated socket and render TLS" >&2
   exit 1
+}
+# While the Agent runs: it must not offer the service the login that renews.
+check_renewal() {
+  local before
+  before=$(cat "$2/key_file.pem")
+  install -m 0755 "/usr/share/doc/$1/openbao-bootstrap-renew" /usr/local/sbin/
+  as_agent() {
+    setpriv --reuid openbao --regid "$1" --clear-groups env -i PATH="$PATH" \
+      BAO_ADDR=https://openbao.example.invalid:8200 /usr/local/sbin/openbao-bootstrap-renew "$2" "$1"
+  }
+  [[ $(as_agent "$1" renew) == *"nothing to do yet" ]]
+  [[ $(as_agent "$1" renew-now) == *"renewed the bootstrap certificate"* ]]
+  [[ $(cat "$2/key_file.pem") != "$before" ]]
+  [[ $(stat -c '%U:%a' "$2"/{cert,key}_file.pem) == $'openbao:600\nopenbao:600' ]]
+  /usr/local/sbin/openbao-bootstrap-renew check "$1"
 }
 check_agent permesi auth.permesi.localhost
 check_agent genesis genesis.permesi.localhost

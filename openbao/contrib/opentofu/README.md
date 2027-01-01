@@ -223,18 +223,37 @@ cannot re-issue certs until restarted with valid bootstrap certificates.
 After an Agent restart or a new login, the service normally
 [replaces its database credentials while running](../../README.md#agent-tokens-and-database-leases).
 
-Example bootstrap issuance (run with an operator token):
-```bash
-bao write pki-int/issue/permesi-bootstrap \
-  common_name="auth.permesi.localhost" \
-  ttl=168h --format=json
+Issue the first bootstrap certificate on the server itself, as root in Bash, once for each service. The
+package of the service and OpenBao are installed, so its user and the user `openbao` exist. Set
+`BAO_ADDR`, `BAO_CACERT` with the CA of OpenBao's own HTTPS address, and `BAO_TOKEN` with the token of an operator who may
+use `pki-int/sign/<service>-bootstrap`. The key is made here and is neither shown nor sent: OpenBao signs a request for it.
 
-bao write pki-int/issue/genesis-bootstrap \
-  common_name="genesis.permesi.localhost" \
-  ttl=168h --format=json
+```bash
+(
+  set -eu -o pipefail; umask 077
+  service=permesi name=auth.example.com
+  dir=/etc/$service/bootstrap
+  install -d -o openbao -g openbao -m 0700 "$dir"
+  install -o openbao -g openbao -m 0600 "$BAO_CACERT" "$dir/ca_cert.pem"
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$dir/key.new"
+  openssl req -new -key "$dir/key.new" -subj "/CN=$name" -addext "subjectAltName=DNS:$name" |
+    bao write -field=certificate "pki-int/sign/$service-bootstrap" csr=- ttl=720h > "$dir/cert.new"
+  chown openbao:openbao "$dir/key.new" "$dir/cert.new"
+  mv "$dir/key.new" "$dir/key_file.pem"
+  mv "$dir/cert.new" "$dir/cert_file.pem"
+)
 ```
 
-[`contrib/openbao-agent`](../../../contrib/openbao-agent) holds a minimal OpenBao Agent config for each service, to authenticate via cert auth and render runtime TLS certificates. The packages install them under `/usr/share/doc/<service>`. Copy them to `/etc/openbao/permesi.hcl` and `/etc/openbao/genesis.hcl`, then change the OpenBao address and the `common_name`. Run the agent as a long-lived service (for example, `bao agent -config=/etc/openbao/agent.hcl`) so it can renew tokens and rotate certificates before TTLs expire.
+For Genesis use `service=genesis` and its own name. Do not use `bao write pki-int/issue/...` for this: it makes the key
+in OpenBao and prints it. `ca_cert.pem` is not the CA that signs the bootstrap certificate.
+
+**Owner and mode.** `/etc/<service>/bootstrap` belongs to `openbao` with the mode `0700`, its files to `openbao` with
+`0600`. The service must not be able to read them, because the key is the login of its Agent. `/etc/<service>` itself
+stays `root:<service>` with `0750`, as the packages create it; the Agent gets through it with the group of its unit. Both
+Agents run as the user `openbao`, so each can read the key of the other, and the data of an OpenBao server that runs
+under that user on the same computer.
+
+[`contrib/openbao-agent`](../../../contrib/openbao-agent) holds a minimal OpenBao Agent config for each service, to authenticate via cert auth and render runtime TLS certificates. The packages install them under `/usr/share/doc/<service>`. Copy them to `/etc/openbao/permesi.hcl` and `/etc/openbao/genesis.hcl`, then change the OpenBao address and the `common_name`. They hold no secret: leave them `root:root` with the mode `0644`, because the Agent reads them with the group of its service. Run the agent as a long-lived service (for example, `bao agent -config=/etc/openbao/agent.hcl`) so it can renew tokens and rotate certificates before TTLs expire.
 
 The requested names must be allowed by the PKI role: the defaults are `auth.permesi.localhost` and `genesis.permesi.localhost`. Set `permesi_dns_sans` and `genesis_dns_sans` to your production names, and the PKI and cert-auth roles follow.
 

@@ -16,6 +16,7 @@ fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
 "$tool" run --rm --entrypoint /bin/cat docker.io/openbao/openbao:2.7.4 /usr/bin/bao > "$fixture/bao"
 cp "$agent_test" "$fixture/test"
+cp "$(dirname "$0")/../openbao/contrib/opentofu/README.md" "$fixture/guide.md"
 
 # shellcheck disable=SC2016 # expanded inside the containers
 check='
