@@ -215,9 +215,9 @@ Use the web application and the server of the same release; only this pair is te
 server comes first and the web application right after it. In between, a web application that is one
 release behind usually keeps working, but nothing guarantees it, so keep that time short.
 
-When coming from before 0.7.3, first upgrade through 0.7.3 in this order. Update Genesis,
-then the web application, then Permesi. Reload any open pages. This release requires every
-[admission token to name its purpose](docs/registration-security.md#registration-and-verification-security).
+When coming from before 0.7.4, replace Genesis, Permesi and the web application together and reload any open
+pages. Since then every [admission token has to name its purpose](docs/registration-security.md#registration-and-verification-security),
+which older ones do not do.
 
 The web application compares both versions when a page is loaded. If the server is older, or is 0.7.1 or
 older and reports no version, every page says so. **System status**, at `/health` of the web application,
@@ -226,32 +226,58 @@ commits there. The Helm charts deploy both from one release.
 
 ### Upgrading the database
 
-One supported way exists: an offline upgrade from one release to the next, with Permesi and Genesis
-stopped. `db/sql/upgrade_permesi.sql` and `db/sql/upgrade_genesis.sql` each recognize the schema of
-their database, upgrade it and check the result. Use the `db/sql` directory of the version you are
-about to install.
+One supported way exists: an offline upgrade with Permesi and Genesis stopped. You can come from any
+release since 0.7.0 and skip the ones in between. `db/sql/upgrade_permesi.sql` and
+`db/sql/upgrade_genesis.sql` each recognize the schema of their database, upgrade it and check the
+result. Use the `db/sql` directory of the version you are about to install. `00_init.sql` is for a new
+installation and refuses an older database.
 
 | Permesi schema found | Result |
 | --- | --- |
-| revision 9, which 0.7.6 creates | upgraded to revision 11 without data loss |
-| revision 10, which 0.7.7 creates | upgraded to revision 11 without data loss |
+| revisions 3 to 10, from 0.7.0 through 0.7.7 | upgraded to revision 11 without data loss |
 | revision 11, which this version creates | applied again without data loss |
-| revisions 3 to 8, from 0.7.0 through 0.7.5 | refused, unchanged. Upgrade through the intervening releases. |
-| 0.6 or older, newer, or not Permesi | refused, unchanged |
+| 0.6 or older, newer, unknown, or not Permesi | refused, unchanged |
 
 0.7.0 starts on an empty database. A database of 0.6 cannot be upgraded.
 
 | Genesis schema found | Result |
 | --- | --- |
-| no revision, with the tables of 0.7.1 | upgraded to revision 1; nothing is lost |
-| revision 1, which 0.7.2 and this version create | applied again; nothing is lost |
+| no revision, with the tables of 0.7.0 and 0.7.1 | upgraded to revision 1; nothing is lost |
+| revision 1, which 0.7.2 and later versions create | applied again; nothing is lost |
 | other tables, a newer revision, or not Genesis | refused, unchanged |
 
+Some releases need more than SQL. Find your version and do what every matching line says:
+
+| You come from | Also do this |
+| --- | --- |
+| 0.7.0 | If you used its Debian packages, run `systemctl enable --now permesi.service genesis.service` after the update. They disable both services once. |
+| 0.7.0 | Name your proxies in `PERMESI_AUTH_TRUSTED_PROXIES`; a range of every address is refused. The TLS certificate has to belong to its key. Each replica uses up to three connections to the mail relay. |
+| 0.7.0 to 0.7.2 | Rename `PERMESI_EMAIL_METRICS_ADDR` to `PERMESI_METRICS_ADDR`. Permesi does not start with the old name. |
+| 0.7.0 to 0.7.2 | Apply the [OpenTofu module](openbao/contrib/opentofu/README.md) of the new version before step 6. With an OpenBao Agent, set the `token_ttl` of its login to at least one hour. Allow one more database connection per replica. |
+| 0.7.0 to 0.7.3 | Replace Genesis, Permesi and the web application together, and ask people to reload open pages. |
+| 0.7.3 to 0.7.5 | If you ever ran `separate_owner.sql`, run the new one once more. |
+| 0.7.0 to 0.7.5 | Use the new `check.sql`. If the jobs of `pg_cron` end with `connection failed`, set `cron.host` as in [pg_cron setup](#pg_cron-setup-one-time). |
+| 0.7.0 to 0.7.6 | Replace every copy of `openbao/prune_transit_versions.sh`. The new one needs `OPENBAO_TRANSIT_SIGNING_ONLY=true` for `oidc-signing`, and `OPENBAO_TRANSIT_VERSION_IN_USE` for the key of Genesis. The old one could make withdrawn key versions valid again: if you ever withdrew some, check `min_decryption_version` and follow [the steps after a leak](docs/ending-access.md#if-the-signing-key-leaks) if it is too low. |
+| 0.7.0 to 0.7.7 | A script that changes the permissions of a client has to send `expected_scopes`. A client may prove itself in one way only. In copies of `contrib/openbao-agent/*.hcl` write `reload = true` without quotes and remove `cache {}`. |
+
+To upgrade:
+
 1. If user images are on, turn them off in the console.
-2. Stop every Permesi and Genesis replica. Nobody can sign in until step 5.
-3. Back up both databases, for example with `pg_dump --format=custom`, and check that the backup
-   can be read with `pg_restore --list`. See [backup and recovery](docs/backup-recovery.md).
-4. Run each upgrade as the role that owns the tables, with its password in a `PGPASSFILE`:
+2. Pause everything that could use the databases or start the services again: the daily cleanup, a
+   supervisor, an autoscaler, and tools such as Flux or Argo CD. For `pg_cron`, as the administrator in
+   the database `postgres`:
+
+   ```sql
+   SELECT cron.alter_job(jobid, active := false) FROM cron.job
+   WHERE jobname IN ('permesi_cleanup_expired_tokens', 'genesis_tokens_rollover');
+   ```
+
+   Set `suspend: true` on a Kubernetes CronJob.
+3. Stop every Permesi and Genesis replica. Nobody can sign in until step 6.
+4. Back up both databases, the roles and OpenBao, and try the backup: restore it on another server as in
+   [backup and recovery](docs/backup-recovery.md#restoring-on-new-servers). A backup that was never
+   restored may be none.
+5. Run each upgrade as the role that owns the tables, with its password in a `PGPASSFILE`:
 
    ```sh
    psql -X -w "host=<host> port=<port> dbname=permesi user=openbao_permesi sslmode=verify-full" \
@@ -264,28 +290,45 @@ about to install.
    They end with `The Permesi database is up to date.` and `The Genesis database is up to date.`, and
    exit code 0. OpenBao manages these passwords if you rotated them; the owners need a login for this
    step.
-5. Start the new version of Genesis and Permesi, then publish its web application, and turn user images on again. See
+6. Start the new version of Genesis and Permesi, then publish its web application. See
    [web application and server versions](#web-application-and-server-versions).
+7. Sign in. Then start again what you paused in step 2, with `active := true` for `pg_cron`, and turn
+   user images on.
 
-The schema and its revision are committed together, after the result was checked. If the command
-fails, the old schema is unchanged: start the old version again, or fix the cause and repeat. One
-exception: if the connection was lost at the very end, the upgrade may be done although `psql` failed.
-Connect again and run `SELECT max(revision) FROM schema_revisions`, or just repeat the upgrade. The
-message says which:
+Each database is upgraded on its own. Its schema and revision are committed together, after the result
+was checked, so a failed upgrade leaves that database as it was. One exception: if the connection was
+lost at the very end, the upgrade may be done although `psql` failed. Connect again and run
+`SELECT max(revision) FROM schema_revisions`, or just repeat the upgrade. Otherwise the message says what
+to do:
 
 | Message | What to do |
 | --- | --- |
 | `Permesi is still connected to this database`, or `Genesis is …` | stop the remaining replicas, or wait until their connections are gone |
 | `This database belongs to Permesi 0.6 or older` | start with an empty database |
-| `Schema revision … cannot be upgraded to …` | upgrade through the releases in between; a newer revision needs its own release |
+| `Schema revision … is newer than this script` | use the SQL files of the release that runs on this database, or a later one |
+| `The schema of this database is unknown` | no release made these tables, or the table `schema_revisions` was lost; restore the backup |
+| `This database has schema revision …, older than …`, from `00_init.sql` | run the upgrade instead |
 | `Run the upgrade as the role that owns the Permesi tables` | connect as `openbao_permesi`, or with the login that OpenBao issues for the upgrade |
 | `Run the upgrade as the role that owns the Genesis tables` | connect as `openbao_genesis` |
-| `The schema of this database is unknown` | the Genesis tables are not those of 0.7.1; nothing was changed |
 | `canceling statement due to lock timeout` | something else uses the tables, such as a backup; repeat afterwards |
 
-If the new version doesn't work, stop Permesi, restore the
-backup into an empty database and start the old version. Whatever was written after the upgrade is
-lost then. Installing an older version without restoring is not supported.
+#### If only one of the two upgrades worked
+
+Keep both services stopped, fix the cause and repeat only the one that failed. Repeating both does no
+harm. If you cannot fix it now:
+
+- **Permesi failed, Genesis worked.** The Permesi database is unchanged. Start the old version of both
+  services. The tables that Genesis uses have not changed since 0.7.0, so the old Genesis runs on them.
+- **Genesis failed, Permesi worked.** Do not start the old Permesi on the new database: it would start, but
+  nobody tested that. Restore the Permesi database from the backup first, then start the old version of
+  both.
+
+#### Going back
+
+If the new version doesn't work, stop both services, restore both databases as in
+[backup and recovery](docs/backup-recovery.md#restoring-on-new-servers) and start the old version with its
+old settings. Whatever was written after the upgrade is lost then. Installing an older version without
+restoring is not supported.
 
 #### Upgrade with a login that OpenBao issues
 
