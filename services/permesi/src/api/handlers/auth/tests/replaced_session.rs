@@ -5,7 +5,7 @@ use crate::api::handlers::auth::{
     AuthConfig, Client,
     activity::{Attempt, Method, fixtures::recorded},
     authority_guard::{AuthorityGuard, Policy},
-    hash_session_token,
+    hash_session_token, operations,
     storage::{self, FirstFactor, ProvedAt, SignIn, insert_login_session_on},
 };
 use anyhow::{Context, Result, anyhow};
@@ -13,6 +13,9 @@ use axum::http::{HeaderMap, header::COOKIE};
 use sqlx::{PgConnection, PgPool};
 use std::time::Duration;
 use uuid::Uuid;
+
+/// How long a sign-in waits for a lock, in milliseconds.
+const DEADLINE: i64 = 3000;
 
 fn browser(token: &str) -> Result<HeaderMap> {
     let mut headers = HeaderMap::new();
@@ -30,7 +33,11 @@ async fn first_factor(connection: &mut PgConnection, token: Option<&str>) -> Res
 /// Signs `user` in from a browser that shows `token`.
 async fn sign_in(pool: &PgPool, user: Uuid, token: Option<&str>) -> Result<String> {
     let client = Client::at("203.0.113.9");
-    let mut tx = pool.begin().await?;
+    let mut tx = operations::begin(pool, DEADLINE).await?;
+    sqlx::query("SELECT FROM users WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
     let sign_in = first_factor(&mut tx, token).await?;
     let attempt = Attempt::new(Method::Password, &client);
     let config = AuthConfig::new("https://permesi.dev".to_owned());
@@ -139,27 +146,87 @@ async fn an_unfinished_sign_in_ends_the_old_session_when_it_is_complete() -> Res
     Ok(())
 }
 
-/// A resumed authorization holds the old session and its account. Waiting for it here, with another
-/// account locked, could be half of a deadlock.
+/// A resumed authorization holds the old session and its account. The sign-in waits for it, and then the
+/// old session is gone, whoever it belongs to.
 #[tokio::test]
-async fn a_new_sign_in_never_waits_for_the_session_it_replaces() -> Result<()> {
+async fn a_new_sign_in_waits_for_the_session_it_replaces() -> Result<()> {
     let db = TestDb::new().await?.context("PostgreSQL")?;
     let pool = &db.pool;
     let user = insert_active_user(pool, "owner@example.test").await?;
     let other = insert_active_user(pool, "other@example.test").await?;
-    for lock in [
-        "SELECT FROM users WHERE id=$1 FOR UPDATE",
-        "SELECT FROM user_sessions WHERE user_id=$1 FOR SHARE",
-    ] {
+    for next in [user, other] {
         let old = insert_session(pool, user).await?;
         let mut busy = pool.begin().await?;
-        sqlx::query(lock).bind(user).execute(&mut *busy).await?;
-        let new = tokio::time::timeout(Duration::from_secs(5), sign_in(pool, other, Some(&old)))
-            .await
-            .context("the sign-in waited")??;
-        assert!(alive(pool, &new).await?);
-        assert!(alive(pool, &old).await?, "left to its expiry");
+        for lock in [
+            "SELECT FROM users WHERE id=$1 FOR SHARE",
+            "SELECT FROM user_sessions WHERE user_id=$1 FOR SHARE",
+        ] {
+            sqlx::query(lock).bind(user).execute(&mut *busy).await?;
+        }
+        let mut new = std::pin::pin!(sign_in(pool, next, Some(&old)));
+        let early = tokio::time::timeout(Duration::from_secs(1), &mut new).await;
+        assert!(early.is_err(), "the old session was skipped");
         busy.rollback().await?;
+        let new = tokio::time::timeout(Duration::from_secs(5), new).await??;
+        assert!(alive(pool, &new).await? && !alive(pool, &old).await?);
     }
+    Ok(())
+}
+
+/// Nobody holds a sign-in up for longer than its deadline, and a refused one changes nothing.
+#[tokio::test]
+async fn a_new_sign_in_gives_up_at_its_deadline_and_changes_nothing() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL")?;
+    let pool = &db.pool;
+    let user = insert_active_user(pool, "owner@example.test").await?;
+    let other = insert_active_user(pool, "other@example.test").await?;
+    let old = insert_session(pool, user).await?;
+    let mut busy = pool.begin().await?;
+    sqlx::query("SELECT FROM user_sessions FOR SHARE")
+        .execute(&mut *busy)
+        .await?;
+    let refused = tokio::time::timeout(Duration::from_secs(5), sign_in(pool, other, Some(&old)));
+    assert!(refused.await?.is_err());
+    busy.rollback().await?;
+    assert!(alive(pool, &old).await?);
+    let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM user_sessions")
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(sessions, 1);
+    Ok(())
+}
+
+/// Two browsers can each show a session of the other's account. Each sign-in has its own account
+/// locked when it ends the session of the other.
+#[tokio::test]
+async fn sign_ins_that_replace_each_others_accounts_do_not_block() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL")?;
+    let pool = &db.pool;
+    let mut people = Vec::new();
+    for name in ["one", "two"] {
+        let user = insert_active_user(pool, &format!("{name}@example.test")).await?;
+        people.push((user, insert_session(pool, user).await?));
+    }
+    let [(one, first), (two, second)] = people.as_slice() else {
+        anyhow::bail!("two people");
+    };
+    let config = AuthConfig::new("https://permesi.dev".to_owned());
+    let client = Client::at("203.0.113.9");
+    let attempt = Attempt::new(Method::Password, &client);
+    let mut left = operations::begin(pool, DEADLINE).await?;
+    let mut right = operations::begin(pool, DEADLINE).await?;
+    for (tx, user) in [(&mut left, one), (&mut right, two)] {
+        sqlx::query("SELECT FROM users WHERE id=$1 FOR NO KEY UPDATE")
+            .bind(user)
+            .execute(&mut **tx)
+            .await?;
+    }
+    let sign_in = first_factor(&mut left, Some(second)).await?;
+    insert_login_session_on(&mut left, *one, &config, attempt, sign_in).await?;
+    let sign_in = first_factor(&mut right, Some(first)).await?;
+    insert_login_session_on(&mut right, *two, &config, attempt, sign_in).await?;
+    left.commit().await?;
+    right.commit().await?;
+    assert!(!alive(pool, first).await? && !alive(pool, second).await?);
     Ok(())
 }

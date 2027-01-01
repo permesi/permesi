@@ -501,29 +501,41 @@ pub(super) async fn insert_login_session_on(
     Ok(token)
 }
 
-/// Ends the session that the browser of a new one had before. Its owner may be somebody else, whom
-/// this transaction has not locked, so nothing here waits: a session or an account that a request is
-/// using right now is left to its expiry.
+/// Ends the session that the browser of a new one had before, and waits for a request that is using it.
+/// Leaving it instead would keep a session that nobody can see, with the admin pages open.
+///
+/// Its owner may be somebody else. The order is the one of every other path, account before session.
+/// The lock on that account only keeps it from being deleted, which no other sign-in or change holds
+/// up, so two sign-ins that replace each other's accounts can't block each other. For the same account
+/// the caller's lock already keeps new requests away. The wait ends with the deadline of the
+/// transaction; then the sign-in fails and both sessions are as before.
 async fn end_replaced_session(
     connection: &mut PgConnection,
     replaced: &[u8],
     attempt: super::activity::Attempt<'_>,
 ) -> Result<()> {
-    let owner: Option<Uuid> = sqlx::query_scalar(
-        "DELETE FROM user_sessions WHERE id IN (
-             SELECT s.id FROM user_sessions s JOIN users u ON u.id = s.user_id
-             WHERE s.session_hash = $1
-             FOR UPDATE OF s SKIP LOCKED FOR KEY SHARE OF u SKIP LOCKED
-         ) RETURNING user_id",
-    )
-    .bind(replaced)
-    .fetch_optional(&mut *connection)
-    .await
-    .context("failed to end the replaced session")?;
-    if let Some(owner) = owner {
-        let cause = super::activity::Cause::System;
-        super::activity::sessions_ended(connection, owner, cause, 1, attempt.client()).await;
-    }
+    let owner: Option<Uuid> =
+        sqlx::query_scalar("SELECT user_id FROM user_sessions WHERE session_hash=$1")
+            .bind(replaced)
+            .fetch_optional(&mut *connection)
+            .await
+            .context("failed to read the replaced session")?;
+    let Some(owner) = owner else {
+        return Ok(());
+    };
+    sqlx::query("SELECT FROM users WHERE id=$1 FOR KEY SHARE")
+        .bind(owner)
+        .execute(&mut *connection)
+        .await
+        .context("failed to lock the account of the replaced session")?;
+    let ended = sqlx::query("DELETE FROM user_sessions WHERE session_hash=$1")
+        .bind(replaced)
+        .execute(&mut *connection)
+        .await
+        .context("failed to end the replaced session")?
+        .rows_affected();
+    let cause = super::activity::Cause::System;
+    super::activity::sessions_ended(connection, owner, cause, ended, attempt.client()).await;
     Ok(())
 }
 
