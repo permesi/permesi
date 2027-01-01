@@ -18,6 +18,7 @@ This directory holds the engineering, security, protocol, and operational docume
 - [Ending access](ending-access.md) — For application developers: how long a token counts, asking Permesi whether it still does, what ends it, and being told when it does.
 - [Deadlines for Changes to Applications](mutation-deadlines.md) — Configurable handler/lock deadlines and cancellation-safe PostgreSQL transaction startup.
 - [A Second Instance on the Same Servers](second-instance.md) — Another Permesi and Genesis on one PostgreSQL cluster and one OpenBao, with its own database names, OpenBao namespace and state, and what the two still share.
+- [What an Upgrade Needs From Your Version](upgrade-by-version.md) — What to do besides the [steps of every upgrade](../SETUP.md#upgrading-the-database), for each release since 0.7.0.
 - [Backup and Recovery](backup-recovery.md) — What to back up from PostgreSQL and OpenBao, how to restore both on new servers, what to watch, and `just rehearse-recovery`, which proves it.
 - [Database Ownership & Runtime Authority](database-hardening.md) — Non-superuser service ownership, explicit least-privilege runtime grants, retained authorization history, and rollout requirements.
 

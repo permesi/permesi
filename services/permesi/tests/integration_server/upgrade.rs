@@ -382,6 +382,83 @@ async fn upgrade_and_serve(release: Release) -> Result<()> {
     Ok(())
 }
 
+/// A sign-in provider that somebody wrote into the table of 0.7.0 by hand, and an account with it.
+const PROVIDER_BY_HAND: &str = "
+INSERT INTO identity_providers (provider, client_id, client_secret, enabled)
+VALUES ('oidc_corp', 'corp', 'vault:v1:synthetic', false), ('oidc_other', 'other', 'vault:v1:synthetic', true);
+INSERT INTO user_identities (user_id, provider, subject) SELECT min(id::text)::uuid, 'oidc_corp', 'by-hand' FROM users";
+
+/// What the upgrade cannot keep as it is stops it, and what an operator added does not.
+#[tokio::test]
+async fn upgrade_names_what_is_missing_or_in_its_way() -> Result<()> {
+    let network = TestNetwork::new("permesi-upgrade-own");
+    let oldest = releases::oldest()?;
+    let postgres = used(network.name(), oldest, "https://issuer.example").await?;
+    let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT relname::text FROM pg_class WHERE relnamespace = 'public'::regnamespace
+             AND relkind IN ('r', 'p') AND relname <> 'schema_revisions'",
+    )
+    .fetch_all(&mut admin)
+    .await?;
+    // It needs every table of the oldest release. That each later release has them too is shown by
+    // the other tests, which could not upgrade it otherwise.
+    for table in &tables {
+        let rename = format!("ALTER TABLE {table} RENAME TO aside");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(rename))
+            .execute(&mut admin)
+            .await?;
+        // Without the table of accounts in an application this looks like 0.6, were it not for the revision.
+        refused(&postgres, &format!("are missing: {table}. Restore")).await?;
+        let undo = format!("ALTER TABLE aside RENAME TO {table}");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(undo))
+            .execute(&mut admin)
+            .await?;
+    }
+
+    sqlx::raw_sql(PROVIDER_BY_HAND).execute(&mut admin).await?;
+    let schema = definitions(&mut admin).await?;
+    let before = rows::Stored::now(&mut admin).await?;
+    refused(&postgres, "The rows oidc_corp, oidc_other of").await?;
+    assert_eq!(definitions(&mut admin).await?, schema);
+    before.unchanged(&mut admin).await?;
+
+    // The guide says how to keep such a row under another ID.
+    let guide = include_str!("../../../../docs/upgrade-by-version.md");
+    let keep = guide
+        .split("```sql\n")
+        .filter_map(|block| block.split("```").next())
+        .find(|block| block.contains("'oidc_corp'"))
+        .context("the guide names no way to keep the row")?;
+    for provider in ["corp", "other"] {
+        let keep = keep.replace("corp", provider);
+        let (owner_password, _) = postgres.bootstrap_owner_passwords();
+        let owner = dsn_of(&postgres, "permesi", OWNER, owner_password);
+        sqlx::raw_sql(sqlx::AssertSqlSafe(keep))
+            .execute(&mut PgConnection::connect(&owner).await?)
+            .await?;
+    }
+    sqlx::raw_sql(
+        "CREATE TABLE of_the_operator AS SELECT 1 AS id; ALTER TABLE users ADD COLUMN note text DEFAULT 'kept'",
+    )
+    .execute(&mut admin)
+    .await?;
+    let before = rows::Stored::now(&mut admin).await?;
+    let (status, messages) = postgres
+        .upgrade_permesi(OWNER, postgres.bootstrap_owner_passwords().0)
+        .await?;
+    ensure!(status == 0, "{messages}");
+    before.unchanged(&mut admin).await?;
+    let kept: Vec<String> = sqlx::query_scalar(
+        "SELECT concat_ws(' ', provider, client_id, enabled, count(user_id)) FROM identity_providers
+         LEFT JOIN user_identities USING (provider) WHERE provider LIKE 'old%' GROUP BY provider ORDER BY 1",
+    )
+    .fetch_all(&mut admin)
+    .await?;
+    assert_eq!(kept, ["old_corp corp f 1", "old_other other t 0"]);
+    Ok(())
+}
+
 /// Requires that the bootstrap says no for this reason.
 async fn bootstrap_refused(postgres: &PostgresContainer, reason: &str) -> Result<()> {
     let (status, messages) = postgres
@@ -789,6 +866,9 @@ WITH client AS (INSERT INTO clients (name, is_reserved) VALUES ('Example', false
 INSERT INTO tokens (client_id, ip_address, country) SELECT id, '192.0.2.1', 'DE' FROM client;
 SELECT genesis_tokens_rollover(7, 2);";
 
+const OF_THE_OPERATOR_IN_GENESIS: &str = "
+ALTER TABLE tokens ADD COLUMN note text; CREATE TABLE of_the_operator (id int)";
+
 /// 0.7.0 and 0.7.1 record no revision for Genesis, so its schema is recognized by its tables.
 #[tokio::test]
 async fn genesis_upgrade_keeps_a_used_database_and_refuses_an_unknown_one() -> Result<()> {
@@ -822,6 +902,15 @@ async fn genesis_upgrade_keeps_a_used_database_and_refuses_an_unknown_one() -> R
         installed().await?.genesis
     );
 
+    // A recorded revision is no proof that everything is there. What an operator added may stay.
+    genesis_drift_is_refused(&postgres, &mut admin).await?;
+    sqlx::raw_sql(OF_THE_OPERATOR_IN_GENESIS)
+        .execute(&mut admin)
+        .await?;
+    let (status, messages) =
+        upgrade_genesis(&postgres, "genesis", GENESIS_OWNER, owner_password).await?;
+    ensure!(status == 0, "{messages}");
+
     // A database of a later release is left alone, by the upgrade and by the plain schema.
     sqlx::query("INSERT INTO schema_revisions (revision) VALUES (1000)")
         .execute(&mut admin)
@@ -853,27 +942,33 @@ async fn upgrade_genesis(
         .await
 }
 
-/// Tries it where it must stop, each time with another reason.
-async fn genesis_refusals(postgres: &PostgresContainer, admin: &mut PgConnection) -> Result<()> {
+/// Something is missing or different, which mostly the schema file would hide. The last one is seen
+/// only by the final check.
+async fn genesis_drift_is_refused(
+    postgres: &PostgresContainer,
+    admin: &mut PgConnection,
+) -> Result<()> {
     let (_, owner_password) = postgres.bootstrap_owner_passwords();
-    let (permesi_password, _) = postgres.bootstrap_owner_passwords();
-    let (status, messages) = upgrade_genesis(postgres, "permesi", OWNER, permesi_password).await?;
-    ensure!(
-        status == 3 && messages.contains("not a Genesis database"),
-        "{messages}"
-    );
-    let (status, messages) =
-        upgrade_genesis(postgres, "genesis", "postgres", postgres.password()).await?;
-    ensure!(
-        status == 3 && messages.contains("role that owns the Genesis tables"),
-        "{messages}"
-    );
-    // Something nobody shipped, a login of the service, and drift that only the final check sees.
     for (change, undo, reason) in [
         (
-            "ALTER TABLE tokens ADD COLUMN extra text",
-            "ALTER TABLE tokens DROP COLUMN extra",
-            "schema of this database is unknown",
+            "ALTER TABLE clients RENAME TO aside",
+            "ALTER TABLE aside RENAME TO clients",
+            "missing or different: clients.id smallint, clients.name text",
+        ),
+        (
+            "ALTER TABLE tokens RENAME TO aside",
+            "ALTER TABLE aside RENAME TO tokens",
+            "missing or different: tokens.id uuid",
+        ),
+        (
+            "ALTER TABLE tokens RENAME COLUMN metadata TO details",
+            "ALTER TABLE tokens RENAME COLUMN details TO metadata",
+            "missing or different: tokens.metadata jsonb. Restore",
+        ),
+        (
+            "ALTER TABLE clients ALTER COLUMN name TYPE varchar(99)",
+            "ALTER TABLE clients ALTER COLUMN name TYPE text",
+            "missing or different: clients.name text. Restore",
         ),
         (
             "ALTER TABLE clients DROP CONSTRAINT clients_uuid_key",
@@ -890,6 +985,26 @@ async fn genesis_refusals(postgres: &PostgresContainer, admin: &mut PgConnection
         );
         sqlx::raw_sql(undo).execute(&mut *admin).await?;
     }
+    Ok(())
+}
+
+/// Tries it where it must stop, each time with another reason.
+async fn genesis_refusals(postgres: &PostgresContainer, admin: &mut PgConnection) -> Result<()> {
+    let (_, owner_password) = postgres.bootstrap_owner_passwords();
+    let (permesi_password, _) = postgres.bootstrap_owner_passwords();
+    let (status, messages) = upgrade_genesis(postgres, "permesi", OWNER, permesi_password).await?;
+    ensure!(
+        status == 3 && messages.contains("not a Genesis database"),
+        "{messages}"
+    );
+    let (status, messages) =
+        upgrade_genesis(postgres, "genesis", "postgres", postgres.password()).await?;
+    ensure!(
+        status == 3 && messages.contains("role that owns the Genesis tables"),
+        "{messages}"
+    );
+    genesis_drift_is_refused(postgres, admin).await?;
+    // A login of the service.
     sqlx::raw_sql("CREATE ROLE old_replica LOGIN PASSWORD 'synthetic' IN ROLE genesis_runtime")
         .execute(&mut *admin)
         .await?;
@@ -931,6 +1046,15 @@ async fn refusals_change_nothing(
         .await?;
     refused(postgres, "schema of this database is unknown").await?;
     sqlx::raw_sql("ALTER TABLE revisions_elsewhere RENAME TO schema_revisions")
+        .execute(&mut *admin)
+        .await?;
+
+    // The schema file would create it again, without its rows.
+    sqlx::raw_sql("ALTER TABLE user_deletion_audit_log RENAME TO aside")
+        .execute(&mut *admin)
+        .await?;
+    refused(postgres, "are missing: user_deletion_audit_log. Restore").await?;
+    sqlx::raw_sql("ALTER TABLE aside RENAME TO user_deletion_audit_log")
         .execute(&mut *admin)
         .await?;
 

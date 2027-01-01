@@ -6,6 +6,15 @@ binding held by the browser that registered.
 A Genesis admission token authenticates the admission contract; it does not prove
 that a caller is human, owns an email address, passed KYC or owns another resource.
 
+This policy addresses synthetic signup and verification-boundary abuse. In the
+incident pattern that motivated it, synthetic accounts were followed by application
+code trusting self-declared asset ownership and accepting stale business actions.
+Those application decisions require independent enforcement even when every account
+has a verified email address. No private incident addresses or customer data are
+needed to reproduce the IAM abuse cases.
+
+## Admission tokens
+
 **One admission token pays for one mail.** Finishing a signup, asking for the verification mail again and asking
 for a password reset each use up the token they came with, whether or not a mail goes out. Permesi stores the ID of
 the token (`jti`) and when it expires, nothing else, in the transaction that queues the mail. Of two requests with
@@ -29,16 +38,11 @@ A token for another purpose, or without one, gets the same answer as an invalid 
 refuses a request that names no purpose (`400`). The caller chooses the purpose,
 so it proves nothing about them; it keeps tokens collected for one step from being spent on another one.
 
-Genesis and the web app name the purpose since 0.7.3. When you update from an older version, update Genesis first,
-then the web app, then Permesi: Permesi refuses the tokens of an older Genesis or web app. A page that was opened
-before the update has to be reloaded once. Never put a Genesis before 0.7.3 in front of this version.
-
-This policy addresses synthetic signup and verification-boundary abuse. In the
-incident pattern that motivated it, synthetic accounts were followed by application
-code trusting self-declared asset ownership and accepting stale business actions.
-Those application decisions require independent enforcement even when every account
-has a verified email address. No private incident addresses or customer data are
-needed to reproduce the IAM abuse cases.
+Genesis and the web app name the purpose since 0.7.3, and it is required since 0.7.4. When you come from an older
+version, replace Genesis, Permesi and the web app together while visitors are kept out, as in
+[Upgrading the database](../SETUP.md#upgrading-the-database). A page that was opened before has to be reloaded once.
+A program of your own that asks Genesis for tokens has to send the `purpose` of the step it uses the token for.
+Never put a Genesis before 0.7.3 in front of this version.
 
 ## Signup admission
 

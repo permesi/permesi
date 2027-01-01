@@ -35,14 +35,35 @@ DECLARE
     -- is ever raised, the older ones of 0.7 need a message that names the release to go through.
     oldest CONSTANT INTEGER := 3;
     found INTEGER;
+    -- Every release since 0.7.0 has these tables. The schema file would create a missing one again,
+    -- empty, and nobody would notice that its rows are gone.
+    missing TEXT;
+    required CONSTANT TEXT := 'admin_attempts application_audit_log application_users applications auth_rate_limits '
+            'avatar_moderation_events avatar_storage_deletions email_outbox email_outbox_policy email_outbox_slot '
+            'email_verification_tokens human_check_events identity_provider_audit_log identity_providers '
+            'network_bans network_blocks network_limit_events network_limit_requests network_limits '
+            'oauth_access_revocations oauth_authorization_codes oauth_authorization_requests '
+            'oauth_client_redirect_uris oauth_client_scopes oauth_client_secrets oauth_clients oauth_grant_scopes '
+            'oauth_grants oauth_logout_messages oauth_refresh_families oauth_refresh_tokens oauth_scopes '
+            'oauth_token_issuances opaque_exchanges operator_link passkey_audit_log passkeys '
+            'password_reset_tokens platform_operator_audit_log platform_operator_elevations '
+            'platform_operator_enable_requests platform_operators provider_exchanges public_key_audit_log '
+            'role_audit_log roles security_key_audit_log security_keys sign_in_activity sign_out_events '
+            'totp_audit_log totp_credentials totp_deks user_avatars user_deletion_audit_log user_identities '
+            'user_image_switch_events user_lifecycle_audit_log user_mfa_bootstrap_sessions '
+            'user_mfa_challenge_sessions user_mfa_recovery_codes user_mfa_state user_profile_audit_log '
+            'user_public_keys user_public_profiles user_roles user_sessions username_reservations '
+            'username_withdrawal_events users webauthn_exchanges';
+    reserved TEXT;
     prefix TEXT := COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)permesi$'),'');
     runtime TEXT := prefix||'permesi_runtime';
 BEGIN
-    IF to_regclass('public.users') IS NULL OR to_regclass('public.oauth_clients') IS NULL THEN
+    IF to_regclass('public.users') IS NULL AND to_regclass('public.oauth_clients') IS NULL THEN
         RAISE EXCEPTION 'This is not a Permesi database: create a new one with 00_init.sql';
     END IF;
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_class
-        WHERE oid = to_regclass('public.users') AND pg_catalog.pg_get_userbyid(relowner) = current_user) THEN
+        WHERE oid = COALESCE(to_regclass('public.users'), to_regclass('public.oauth_clients'))
+            AND pg_catalog.pg_get_userbyid(relowner) = current_user) THEN
         RAISE EXCEPTION 'Run the upgrade as the role that owns the Permesi tables';
     END IF;
     -- A restored copy may have another owner or name. Its name decides who gets access below, so
@@ -76,6 +97,20 @@ BEGIN
     END IF;
     IF found > target THEN
         RAISE EXCEPTION 'Schema revision % is newer than this script, which brings %: use the SQL of the release that made it', found, target;
+    END IF;
+    SELECT string_agg(name, ', ' ORDER BY name) INTO missing FROM string_to_table(required, ' ') AS name
+        WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_class WHERE oid = to_regclass('public.'||name) AND relkind IN ('r', 'p'));
+    IF missing IS NOT NULL THEN
+        RAISE EXCEPTION 'Tables that belong to revision % are missing: %. Restore them from a backup, nothing was changed', found, missing;
+    END IF;
+    -- From revision 9 on this beginning means a server that an operator added, with more columns than
+    -- a row that somebody wrote by hand before can have. Permesi never used such a row.
+    IF found < 9 THEN
+        SELECT string_agg(provider, ', ' ORDER BY provider) INTO reserved FROM identity_providers
+            WHERE starts_with(provider, 'oidc_');
+        IF reserved IS NOT NULL THEN
+            RAISE EXCEPTION 'The rows % of identity_providers use the reserved beginning oidc_: give them another ID as docs/upgrade-by-version.md describes, nothing was changed', reserved;
+        END IF;
     END IF;
 END $$;
 \ir 02_permesi.sql

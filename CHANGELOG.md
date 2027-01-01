@@ -7,7 +7,8 @@ Releases before 0.7.0 are described on the [releases page](https://github.com/pe
 **Apply the SQL before starting the new Permesi.** Stop every replica and run `db/sql/upgrade_permesi.sql` as
 `openbao_permesi`. Permesi needs revision 11 to start. **You can come from any release since 0.7.0** and skip the ones in
 between. Genesis needs SQL only if you come from 0.7.0 or 0.7.1: run `db/sql/upgrade_genesis.sql` as well.
-[Upgrading the database](SETUP.md#upgrading-the-database) has the steps, and a table of what else your version needs.
+[Upgrading the database](SETUP.md#upgrading-the-database) has the steps, and
+[this table](docs/upgrade-by-version.md) says what else your version needs.
 
 Update Genesis, Permesi and the web app together. No new option has to be set.
 
@@ -39,7 +40,11 @@ What changed
   older or newer release, it stops before it changes anything, and names the upgrade. Until now it upgraded an older one
   without checking whether the services were still connected. If a script of yours runs it at every start, run
   `upgrade_permesi.sql` and `upgrade_genesis.sql` before it when you update.
-- The upgrade scripts say whether a database is too old, newer than the script, or unknown.
+- The upgrade scripts say whether a database is too old, newer than the script, or unknown. They also stop before they
+  change anything when a table is missing that every release has, or a column of Genesis. Until now they created a lost
+  table again, empty, and reported success. Tables and columns that you added are no problem.
+- If somebody wrote a sign-in provider into the database by hand, with an ID that starts with `oidc_`, the upgrade from
+  0.7.5 or older stops and names it. [How to keep the row](docs/upgrade-by-version.md#a-sign-in-provider-written-by-hand).
 - **The example files for the OpenBao Agent start with OpenBao 2.7.4.** If you copied `contrib/openbao-agent/*.hcl`, write
   `reload = true` without quotes, and remove the line `cache {}`: with it, the Agent can hand out a database login that was
   already revoked. The Helm charts are not affected. [#36](https://github.com/permesi/permesi/issues/36)
