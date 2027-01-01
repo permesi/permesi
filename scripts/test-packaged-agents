@@ -60,6 +60,8 @@ EOF
         http://localhost/v1/auth/token/lookup-self; then
       [[ $(stat -c '%U:%G:%a' "$socket") == "openbao:$service:660" ]]
       [[ $(stat -c '%U:%G:%a' "$bundle") == "openbao:$service:640" ]]
+      # The service needs nothing else, in particular not the token of its Agent.
+      [[ $(ls -A "$dir") == $'agent.sock\ntls.bundle.pem' ]]
       openssl verify -verify_hostname "$dns" -purpose sslserver -CAfile root.pem "$bundle"
       setpriv --reuid "$service" --regid "$service" --clear-groups \
         openssl pkey -in "$bundle" -pubout -outform PEM >key.pub

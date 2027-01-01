@@ -16,10 +16,6 @@ auto_auth {
       reload      = true
     }
   }
-
-  sink "file" {
-    config = { path = "/run/genesis/openbao-token" }
-  }
 }
 
 api_proxy {
