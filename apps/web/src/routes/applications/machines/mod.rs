@@ -8,6 +8,7 @@ mod create;
 mod detail;
 mod lifecycle;
 mod permissions;
+mod reading;
 mod reveal;
 mod secrets;
 mod setup;
@@ -42,16 +43,22 @@ const NAMED: usize = 2;
 const LAST_TOKEN: &str =
     "With the standard settings, a gateway can accept the last token for up to six more minutes.";
 
-/// Shown after a change without an answer, when the page has read the machine again.
-const LOOK: &str = "No answer arrived. Look at the status.";
-
 /// What the operator can do about a refused change. Codes of the machine endpoints come with a
 /// text of the server that is made for this page.
 fn machine_error(error: &AppError) -> String {
     match error {
         AppError::Throttled(_) => "Too many changes. Wait a few minutes and try again.".to_owned(),
+        // A browser sends a request again when its connection breaks. The first one can have made a
+        // secret that nobody saw, so nobody may be led to end the one that the program uses.
+        error if has_code(error, "secret_changed") => "There is a new secret. If nobody saw it, end that one, not the old one, and create another.".to_owned(),
+        error if has_code(error, "two_valid_secrets") => "Two secrets already work, and there can't be a third. Close this window and look at when each was created and last used. Don't end the one that the program still uses.".to_owned(),
         error => error_message(error),
     }
+}
+
+/// Whether the server refused with this reason.
+fn has_code(error: &AppError, wanted: &str) -> bool {
+    matches!(error, AppError::Http { status: 409, code: Some(code), .. } if code == wanted)
 }
 
 /// Whether a request may have worked although no answer says so.
@@ -86,6 +93,16 @@ pub(crate) fn MachinesPage() -> impl IntoView {
     });
     let any = RwSignal::new(false);
     on_page_return(move || machines.refetch());
+    // The machine that the next page started after was deleted meanwhile, so the list starts again.
+    Effect::new(move |_| {
+        if matches!(
+            machines.get(),
+            Some(Err(AppError::Http { status: 400, .. }))
+        ) && untrack(|| cursor.after()).is_some()
+        {
+            cursor.restart();
+        }
+    });
     Effect::new(move |_| {
         if let Some(Ok(page)) = machines.get()
             && !page.items.is_empty()

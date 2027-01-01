@@ -148,7 +148,7 @@ Machines are below `/v1/applications/{app_id}/machines`:
 | `POST …/machines` | Adds one with `name` and `scopes`; returns its secret once | yes |
 | `GET …/machines/{id}` | Reads one with its secrets and the networks that used them | |
 | `PATCH …/machines/{id}` | Changes `name` or `disabled` | for starting |
-| `PUT …/machines/{id}/scopes` | Replaces its scopes; `expected_scopes` are the present ones | if one is added |
+| `PUT …/machines/{id}/scopes` | Replaces its scopes; `expected_scopes` are the present ones, needed as soon as it has one | if one is added |
 | `DELETE …/machines/{id}` | Deletes it | |
 | `POST …/machines/{id}/secrets` | Makes a new secret; `expected_current` names the present one | yes |
 | `DELETE …/machines/{id}/secrets/{secret_id}` | Ends a secret at once | |

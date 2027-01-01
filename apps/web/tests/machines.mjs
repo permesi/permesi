@@ -9,7 +9,7 @@ const secretText = secret => `pms.${secret}.${'S'.repeat(43)}`;
 const hostile = '<img src=x onerror="window.machineXss=true"> agent';
 
 // What the server holds, and what it does next.
-let active = false, machines = [], scopes = [], made = 0, recent = true, drop = false, lost = '', hold = null, refuse = null;
+let active = false, machines = [], scopes = [], made = 0, recent = true, drop = false, cut = false, unreadable = false, lost = '', hold = null, refuse = null;
 const addresses = [];
 
 const scope = (name, description, used_by_clients = false) => ({
@@ -23,7 +23,7 @@ const machine = (name, names, fields = {}) => ({
 const failure = (status, code, message) => [status, {error: {code, message}}];
 const works = entry => !entry.revoked_at && (!entry.expires_at || Date.parse(entry.expires_at) > Date.now());
 
-/** Answers the machine endpoints below `base`, or nothing. Browsers repeat a request whose connection broke, so a gateway that waited too long stands for a lost answer. */
+/** Answers the machine endpoints below `base`, or nothing. Browsers repeat a request whose connection broke, so a gateway that waited too long stands for a lost answer. `cut` breaks the connection once after the change, as 'broken' tells the caller. */
 export async function machineReply(method, url, input, base) {
   if (!active) return null;
   const path = url.pathname;
@@ -31,17 +31,20 @@ export async function machineReply(method, url, input, base) {
   if (path !== `${base}/machines` && !path.startsWith(`${base}/machines/`)) return null;
   addresses.push(url.pathname + url.search);
   const [machineId, part, secretId] = path.slice(`${base}/machines`.length + 1).split('/');
+  const broken = () => { cut = false; return 'broken'; };
   if (method === 'GET' && !machineId) {
     const search = url.searchParams.get('q')?.toLowerCase();
     const state = url.searchParams.get('state');
     assert([null, 'active', 'stopped'].includes(state));
     const found = machines.filter(({machine, secrets}) => (!state || Boolean(machine.disabled_at) === (state === 'stopped')) && (!search || machine.name.toLowerCase().includes(search) || machine.id === search || secrets.some(entry => entry.id === search)));
+    if (url.searchParams.get('after') && !machines.some(({machine}) => machine.id === url.searchParams.get('after'))) return [400, 'Invalid cursor.'];
     const start = url.searchParams.get('after') ? found.findIndex(({machine}) => machine.id === url.searchParams.get('after')) + 1 : 0;
     const items = found.slice(start, start + 50).map(({machine}) => machine);
     return [200, {items, next_cursor: start + 50 < found.length ? items.at(-1).id : null}];
   }
   const entry = machines.find(({machine}) => machine.id === machineId);
   if (machineId && !entry) return [404, ''];
+  if (method === 'GET' && unreadable) return [503, ''];
   if (method === 'GET') return [200, {...entry, secrets: entry.secrets.toSorted((a, b) => works(b) - works(a))}];
   const old = failure(401, 'reauthentication_required', 'Recent authentication required.');
   const unconfirmed = (names, before) => {
@@ -56,6 +59,7 @@ export async function machineReply(method, url, input, base) {
     if (machines.some(({machine}) => machine.name === input.name)) return [409, 'This name or value is already in use.'];
     const created = machine(input.name, input.scopes);
     machines.unshift(created);
+    if (cut) return broken();
     if (drop) return [504, ''];
     return [201, {machine: created.machine, credential: {credential: created.secrets[0], client_secret: secretText(created.secrets[0].id), previous: null}}];
   }
@@ -87,6 +91,7 @@ export async function machineReply(method, url, input, base) {
     if (current) current.expires_at = new Date(Date.now() + input.keep_old_seconds * 1000).toISOString();
     const created = secret();
     entry.secrets.unshift(created);
+    if (cut) return broken();
     if (drop) return [504, ''];
     return [201, {credential: created, client_secret: secretText(created.id), previous: current ?? null}];
   }
@@ -233,6 +238,21 @@ async function checkAdding(tools) {
   await click('Close dialog');
   await click('Refresh');
   await wait(says('Lost agent'));
+
+  // A connection that breaks after the change: the browser sends the request again by itself, and
+  // the second one finds the name taken.
+  cut = true;
+  await click('+ Add a machine');
+  await wait(tick('metrics:write'));
+  await fill('machine-name', 'Cut agent');
+  await click('Add machine');
+  await wait(says('A machine with this name exists. If you just added it and saw no secret, open it and create a new secret. Otherwise choose another name.'));
+  assert.equal(posts(requests, '/machines').length, 7, 'The browser repeats a request whose connection broke');
+  assert.equal(machines.filter(({machine}) => machine.name === 'Cut agent').length, 1);
+  await screenshots('machine-name-taken');
+  await click('Close dialog');
+  await click('Refresh');
+  await wait(says('Cut agent'));
 }
 
 async function checkPermissions({goto, wait, click, fill, evaluate, requests, screenshots, route, pause}) {
@@ -340,11 +360,19 @@ async function checkTwoOperators({goto, wait, click, fill, evaluate, requests, s
   change({scopes: []});
   const sent = puts().length;
   await click('Save permissions');
-  await wait(`${says('Somebody changed the permissions meanwhile.')}&&${says('It now has: no permissions.')}`);
+  await wait(`!${says('Load the machine again.')}&&${says('It now has: no permissions.')}`);
   assert.equal(puts().length, sent + 1);
   assert.deepEqual(agent.machine.scopes, []);
   await click('Discard changes');
   await wait(`${ticked}===''`);
+
+  // Both wanted the same. Nothing is left to do, so nothing red stays.
+  await evaluate(`${tick('metrics:read')}.click()`);
+  change({scopes: ['metrics:read']});
+  await click('Save permissions');
+  await wait(`!${says('Unsaved changes')}&&!${says('Load the machine again.')}&&!${meanwhile}&&document.querySelector('#machine-permissions-error').innerText===''`);
+  assert.equal(puts().length, sent + 2);
+  assert.equal(await evaluate(ticked), 'metrics:read');
 
   // Somebody takes the operator right away while the page is open.
   operator(false);
@@ -395,12 +423,14 @@ async function checkSecrets(tools) {
   await escape(call);
   await wait(`!${dialog('new-machine-secret')}.open&&!${shownSecret}`);
   await secretIsGone(tools, text);
-  await wait(`${list('Secrets')}.children.length===2&&${says('Two secrets can work at the same time.')}`);
+  await wait(`${list('Secrets')}.children.length===2&&${says('To tell them apart, look at when each was created and last used.')}&&${says('If nobody saved the new one, end the new one and create another.')}`);
   await screenshots('machine-two-secrets');
   // Only the server knows whether the time of the old one is over, so the page asks it.
   await click('Create a new secret');
   await click('Create secret');
-  await wait(says('Two secrets are valid. End one first.'));
+  await wait(says("Two secrets already work, and there can't be a third."));
+  assert(await evaluate(says("Don't end the one that the program still uses.")));
+  await screenshots('machine-two-secrets-refused');
   await click('Close dialog');
 
   await evaluate(`[...${list('Secrets')}.children].find(row=>row.innerText.includes('Old')).querySelector('button[aria-label^="End secret"]').click()`);
@@ -451,7 +481,7 @@ async function checkSecrets(tools) {
   before.revoked_at = time;
   agent.secrets.unshift(secret());
   await click('Create secret');
-  await wait(says('The current secret is another one.'));
+  await wait(says('There is a new secret. If nobody saw it, end that one, not the old one, and create another.'));
   await click('Close dialog');
   // A lost answer leaves a secret that nobody saw. The page shows it and repeats nothing.
   drop = true;
@@ -463,6 +493,22 @@ async function checkSecrets(tools) {
   await click('Close dialog');
   await wait(`${list('Secrets')}.children.length===2`);
   assert.equal(posts(requests, '/secrets').length, tried);
+
+  // The same with a broken connection. The secret that the program uses is the old one.
+  const [unseen, used] = agent.secrets.filter(works);
+  unseen.revoked_at = time;
+  used.expires_at = null;
+  await click('Refresh');
+  await wait(`${list('Secrets')}.children.length===1`);
+  cut = true;
+  await click('Create a new secret');
+  await click('Create secret');
+  await wait(says('There is a new secret. If nobody saw it, end that one, not the old one, and create another.'));
+  assert.equal(posts(requests, '/secrets').length, tried + 2, 'The browser repeats a request whose connection broke');
+  await screenshots('machine-secret-unseen');
+  await click('Close dialog');
+  await wait(`${list('Secrets')}.children.length===2`);
+  assert(works(used));
 }
 
 async function checkEnd({wait, click, fill, evaluate, requests, screenshots, route}) {
@@ -518,10 +564,29 @@ async function checkLostAnswers({goto, wait, click, fill, evaluate, requests, sc
   await wait(`${look}&&!${dialog('end-machine-secret')}.open&&${says('Ended secrets (1)')}`);
   await wait(focused('Secrets'));
   await click('Stop machine');
+  await wait(`!document.querySelector('#machine-secrets-error').innerText`);
   await click('Stop machine');
   await wait(`document.querySelector('#machine-end-error').innerText.includes('Look at the status.')&&!${dialog('machine-status')}.open&&${says('This machine is stopped')}`);
   assert.equal(sent('PATCH'), 1, 'Nothing is sent again');
   await screenshots('machine-lost-answer');
+
+  // Even the read after it fails, so the page doesn't claim to know the status.
+  const badges = "document.querySelector('dl').innerText";
+  agent.machine = {...agent.machine, disabled_at: null};
+  agent.secrets.push(secret());
+  lost = '';
+  await click('Refresh');
+  await wait(`${badges}.includes('Active')&&${list('Secrets')}.innerText.includes('Current')`);
+  lost = 'after';
+  unreadable = true;
+  await click('Stop machine');
+  await click('Stop machine');
+  await wait(says('No answer arrived. Refresh, then look at the status.'));
+  assert(!await evaluate(look) && await evaluate(`${badges}.includes('Not known')&&!${badges}.includes('Active')&&!${list('Secrets')}.innerText.includes('Current')`));
+  await screenshots('machine-status-unknown');
+  unreadable = false;
+  await click('Refresh');
+  await wait(`${look}&&${badges}.includes('Stopped')`);
 
   lost = 'before';
   await click('Delete machine');
@@ -560,6 +625,12 @@ async function checkList({goto, wait, click, fill, evaluate, call, screenshots, 
   await screenshots('machine-list');
   await click('Next');
   await wait(`${rows}.children.length===${machines.length - 50}`);
+  // Somebody deletes the machine after which the next page starts, so the list starts again.
+  await click('Previous');
+  await wait(`${rows}.children.length===50`);
+  const [gone] = machines.splice(49, 1);
+  await click('Next');
+  await wait(`${rows}.children.length===50&&!${rows}.querySelector('a[href$="${gone.machine.id}"]')&&!${says('Invalid cursor')}&&!${says('Previous')}`);
 
   // The state starts again at the first page and stays while searching.
   const show = state => evaluate(`(()=>{const select=document.querySelector('#machine-state');select.value='${state}';select.dispatchEvent(new Event('change',{bubbles:true}));})()`);

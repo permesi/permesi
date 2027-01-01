@@ -9,6 +9,7 @@ use super::{
     lifecycle::MachineLifecycle,
     machine_error,
     permissions::{Changed, MachinePermissions, load},
+    reading::{Reading, UnknownStatus},
     secrets::{MachineNetworks, MachineSecrets},
     setup::MachineSetup,
 };
@@ -81,6 +82,7 @@ fn MachineView(
     let detail = RwSignal::new(detail);
     let registry = RwSignal::new(registry);
     let error = RwSignal::new(String::new());
+    let (pending, reads) = (RwSignal::new(false), RwSignal::new(0_u32));
     let read = Action::new_local(move |(): &()| {
         let paths = paths.get_value();
         let id = detail.with_untracked(|detail| detail.machine.id.clone());
@@ -93,16 +95,20 @@ fn MachineView(
                         registry.try_set(scopes);
                     }
                     detail.try_set(value);
+                    reads.try_update(|reads| *reads += 1);
                 }
                 Err(err) => {
                     error.try_set(machine_error(&err));
                 }
             }
+            pending.try_set(false);
         }
     });
     let reload = Callback::new(move |()| {
+        pending.set(true);
         read.dispatch(());
     });
+    let reading = Reading::new(detail, pending, reads, reload);
     on_page_return(move || reload.run(()));
     let name_dirty = RwSignal::new(false);
     let permissions_dirty = RwSignal::new(false);
@@ -116,21 +122,25 @@ fn MachineView(
             <EntityHeader icon=IconName::Machine>{move || detail.with(|detail| detail.machine.name.clone())}</EntityHeader>
             <dl class="mt-3">
                 <MetaItem icon=IconName::Identifier label="Machine ID"><CopyValue value=id label="machine ID" compact=true /></MetaItem>
-                <MetaItem icon=IconName::Info label="Status">{move || view! { <MachineStatus stopped=stopped.get() /> }}</MetaItem>
+                <MetaItem icon=IconName::Info label="Status">{move || if reading.uncertain() {
+                    view! { <UnknownStatus /> }.into_any()
+                } else {
+                    view! { <MachineStatus stopped=stopped.get() /> }.into_any()
+                }}</MetaItem>
                 <MetaItem icon=IconName::Clock label="Last used">{move || view! { <LastUsed at=detail.with(|detail| detail.machine.last_used_at.clone()) /> }}</MetaItem>
                 <MetaItem icon=IconName::Calendar label="Created"><DateTime value=created_at /></MetaItem>
             </dl>
             <div class="mt-4 space-y-3">
-                <button type="button" class=SECONDARY disabled=move || read.pending().get() on:click=move |_| reload.run(())><Icon name=IconName::Refresh size=icon_size::INLINE class="text-gray-400 dark:text-gray-500" />"Refresh"</button>
+                <button type="button" class=SECONDARY disabled=move || pending.get() on:click=move |_| reload.run(())><Icon name=IconName::Refresh size=icon_size::INLINE class="text-gray-400 dark:text-gray-500" />"Refresh"</button>
                 <FormError id="machine-error" error />
             </div>
         </div>
-        <MachineName paths detail dirty_out=name_dirty />
-        <MachinePermissions paths detail registry dirty_out=permissions_dirty reload />
-        <MachineSecrets paths detail stopped reload />
+        <MachineName paths reading dirty_out=name_dirty />
+        <MachinePermissions paths reading registry dirty_out=permissions_dirty />
+        <MachineSecrets paths reading stopped />
         <MachineNetworks detail />
         <MachineSetup application detail />
-        <MachineLifecycle paths detail stopped reload />
+        <MachineLifecycle paths reading stopped />
     </div> }
 }
 
@@ -138,9 +148,10 @@ fn MachineView(
 #[component]
 fn MachineName(
     paths: StoredValue<ApplicationPaths>,
-    detail: RwSignal<MachineDetail>,
+    reading: Reading,
     dirty_out: RwSignal<bool>,
 ) -> impl IntoView {
+    let detail = reading.detail;
     let present = Memo::new(move |_| detail.with(|detail| detail.machine.name.clone()));
     // What the draft started from.
     let seen = RwSignal::new(present.get_untracked());
@@ -187,6 +198,7 @@ fn MachineName(
         if blocked.get_untracked() {
             return;
         }
+        reading.begin();
         error.set(String::new());
         saved.set(false);
         save.dispatch(name.get_untracked().trim().to_owned());

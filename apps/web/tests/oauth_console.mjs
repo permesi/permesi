@@ -323,7 +323,7 @@ const server=http.createServer(async(req,res)=>{
    return send(201,{application,client,credential:input.client.client_type==='confidential'?{credential,client_secret:`pcs.${credential.id}.${'B'.repeat(43)}`,previous:null}:null});
   }
   if(p.startsWith(base)&&!application)return send(404,'');
-  const machine=await machineReply(req.method,url,input,base);if(machine)return send(...machine);
+  const machine=await machineReply(req.method,url,input,base);if(machine==='broken')return req.socket.destroy();if(machine)return send(...machine);
   if(p===base) {
    if(req.method==='GET')return send(200,application);
    if(req.method==='DELETE') {

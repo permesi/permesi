@@ -4,15 +4,12 @@
 //! client has too, which means that people can get it, needs a tick before it is added. The
 //! server checks the same and refuses without it; the list here only says it in time.
 
-use super::{LAST_TOKEN, machine_error, unanswered};
+use super::{LAST_TOKEN, has_code, machine_error, reading::Reading, unanswered};
 use crate::{
     app_lib::AppError,
     components::{Alert, AlertKind, Button, Icon, IconName, UnsavedChangesBanner, icon_size},
     features::{
-        machines::{
-            client,
-            types::{MachineDetail, MachineScopesRequest},
-        },
+        machines::{client, types::MachineScopesRequest},
         oauth::{
             client as oauth_client,
             model::{diff_scopes, scope_selection_matches},
@@ -106,7 +103,7 @@ impl Choice {
 
 /// Whether the server refused because somebody else changed the permissions meanwhile.
 fn outdated_list(error: &AppError) -> bool {
-    matches!(error, AppError::Http { status: 409, code: Some(code), .. } if code == "scopes_changed")
+    has_code(error, "scopes_changed")
 }
 
 /// The list of permissions with the tick for shared ones.
@@ -190,21 +187,36 @@ fn follow_reads(choice: Choice, present: Memo<Vec<String>>) -> Memo<bool> {
     outdated
 }
 
+/// Takes the demand to load the machine again away as soon as that happened. What still differs is
+/// said by [`Changed`]. The result marks an error as such a demand.
+fn clear_after_read(reading: Reading, error: RwSignal<String>) -> RwSignal<bool> {
+    let conflict = RwSignal::new(false);
+    Effect::new(move |_| {
+        reading.reads.track();
+        if conflict.get_untracked() {
+            conflict.set(false);
+            error.set(String::new());
+        }
+    });
+    conflict
+}
+
 /// Changes what a machine may do. Only adding needs a recent sign-in.
 #[component]
 pub(super) fn MachinePermissions(
     paths: StoredValue<ApplicationPaths>,
-    detail: RwSignal<MachineDetail>,
+    reading: Reading,
     registry: RwSignal<Vec<ScopeResponse>>,
     dirty_out: RwSignal<bool>,
-    reload: Callback<()>,
 ) -> impl IntoView {
+    let detail = reading.detail;
     let scopes = detail.with_untracked(|detail| detail.machine.scopes.clone());
     let choice = Choice {
         registry,
         ..Choice::new(Vec::new(), scopes)
     };
     let error = RwSignal::new(String::new());
+    let conflict = clear_after_read(reading, error);
     let saved = RwSignal::new(false);
     let confirmed = RwSignal::new(false);
     let reauth = RwSignal::new(false);
@@ -237,8 +249,9 @@ pub(super) fn MachinePermissions(
         Some(Err(err)) => {
             // Without an answer the change may have been made; after a conflict there is a newer list.
             if unanswered(&err) || outdated_list(&err) {
-                reload.run(());
+                reading.reload.run(());
             }
+            conflict.set(outdated_list(&err));
             error.set(machine_error(&err));
         }
         None => {}
@@ -251,6 +264,8 @@ pub(super) fn MachinePermissions(
         if blocked.get_untracked() {
             return;
         }
+        reading.begin();
+        conflict.set(false);
         error.set(String::new());
         saved.set(false);
         confirmed.set(false);

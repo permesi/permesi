@@ -3,15 +3,16 @@
 //! Stopping may be urgent, so the server never asks for the password before it. Starting does need a
 //! recent sign-in and gives no old secret back.
 
-use super::{LAST_TOKEN, LOOK, machine_error, unanswered};
+use super::{
+    LAST_TOKEN, machine_error,
+    reading::{LostAnswer, Place, Reading},
+    unanswered,
+};
 use crate::{
     app_lib::AppError,
     components::{Button, Icon, IconName, icon_size, ui::Dialog},
     features::{
-        machines::{
-            client,
-            types::{MachineDetail, PatchMachineRequest},
-        },
+        machines::{client, types::PatchMachineRequest},
         oauth::paths::ApplicationPaths,
     },
     routes::oauth::{
@@ -25,12 +26,10 @@ use leptos_router::{NavigateOptions, hooks::use_navigate};
 #[component]
 pub(super) fn MachineLifecycle(
     paths: StoredValue<ApplicationPaths>,
-    detail: RwSignal<MachineDetail>,
+    reading: Reading,
     stopped: Memo<bool>,
-    reload: Callback<()>,
 ) -> impl IntoView {
     let delete_open = RwSignal::new(false);
-    let notice = RwSignal::new(String::new());
     view! { <section class="min-w-0 space-y-4 rounded-lg border border-red-200 bg-white p-5 dark:border-red-900 dark:bg-gray-800" aria-labelledby="machine-end-heading">
         <h3 id="machine-end-heading" class="text-lg font-medium">"Stop or delete"</h3>
         <p class="text-sm text-gray-600 dark:text-gray-300">{move || if stopped.get() {
@@ -39,22 +38,21 @@ pub(super) fn MachineLifecycle(
             "Stop the machine if something looks wrong. You can start it again later."
         }}</p>
         <div class="flex flex-wrap gap-3">
-            <StopOrStart paths detail stopped reload notice />
+            <StopOrStart paths reading stopped />
             <button type="button" class=DESTRUCTIVE on:click=move |_| delete_open.set(true)><Icon name=IconName::Delete size=icon_size::INLINE />"Delete machine"</button>
         </div>
-        <FormError id="machine-end-error" error=notice />
-        <DeleteMachine paths detail open=delete_open reload notice />
+        <LostAnswer id="machine-end-error" reading place=Place::End />
+        <DeleteMachine paths reading open=delete_open />
     </section> }
 }
 
 #[component]
 fn StopOrStart(
     paths: StoredValue<ApplicationPaths>,
-    detail: RwSignal<MachineDetail>,
+    reading: Reading,
     stopped: Memo<bool>,
-    reload: Callback<()>,
-    notice: RwSignal<String>,
 ) -> impl IntoView {
+    let detail = reading.detail;
     let open = RwSignal::new(false);
     let reauth = RwSignal::new(false);
     let error = RwSignal::new(String::new());
@@ -72,7 +70,7 @@ fn StopOrStart(
             open.set(false);
             detail.update(|detail| detail.machine = machine);
             // Stopping ended the secrets too.
-            reload.run(());
+            reading.reload.run(());
         }
         Some(Err(err)) if needs_reauthentication(&err) => {
             open.set(false);
@@ -81,8 +79,7 @@ fn StopOrStart(
         // Close first: what the button does depends on the status that is read now.
         Some(Err(err)) if unanswered(&err) => {
             open.set(false);
-            notice.set(LOOK.to_owned());
-            reload.run(());
+            reading.lose(Place::End);
         }
         Some(Err(err)) => error.set(machine_error(&err)),
         None => {}
@@ -96,7 +93,7 @@ fn StopOrStart(
         }
     };
     view! {
-        <button type="button" class=SECONDARY on:click=move |_| { error.set(String::new()); notice.set(String::new()); open.set(true); }>{action}</button>
+        <button type="button" class=SECONDARY on:click=move |_| { error.set(String::new()); reading.begin(); open.set(true); }>{action}</button>
         <Dialog id="machine-status" title=action icon=IconName::Machine open busy>
             <p class="mb-4 text-sm">{move || if stopped.get() {
                 "The machine can get tokens again as soon as you create a new secret for it. Its old secrets stay ended.".to_owned()
@@ -121,11 +118,10 @@ fn StopOrStart(
 #[component]
 fn DeleteMachine(
     paths: StoredValue<ApplicationPaths>,
-    detail: RwSignal<MachineDetail>,
+    reading: Reading,
     open: RwSignal<bool>,
-    reload: Callback<()>,
-    notice: RwSignal<String>,
 ) -> impl IntoView {
+    let detail = reading.detail;
     let name = move || detail.with(|detail| detail.machine.name.clone());
     let typed = RwSignal::new(String::new());
     let error = RwSignal::new(String::new());
@@ -146,7 +142,7 @@ fn DeleteMachine(
     });
     Effect::new(move |_| {
         if open.get() {
-            notice.set(String::new());
+            reading.begin();
         } else {
             typed.set(String::new());
             error.set(String::new());
@@ -162,8 +158,7 @@ fn DeleteMachine(
         }
         Some(Err(err)) if unanswered(&err) => {
             open.set(false);
-            notice.set(LOOK.to_owned());
-            reload.run(());
+            reading.lose(Place::End);
         }
         Some(Err(err)) => error.set(machine_error(&err)),
         None => {}

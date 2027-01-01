@@ -113,6 +113,8 @@ spec:
 - **Never leave out `audiences`.** Envoy then checks none, and a token of any other application with a scope of the
   same name gets in.
 - **`authorization` is needed too.** Without it every valid token of the application may write.
+- All `scopes` of the list must be in the token. The ready text in the console asks for all permissions of that one
+  machine, so it refuses others that have fewer. List only what the route needs.
 - `principal_kind` keeps people out, who may have the same scope. Leave it out on a route for both.
 - `extractFrom` keeps tokens out of addresses, which end up in logs.
 - Remove `x-identity` from every request before anything else, with early header changes in the

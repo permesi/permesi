@@ -12,6 +12,7 @@ use super::{
     unanswered,
 };
 use crate::{
+    app_lib::AppError,
     components::{Button, CopyValue, IconName, ui::Dialog},
     features::{
         machines::{
@@ -51,6 +52,15 @@ async fn create_once(paths: &ApplicationPaths, request: &CreateMachineRequest, s
         }
         Err(err) if unanswered(&err) => {
             state.error.try_set("No answer arrived. Close this window and refresh the list before you try again: the machine may exist. If it does, open it and create a new secret.".to_owned());
+        }
+        // The other conflicts have a code. This one can also be the same request, sent twice by the
+        // browser after its connection broke.
+        Err(AppError::Http {
+            status: 409,
+            code: None,
+            ..
+        }) => {
+            state.error.try_set("A machine with this name exists. If you just added it and saw no secret, open it and create a new secret. Otherwise choose another name.".to_owned());
         }
         Err(err) => {
             if needs_shared_tick(&err)

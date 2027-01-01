@@ -6,7 +6,8 @@
 //! in the open dialog. It is never part of an action result; closing and leaving for another site drop it.
 
 use super::{
-    LAST_TOKEN, LOOK, LastUsed, machine_error,
+    LAST_TOKEN, LastUsed, machine_error,
+    reading::{LostAnswer, Place, Reading, UnknownStatus},
     reveal::{Guard, SecretHeading, SecretNotes, SecretValue},
     unanswered,
 };
@@ -57,10 +58,10 @@ fn short(id: &str) -> String {
 #[component]
 pub(super) fn MachineSecrets(
     paths: StoredValue<ApplicationPaths>,
-    detail: RwSignal<MachineDetail>,
+    reading: Reading,
     stopped: Memo<bool>,
-    reload: Callback<()>,
 ) -> impl IntoView {
+    let (detail, reload) = (reading.detail, reading.reload);
     let new_open = RwSignal::new(false);
     let ending = RwSignal::new(None::<String>);
     let end_open = RwSignal::new(false);
@@ -82,7 +83,6 @@ pub(super) fn MachineSecrets(
     let working =
         move || split.with(|(open, _)| open.iter().filter(|secret| state(secret).works()).count());
     let heading = NodeRef::<leptos::html::H3>::new();
-    let error = RwSignal::new(String::new());
     view! { <section class=format!("space-y-4 {CARD}") aria-labelledby="machine-secrets-heading">
         <h3 id="machine-secrets-heading" node_ref=heading tabindex="-1" class="text-lg outline-none font-medium">"Secrets"</h3>
         <p class="text-sm text-gray-500 dark:text-gray-400">"The machine signs in with its ID and a secret. A secret is shown once. It works until you end it, or until its time is over after you create a new one."</p>
@@ -95,14 +95,14 @@ pub(super) fn MachineSecrets(
         </Show>
         {move || split.with(|(open, _)| !open.is_empty()).then(|| view! {
             <ul aria-label="Secrets" class="divide-y divide-gray-200 dark:divide-gray-700">
-                {split.with(|(open, _)| open.clone()).into_iter().map(|secret| view! { <SecretRow secret end=Some(end) /> }).collect_view()}
+                {split.with(|(open, _)| open.clone()).into_iter().map(|secret| view! { <SecretRow secret end=Some(end) reading /> }).collect_view()}
             </ul>
         })}
-        <FormError id="machine-secrets-error" error />
-        <Button disabled=stopped on_click=move |_| new_open.set(true)>"Create a new secret"</Button>
+        <LostAnswer id="machine-secrets-error" reading place=Place::Secrets />
+        <Button disabled=stopped on_click=move |_| { reading.begin(); new_open.set(true); }>"Create a new secret"</Button>
         <Show when=move || stopped.get()><p class="text-sm text-gray-600 dark:text-gray-300">"Start the machine before you create a secret."</p></Show>
         <Show when=move || { working() > 1 }>
-            <p class="text-sm text-gray-600 dark:text-gray-300">"Two secrets can work at the same time. End the old one when the machine uses the new one, or wait until its time is over."</p>
+            <p class="text-sm text-gray-600 dark:text-gray-300">"Two secrets can work at the same time. To tell them apart, look at when each was created and last used. End the old one when the machine uses the new one, or wait until its time is over. If nobody saved the new one, end the new one and create another."</p>
         </Show>
         {move || {
             let over = split.with(|(_, over)| over.clone());
@@ -110,19 +110,23 @@ pub(super) fn MachineSecrets(
                 <details class="rounded-lg border border-gray-200 dark:border-gray-700">
                     <summary class="cursor-pointer rounded-lg px-4 py-3 text-sm font-medium hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-blue-500 dark:hover:bg-gray-700">{format!("Ended secrets ({})", over.len())}</summary>
                     <ul aria-label="Ended secrets" class="divide-y divide-gray-200 border-t border-gray-200 px-4 dark:divide-gray-700 dark:border-gray-700">
-                        {over.into_iter().map(|secret| view! { <SecretRow secret end=None /> }).collect_view()}
+                        {over.into_iter().map(|secret| view! { <SecretRow secret end=None reading /> }).collect_view()}
                     </ul>
                 </details>
             })
         }}
         <NewSecretDialog paths detail open=new_open reload />
-        <EndSecretDialog paths detail open=end_open ending reload heading notice=error />
+        <EndSecretDialog paths reading open=end_open ending heading />
     </section> }
 }
 
 /// One secret, with a button for one that nobody ended.
 #[component]
-fn SecretRow(secret: MachineSecret, end: Option<Callback<String>>) -> impl IntoView {
+fn SecretRow(
+    secret: MachineSecret,
+    end: Option<Callback<String>>,
+    reading: Reading,
+) -> impl IntoView {
     let state = state(&secret);
     let tone = match state {
         SecretState::Current => StatusTone::Positive,
@@ -137,7 +141,11 @@ fn SecretRow(secret: MachineSecret, end: Option<Callback<String>>) -> impl IntoV
         SecretState::Ended => (IconName::Ban, "Ended"),
     };
     view! { <li class="min-w-0 space-y-3 py-4">
-        <StatusBadge tone label=state.label() />
+        {move || if reading.uncertain() && state != SecretState::Ended {
+            view! { <UnknownStatus /> }.into_any()
+        } else {
+            view! { <StatusBadge tone label=state.label() /> }.into_any()
+        }}
         <dl>
             <MetaItem icon=IconName::Identifier label="Secret ID"><CopyValue value=secret.id label="secret ID" compact=true /></MetaItem>
             <MetaItem icon=IconName::Calendar label="Created"><DateTime value=secret.created_at /></MetaItem>
@@ -284,18 +292,17 @@ fn NewSecret(value: IssuedMachineSecret, guard: Guard) -> impl IntoView {
 #[component]
 fn EndSecretDialog(
     paths: StoredValue<ApplicationPaths>,
-    detail: RwSignal<MachineDetail>,
+    reading: Reading,
     open: RwSignal<bool>,
     ending: RwSignal<Option<String>>,
-    reload: Callback<()>,
     heading: NodeRef<leptos::html::H3>,
-    notice: RwSignal<String>,
 ) -> impl IntoView {
+    let detail = reading.detail;
     let error = RwSignal::new(String::new());
     Effect::new(move |_| {
         if open.get() {
             error.set(String::new());
-            notice.set(String::new());
+            reading.begin();
         }
     });
     let end = Action::new_local(move |secret: &String| {
@@ -319,7 +326,8 @@ fn EndSecretDialog(
                 Ok(()) => close(),
                 Err(err) if unanswered(&err) => {
                     close();
-                    notice.set(LOOK.to_owned());
+                    reading.lose(Place::Secrets);
+                    return;
                 }
                 // Somebody else ended or deleted it: the page shows what is left.
                 Err(AppError::Http { status: 404, .. }) => {
@@ -327,7 +335,7 @@ fn EndSecretDialog(
                 }
                 Err(err) => error.set(machine_error(&err)),
             }
-            reload.run(());
+            reading.reload.run(());
         }
     });
     let busy = end.pending();
