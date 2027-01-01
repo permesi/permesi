@@ -102,6 +102,7 @@ fn bootstrap_failure_location(stderr: &[u8]) -> Option<String> {
             "bootstrap_ownership.sql",
             "instance.sql",
             "partitioning.sql",
+            "preflight.sql",
             "verify_permesi.sql",
         ]
         .contains(&name)
@@ -591,6 +592,10 @@ pub(crate) fn fixture_request(
         (
             "partitioning.sql",
             include_str!("../../../db/sql/partitioning.sql"),
+        ),
+        (
+            "preflight.sql",
+            include_str!("../../../db/sql/preflight.sql"),
         ),
         (
             "verify_permesi.sql",

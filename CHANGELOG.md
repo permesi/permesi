@@ -35,9 +35,10 @@ What changed
 - A sign-in to an application could fail with 503 when the same person signed in with a password at that moment. A NUL
   character in `redirect_uri` is answered with 400 instead of 503.
 - Genesis refuses an empty `--tls-pem-bundle` at the start and names the setting.
-- `db/sql/00_init.sql` is for new installations. It now refuses the database of an older or newer release before it
-  changes anything, and names the upgrade. Until now it upgraded an older one without checking whether Permesi was still
-  connected. If a script of yours runs it at every start, run `upgrade_permesi.sql` before it when you update.
+- `db/sql/00_init.sql` is for new installations. It now checks the databases of Permesi and Genesis first. If one is of an
+  older or newer release, it stops before it changes anything, and names the upgrade. Until now it upgraded an older one
+  without checking whether the services were still connected. If a script of yours runs it at every start, run
+  `upgrade_permesi.sql` and `upgrade_genesis.sql` before it when you update.
 - The upgrade scripts say whether a database is too old, newer than the script, or unknown.
 - **The example files for the OpenBao Agent start with OpenBao 2.7.4.** If you copied `contrib/openbao-agent/*.hcl`, write
   `reload = true` without quotes, and remove the line `cache {}`: with it, the Agent can hand out a database login that was

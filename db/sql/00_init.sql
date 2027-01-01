@@ -3,6 +3,9 @@
 -- Start as the cluster administrator; apply application SQL as separately
 -- authenticated database owners.
 --
+-- Run it once at a time on a server, also for different instances: two at the same moment can
+-- disturb each other, and one of them fails. Running it again repairs that.
+--
 -- `-v instance=<name>` creates a further instance beside an existing one; see instance.sql.
 --
 -- `CREATE DATABASE` can't run inside a transaction block, so we use `psql`'s `\gexec` to
@@ -24,57 +27,23 @@ END $$;
 -- Guard against concurrent init runs (entrypoint + `just postgres`).
 SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtext('permesi-initdb')::bigint);
 
--- Check an existing database before bootstrap changes cluster roles or either
--- service database. Only inspect catalogs, never execute owner-defined code.
-SELECT EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname=:'permesi_db') AS inspect_permesi \gset
+-- Check both databases before bootstrap changes cluster roles or either of them, so that a refusal
+-- leaves everything as it was. Without a database there is nothing to check.
+SELECT EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname=:'permesi_db') AS inspect_permesi,
+    EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname=:'genesis_db') AS inspect_genesis \gset
 \if :inspect_permesi
 \connect :permesi_db :bootstrap_admin
-SET search_path = pg_catalog, pg_temp;
--- 02_permesi.sql refuses some of this as well, but only after ownership and grants were changed.
-BEGIN;
-SET LOCAL lock_timeout = '10s';
-DO $$
-DECLARE
-    -- The revision that 02_permesi.sql in this directory brings.
-    target CONSTANT INTEGER := 11;
-    revisions oid := to_regclass('public.schema_revisions');
-    found INTEGER;
-BEGIN
-    IF to_regclass('public.users') IS NOT NULL AND to_regclass('public.application_users') IS NULL THEN
-        RAISE EXCEPTION 'This database belongs to Permesi 0.6 or older: 0.7.0 starts with a new, empty database';
-    END IF;
-    IF revisions IS NOT NULL THEN
-        -- The owner of the table could have code of its own run by whoever reads it: through a view,
-        -- or through the expression of an index or of statistics, which the planner evaluates. So
-        -- read only a plain table, and lock it first, so that none of that is added in between.
-        IF (SELECT relkind FROM pg_class WHERE oid = revisions) = 'r' THEN
-            LOCK TABLE ONLY public.schema_revisions IN SHARE ROW EXCLUSIVE MODE;
-            revisions := to_regclass('public.schema_revisions');
-        END IF;
-        IF NOT EXISTS (SELECT FROM pg_class AS c JOIN pg_attribute AS a ON a.attrelid = c.oid
-                WHERE c.oid = revisions AND c.relkind = 'r'
-                    AND NOT c.relrowsecurity AND NOT c.relhasrules AND NOT c.relhassubclass
-                    AND a.attname = 'revision' AND a.atttypid = 'int4'::regtype AND a.attgenerated = '')
-            OR EXISTS (SELECT FROM pg_index WHERE indrelid = revisions AND (indexprs IS NOT NULL OR indpred IS NOT NULL))
-            OR EXISTS (SELECT FROM pg_statistic_ext WHERE stxrelid = revisions) THEN
-            RAISE EXCEPTION 'The table schema_revisions of this database is not the one of Permesi';
-        END IF;
-        SELECT max(revision) INTO found FROM ONLY public.schema_revisions;
-    END IF;
-    IF found IS NULL AND to_regclass('public.users') IS NOT NULL THEN
-        RAISE EXCEPTION 'The schema of this database is unknown: it has the tables of Permesi but no revision';
-    END IF;
-    IF found < target THEN
-        RAISE EXCEPTION 'This database has schema revision %, older than %: stop Permesi and upgrade it with upgrade_permesi.sql, nothing was changed', found, target;
-    ELSIF found > target THEN
-        RAISE EXCEPTION 'This database has schema revision %, newer than %: use the SQL of the release that made it, nothing was changed', found, target;
-    END IF;
-END $$;
-COMMIT;
+SELECT pg_catalog.set_config('permesi_bootstrap.service', 'permesi', false) \g /dev/null
+\ir preflight.sql
+\endif
+\if :inspect_genesis
+\connect :genesis_db :bootstrap_admin
+SELECT pg_catalog.set_config('permesi_bootstrap.service', 'genesis', false) \g /dev/null
+\ir preflight.sql
+\endif
 \connect postgres :bootstrap_admin
 SET search_path = pg_catalog, pg_temp;
 SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtext('permesi-initdb')::bigint);
-\endif
 
 -- A reconnect forgets the setting the blocks below read the instance name from.
 SELECT pg_catalog.set_config('permesi_bootstrap.instance', :'instance', false) \g /dev/null

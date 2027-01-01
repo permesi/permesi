@@ -44,7 +44,7 @@ const OWNER: &str = "openbao_permesi";
 
 /// The rows of every table that holds any, without their order.
 const CONTENT: &str = "
-SELECT string_agg(concat_ws(' ', relname, rows), E'\n' ORDER BY relname) FILTER (WHERE rows <> '-')
+SELECT coalesce(string_agg(concat_ws(' ', relname, rows), E'\n' ORDER BY relname) FILTER (WHERE rows <> '-'), '')
 FROM pg_class, LATERAL (SELECT (xpath('/row/rows/text()', query_to_xml(format(
     'SELECT coalesce(md5(string_agg(entry::text, '','' ORDER BY entry::text)), ''-'') AS rows
      FROM (SELECT to_jsonb(stored) AS entry FROM %I AS stored) AS stored',
@@ -158,7 +158,7 @@ async fn a_database_of_0_6_is_refused_and_left_unchanged() -> Result<()> {
     ensure!(status == 3 && messages.contains(reason), "{messages}");
     let bootstrap = postgres.bootstrap().await;
     ensure!(
-        bootstrap.is_err_and(|error| error.to_string().contains("00_init.sql")),
+        bootstrap.is_err_and(|error| error.to_string().contains("preflight.sql")),
         "the bootstrap must stop before it changes roles or ownership"
     );
 
@@ -173,6 +173,7 @@ async fn a_database_of_0_6_is_refused_and_left_unchanged() -> Result<()> {
 struct Installed {
     permesi: Vec<String>,
     genesis: Vec<String>,
+    cluster: Vec<String>,
 }
 
 /// The tests share one new installation.
@@ -191,6 +192,7 @@ async fn installed() -> Result<&'static Installed> {
             assert!(permesi.len() > 1000, "the comparison sees the schema");
             Ok(Installed {
                 permesi,
+                cluster: sqlx::query_scalar(CLUSTER).fetch_all(&mut genesis).await?,
                 genesis: without_days(definitions(&mut genesis).await?),
             })
         })
@@ -364,7 +366,11 @@ async fn upgrade_and_serve(release: Release) -> Result<()> {
         .execute(&mut admin)
         .await?;
     refused(&ctx.postgres, "is newer than this script").await?;
-    bootstrap_refused(&ctx.postgres, "schema revision 1000, newer than").await?;
+    bootstrap_refused(
+        &ctx.postgres,
+        "permesi has schema revision 1000, newer than",
+    )
+    .await?;
     let (status, messages) = ctx
         .postgres
         .run_script("02_permesi.sql", "permesi", OWNER, &owner_password)
@@ -395,35 +401,52 @@ async fn bootstrap_refused(postgres: &PostgresContainer, reason: &str) -> Result
 
 /// The roles and databases of the server, which the bootstrap changes first.
 const CLUSTER: &str = "
-SELECT concat_ws(' ', rolname, rolsuper, rolcreaterole, rolcanlogin, rolpassword) FROM pg_authid
-UNION ALL SELECT concat_ws(' ', setdatabase, setrole::regrole, setconfig) FROM pg_db_role_setting
-UNION ALL SELECT concat_ws(' ', roleid::regrole, member::regrole, admin_option, inherit_option, set_option) FROM pg_auth_members
-UNION ALL SELECT concat_ws(' ', datname, datdba::regrole, datconnlimit, datacl) FROM pg_database ORDER BY 1";
+SELECT concat_ws(' ', 'role', rolname, rolsuper, rolcreaterole, rolcreatedb, rolinherit, rolcanlogin,
+    rolreplication, rolbypassrls, rolconnlimit) AS fact FROM pg_roles
+UNION ALL SELECT concat_ws(' ', 'setting', datname, setrole::regrole, setconfig)
+    FROM pg_db_role_setting LEFT JOIN pg_database ON pg_database.oid = setdatabase
+UNION ALL SELECT concat_ws(' ', 'member', roleid::regrole, member::regrole, grantor::regrole, admin_option,
+    inherit_option, set_option) FROM pg_auth_members
+UNION ALL SELECT concat_ws(' ', 'database', datname, datdba::regrole, datconnlimit, datacl) FROM pg_database
+ORDER BY fact";
 
-/// The bootstrap is not the upgrade. It stops before it changes roles or either database, and runs
-/// nothing that the owner of the tables could have left for an administrator.
-#[tokio::test]
-async fn bootstrap_refuses_an_older_database_and_names_the_upgrade() -> Result<()> {
-    let network = TestNetwork::new("permesi-older");
-    let postgres = used(
-        network.name(),
-        releases::oldest()?,
-        "https://issuer.example",
-    )
-    .await?;
-    let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
-    // Something that the bootstrap would set right.
-    sqlx::raw_sql(
-        "ALTER DATABASE permesi CONNECTION LIMIT 7; GRANT CONNECT ON DATABASE permesi TO PUBLIC",
-    )
-    .execute(&mut admin)
-    .await?;
-    let before = rows::Stored::now(&mut admin).await?;
-    let schema = definitions(&mut admin).await?;
-    let cluster: Vec<String> = sqlx::query_scalar(CLUSTER).fetch_all(&mut admin).await?;
+/// What a refusal of the bootstrap has to leave alone: both databases, the roles and their passwords.
+#[derive(Debug, PartialEq)]
+struct Everything {
+    cluster: Vec<String>,
+    passwords: Vec<String>,
+    permesi: (Vec<String>, String),
+    genesis: (Vec<String>, String),
+}
 
-    bootstrap_refused(&postgres, "upgrade it with upgrade_permesi.sql").await?;
+impl Everything {
+    async fn now(permesi: &mut PgConnection, genesis: &mut PgConnection) -> Result<Self> {
+        Ok(Self {
+            cluster: sqlx::query_scalar(CLUSTER).fetch_all(&mut *permesi).await?,
+            passwords: sqlx::query_scalar(
+                "SELECT concat_ws(' ', rolname, rolpassword) FROM pg_authid ORDER BY 1",
+            )
+            .fetch_all(&mut *permesi)
+            .await?,
+            permesi: (
+                definitions(permesi).await?,
+                sqlx::query_scalar(CONTENT).fetch_one(permesi).await?,
+            ),
+            genesis: (
+                definitions(genesis).await?,
+                sqlx::query_scalar(CONTENT).fetch_one(genesis).await?,
+            ),
+        })
+    }
+}
 
+/// The owner of the tables could leave code for an administrator who reads the revision. The
+/// bootstrap has to stop without running it, whichever database it is in.
+async fn traps_stop_the_bootstrap(
+    postgres: &PostgresContainer,
+    admin: &mut PgConnection,
+    service: &str,
+) -> Result<()> {
     for (trap, undo) in [
         (
             "ALTER TABLE schema_revisions RENAME TO kept;
@@ -446,35 +469,133 @@ async fn bootstrap_refuses_an_older_database_and_names_the_upgrade() -> Result<(
                  AS 'BEGIN RAISE EXCEPTION ''the code of the owner ran''; END'"
         );
         sqlx::raw_sql(sqlx::AssertSqlSafe(trap))
-            .execute(&mut admin)
+            .execute(&mut *admin)
             .await?;
-        bootstrap_refused(&postgres, "is not the one of Permesi").await?;
+        bootstrap_refused(postgres, &format!("is not the one of {service}")).await?;
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("{undo}; DROP FUNCTION trap")))
-            .execute(&mut admin)
+            .execute(&mut *admin)
             .await?;
     }
-    sqlx::raw_sql("ALTER TABLE schema_revisions RENAME TO kept")
-        .execute(&mut admin)
+    sqlx::raw_sql("CREATE TABLE kept AS TABLE schema_revisions; DELETE FROM schema_revisions")
+        .execute(&mut *admin)
         .await?;
-    bootstrap_refused(&postgres, "schema of this database is unknown").await?;
-    sqlx::raw_sql("ALTER TABLE kept RENAME TO schema_revisions")
-        .execute(&mut admin)
+    bootstrap_refused(postgres, "schema of this database is unknown").await?;
+    sqlx::raw_sql("INSERT INTO schema_revisions TABLE kept; DROP TABLE kept")
+        .execute(&mut *admin)
         .await?;
+    Ok(())
+}
 
-    let after: Vec<String> = sqlx::query_scalar(CLUSTER).fetch_all(&mut admin).await?;
-    assert_eq!(after, cluster, "a refusal changed roles or databases");
-    assert_eq!(definitions(&mut admin).await?, schema);
-    before.unchanged(&mut admin).await?;
+/// The bootstrap is not the upgrade. It checks both databases before it changes roles or either of
+/// them, and runs nothing that the owner of the tables could have left for an administrator.
+#[tokio::test]
+async fn bootstrap_refuses_a_database_of_another_release_and_names_the_upgrade() -> Result<()> {
+    let network = TestNetwork::new("permesi-older");
+    let postgres = used(
+        network.name(),
+        releases::oldest()?,
+        "https://issuer.example",
+    )
+    .await?;
+    let mut permesi = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
+    let mut genesis = PgConnection::connect(&postgres.admin_dsn_for_db("genesis")).await?;
+    sqlx::raw_sql(GENESIS_USED).execute(&mut genesis).await?;
+    // Something in both that the bootstrap would set right.
+    sqlx::raw_sql(
+        "ALTER DATABASE permesi CONNECTION LIMIT 7; GRANT CONNECT ON DATABASE permesi TO PUBLIC;
+         ALTER DATABASE genesis CONNECTION LIMIT 7; GRANT CONNECT ON DATABASE genesis TO PUBLIC",
+    )
+    .execute(&mut permesi)
+    .await?;
+    let rows = rows::Stored::now(&mut permesi).await?;
+    let (permesi_password, genesis_password) = postgres.bootstrap_owner_passwords();
 
-    // After the upgrade it runs again, as often as somebody likes.
-    let (status, messages) = postgres
-        .upgrade_permesi(OWNER, postgres.bootstrap_owner_passwords().0)
-        .await?;
+    // Both are of 0.7.0. It names the one of Permesi first.
+    let before = Everything::now(&mut permesi, &mut genesis).await?;
+    bootstrap_refused(&postgres, "upgrade it with upgrade_permesi.sql").await?;
+    traps_stop_the_bootstrap(&postgres, &mut permesi, "Permesi").await?;
+    assert_eq!(Everything::now(&mut permesi, &mut genesis).await?, before);
+
+    // Only the one of Genesis is left.
+    let (status, messages) = postgres.upgrade_permesi(OWNER, permesi_password).await?;
     ensure!(status == 0, "{messages}");
+    let before = Everything::now(&mut permesi, &mut genesis).await?;
+    bootstrap_refused(&postgres, "upgrade it with upgrade_genesis.sql").await?;
+    assert_eq!(Everything::now(&mut permesi, &mut genesis).await?, before);
+
+    let (status, messages) =
+        upgrade_genesis(&postgres, "genesis", GENESIS_OWNER, genesis_password).await?;
+    ensure!(status == 0, "{messages}");
+    sqlx::raw_sql("INSERT INTO schema_revisions (revision) VALUES (1000)")
+        .execute(&mut genesis)
+        .await?;
+    let before = Everything::now(&mut permesi, &mut genesis).await?;
+    bootstrap_refused(&postgres, "genesis has schema revision 1000, newer than").await?;
+    traps_stop_the_bootstrap(&postgres, &mut genesis, "Genesis").await?;
+    assert_eq!(Everything::now(&mut permesi, &mut genesis).await?, before);
+    sqlx::raw_sql("DELETE FROM schema_revisions WHERE revision = 1000")
+        .execute(&mut genesis)
+        .await?;
+
+    // After both upgrades it runs again, as often as somebody likes, and sets right what it should.
     postgres.bootstrap().await?;
     postgres.bootstrap().await?;
-    assert_eq!(definitions(&mut admin).await?, installed().await?.permesi);
-    before.unchanged(&mut admin).await?;
+    let expected = installed().await?;
+    assert_eq!(definitions(&mut permesi).await?, expected.permesi);
+    let cluster: Vec<String> = sqlx::query_scalar(CLUSTER).fetch_all(&mut permesi).await?;
+    assert_eq!(cluster, expected.cluster);
+    rows.unchanged(&mut permesi).await?;
+    further_instance_is_checked_by_itself(&postgres).await
+}
+
+/// A further instance is installed beside the first one. Only its own databases can stop it.
+async fn further_instance_is_checked_by_itself(postgres: &PostgresContainer) -> Result<()> {
+    postgres.bootstrap_instance("shop").await?;
+    let mut permesi = PgConnection::connect(&postgres.admin_dsn_for_db("shop_permesi")).await?;
+    let mut genesis = PgConnection::connect(&postgres.admin_dsn_for_db("shop_genesis")).await?;
+    sqlx::raw_sql(
+        "ALTER DATABASE shop_genesis CONNECTION LIMIT 7;
+         INSERT INTO schema_revisions (revision) VALUES (1000)",
+    )
+    .execute(&mut genesis)
+    .await?;
+    let before = Everything::now(&mut permesi, &mut genesis).await?;
+    let refused = postgres.bootstrap_instance("shop").await;
+    ensure!(
+        refused.is_err_and(|error| error.to_string().contains("preflight.sql")),
+        "a newer Genesis must stop the bootstrap of its instance"
+    );
+    assert_eq!(Everything::now(&mut permesi, &mut genesis).await?, before);
+    postgres.bootstrap().await?;
+    sqlx::raw_sql("DELETE FROM schema_revisions WHERE revision = 1000")
+        .execute(&mut genesis)
+        .await?;
+    postgres.bootstrap_instance("shop").await
+}
+
+/// A first installation that stopped leaves roles and databases without tables, in either database.
+#[tokio::test]
+async fn bootstrap_finishes_an_interrupted_installation() -> Result<()> {
+    let network = TestNetwork::new("permesi-interrupted");
+    let postgres = started(network.name(), PostgresConfig::new()).await?;
+    let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db("postgres")).await?;
+    postgres.bootstrap().await?;
+    for empty in ["genesis", "permesi"] {
+        for statement in [
+            format!("DROP DATABASE {empty} WITH (FORCE)"),
+            format!("CREATE DATABASE {empty} OWNER openbao_{empty}"),
+        ] {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(statement))
+                .execute(&mut admin)
+                .await?;
+        }
+        postgres.bootstrap().await?;
+    }
+    let expected = installed().await?;
+    let mut permesi = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
+    assert_eq!(definitions(&mut permesi).await?, expected.permesi);
+    let cluster: Vec<String> = sqlx::query_scalar(CLUSTER).fetch_all(&mut admin).await?;
+    assert_eq!(cluster, expected.cluster);
     Ok(())
 }
 
