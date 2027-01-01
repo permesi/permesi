@@ -4,6 +4,37 @@ Releases before 0.7.0 are described on the [releases page](https://github.com/pe
 
 ## Unreleased
 
+**Apply the SQL before starting the new Permesi.** Stop every replica and run `db/sql/upgrade_permesi.sql` as
+`openbao_permesi`. Permesi needs revision 12 to start. **You can come from any release since 0.7.0** and skip the ones in
+between. Genesis needs SQL only if you come from 0.7.0 or 0.7.1: run `db/sql/upgrade_genesis.sql` as well.
+[Upgrading the database](SETUP.md#upgrading-the-database) has the steps, and
+[this table](docs/upgrade-by-version.md) says what else your version needs.
+
+Update Genesis, Permesi and the web app together. No new option has to be set. If you use the packages and have a drop-in
+for a unit, read [the units for systemd](SETUP.md#the-units-for-systemd) first.
+
+What changed
+
+- **An application can ask for a new sign-in** before something important, with `prompt=login` or `max_age` in its
+  `/authorize` request. The sign-in page names the application and the reason, and has a way back. **The application must
+  check `auth_time` in the new ID token,** as the [guide](docs/step-up.md) shows. Let it ask only after every replica is
+  new. Sessions from before the upgrade ask once more.
+- **`auth_time` in the ID token now says when the person proved who they are.** Until now it could be the later time of the
+  session. It is missing if Permesi doesn't know it: after a sign-in with a provider alone, and for sessions from before
+  the upgrade.
+- Who signs in again in a browser ends the session that this browser had, also one of another account. Other browsers
+  stay signed in. The old session stayed until its expiry before. Its record under "Sign-in activity" can be missing if
+  the other account is busy for more than ten seconds, if many such records wait, or if the server stops at that moment.
+- Sign-ins, signups, deletions of accounts, changes of providers and the daily cleanup could wait for each other until one
+  of them failed. They now go in one order, and the cleanup leaves what is in use to its next run.
+- Permesi and Genesis can listen on one address, with `PERMESI_LISTEN_ADDR` and `GENESIS_LISTEN_ADDR`.
+  [Use loopback](SETUP.md#listen-address) if the proxy runs on the same server.
+- The systemd units allow the services only what they need, and wait for the OpenBao Agent. After a wrong setting a
+  service ends with the status 2 and stays stopped. After any other failure it starts again for as long as it takes.
+- In the examples each OpenBao Agent has a [user of its own](openbao/contrib/opentofu/README.md#move-an-agent-to-a-user-of-its-own),
+  and its certificate can [renew itself](openbao/contrib/opentofu/README.md#renew-the-bootstrap-certificate). Agents that
+  you set up earlier keep running as they are.
+- The guide says how to [revoke the root token](SETUP.md#revoke-the-root-token) of OpenBao and how to get a new one.
 - **Permesi and Genesis leave a PostgreSQL server that only reads.** After a cluster changed its leader, they could keep
   connections to the old one, and every change failed until somebody restarted them. Now they close such a connection
   and connect again until they reach a server that takes changes. Meanwhile `/ready` answers `503`, and the log says
