@@ -54,8 +54,8 @@ Separate disposable trials used the same schema and policies but a native
 `/run/NAME/agent.sock`, verified HTTPS upstream, test PKI and fresh TLS
 connections to `/health`. Each split pair had independent auto-auth. AppRole
 used separate single-use wrapped inputs delivered at launch, not the production
-issuer loop. Cert used the service DNS SAN and bootstrap role, with the
-quoted `reload` corrected and no file sink. Agent alone used the example
+issuer loop. Cert used the service DNS SAN and bootstrap role, with
+`reload = true` and no file sink. Agent alone used the example
 cache for cert; the split setup and both AppRole setups omitted it.
 
 | Observation | Agent alone | Proxy + template Agent |
@@ -112,7 +112,7 @@ boot, sustained workload, live cluster or production issuer was tested.
 ## Before changing the default
 
 1. In `contrib/openbao-agent` and `contrib/systemd`, split the HCL and units,
-   package both, correct the cert boolean and remove unused token sinks.
+   package both and remove unused token sinks.
    Preserve socket and bundle paths. Test cold boot, independent restarts,
    directory lifetime, readiness and rollback under systemd for both services.
 2. In `SETUP.md` and `openbao/`, document two logins, bootstrap rotation and

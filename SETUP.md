@@ -519,8 +519,7 @@ Run the agent as a long-lived service so it can renew tokens and rotate certific
 bao agent -config=/etc/openbao/agent.hcl
 ```
 
-On 2.7.4 use the boolean `reload = true` in the cert method, not the quoted
-string in the sample files. Keep the single Agent by default. For a trial on a
+Keep the single Agent by default. For a trial on a
 plain server see [optional Proxy with a template Agent](openbao/README.md#optional-proxy-on-a-systemd-server).
 
 ### Initialize admission authority

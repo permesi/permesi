@@ -359,8 +359,8 @@ explains what was tested in Podman, not on a booted systemd host.
    listener. Two listeners must never own the same path.
 2. Split your local `/etc/openbao/NAME.hcl` as follows. In both files keep
    `vault` with verified HTTPS and `auto_auth` with the service's bootstrap
-   cert, key, CA and `NAME-agent` role. Set `reload = true` (no quotes) in
-   `method "cert"`'s `config`. Remove any file sink; neither process needs one.
+   cert, key, CA and `NAME-agent` role. Keep `reload = true` in the cert
+   method. Remove any file sink; neither process needs one.
    Keep bootstrap keys private to the helpers.
 
    | File | Other blocks to keep |
@@ -410,8 +410,8 @@ explains what was tested in Podman, not on a booted systemd host.
    one per process. Never share a single-use wrapper.
 
 To roll back, stop the application and both helpers, disable the Proxy unit,
-remove its application drop-in and restore the single-Agent files with the
-boolean `reload` correction. Reload systemd, start the Agent, repeat the
+remove its application drop-in and restore the single-Agent files.
+Reload systemd, start the Agent, repeat the
 readiness checks and start the service.
 
 ## Agent tokens and database leases

@@ -14,7 +14,7 @@ auto_auth {
       ca_cert     = "/etc/permesi/bootstrap/ca_cert.pem"
       client_cert = "/etc/permesi/bootstrap/cert_file.pem"
       client_key  = "/etc/permesi/bootstrap/key_file.pem"
-      reload      = "true"
+      reload      = true
     }
   }
 }

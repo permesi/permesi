@@ -14,7 +14,7 @@ auto_auth {
       ca_cert     = "/etc/genesis/bootstrap/ca_cert.pem"
       client_cert = "/etc/genesis/bootstrap/cert_file.pem"
       client_key  = "/etc/genesis/bootstrap/key_file.pem"
-      reload      = "true"
+      reload      = true
     }
   }
 

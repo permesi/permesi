@@ -249,8 +249,8 @@ user with the service's group. The owner and group can connect to the socket
 group. The service units in `contrib/systemd` do not declare `RuntimeDirectory`.
 
 Keep the bootstrap pair on protected persistent storage and replace it as a
-matched pair before expiry. In the local copies use `reload = true` under
-`method "cert"`: 2.7.4 rejects the quoted string in the examples. This rereads
+matched pair before expiry. In the examples, `reload = true` under
+`method "cert"` rereads
 the pair at the next login, not on every request. Restart the helper to use it
 immediately. See also the [optional split setup](../../README.md#optional-proxy-on-a-systemd-server).
 
