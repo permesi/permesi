@@ -677,9 +677,14 @@ BEGIN
     IF application_access_allowed(open_app,worker) OR NOT application_permits(open_app,worker) THEN
         RAISE EXCEPTION 'applications must wait for the company to confirm somebody again';
     END IF;
-    -- Only this account, because an upgrade runs this check beside the real ones.
-    PERFORM end_lost_entry(COALESCE((SELECT user_id FROM user_origins WHERE user_id < worker
-        ORDER BY user_id DESC LIMIT 1), '00000000-0000-0000-0000-000000000000'), 1);
+    -- Only this account in an upgrade, which runs this check beside the real ones. Elsewhere all of
+    -- them, as the cleanup does it.
+    IF current_setting('permesi_verify.inside', true) = 'on' THEN
+        PERFORM end_lost_entry(COALESCE((SELECT user_id FROM user_origins WHERE user_id < worker
+            ORDER BY user_id DESC LIMIT 1), '00000000-0000-0000-0000-000000000000'), 1);
+    ELSE
+        PERFORM end_lost_entry();
+    END IF;
     IF EXISTS (SELECT 1 FROM user_sessions WHERE user_id=worker) THEN
         RAISE EXCEPTION 'the session of an unconfirmed company account must end';
     END IF;
