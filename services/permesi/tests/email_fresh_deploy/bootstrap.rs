@@ -59,7 +59,7 @@ async fn inspect(postgres: &PostgresContainer) -> Result<String> {
         .context("Canonical bootstrap accepted a database of an older release")?
         .to_string();
     ensure!(
-        refusal.contains("00_init.sql") && refusal.contains("SQLSTATE P0001"),
+        refusal.contains("preflight.sql") && refusal.contains("SQLSTATE P0001"),
         "Bootstrap failed for a reason other than its layout preflight"
     );
     ensure!(
