@@ -239,7 +239,7 @@ pub fn handler(matches: &clap::ArgMatches) -> Result<Action> {
         .context("missing required argument: --openbao-transit-mount")?;
     let openbao_transit_mount =
         normalize_openbao_mount(ARG_OPENBAO_TRANSIT_MOUNT, &openbao_transit_mount)?;
-    let tls_pem_bundle = matches.get_one::<String>("tls-pem-bundle").cloned();
+    let tls_pem_bundle = crate::cli::commands::tls::parse(matches)?;
     let socket_path = matches.get_one::<String>("socket-path").cloned();
 
     let db_pool = crate::cli::commands::database::parse(matches)?;

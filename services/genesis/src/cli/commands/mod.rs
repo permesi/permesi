@@ -2,7 +2,7 @@ pub mod database;
 pub mod http;
 pub mod logging;
 mod openbao;
-mod tls;
+pub(crate) mod tls;
 
 use clap::{
     Arg, ColorChoice, Command,

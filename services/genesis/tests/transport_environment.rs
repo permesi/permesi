@@ -59,33 +59,62 @@ fn opt_out_variables_are_read_by_value_not_by_presence() {
 }
 
 /// A TCP listener needs a certificate, and only a Unix socket does without: nothing serves plain
-/// HTTP because the setting was forgotten.
+/// HTTP because the setting was forgotten or is empty. The command line and the code behind it refuse
+/// that each on its own, before anything logs in to `OpenBao`.
 #[test]
 fn tcp_listener_needs_a_certificate() {
-    let start = |transport: &[&str]| {
+    let run = |command: clap::Command, transport: &[&str]| {
         let fixed = [
             "genesis",
             "--openbao-url=unix:///run/openbao/agent.sock",
             "--admission-issuer=https://genesis.permesi.dev",
             "--dsn=postgres://app@localhost/app",
         ];
-        let matches = commands::new()
-            .mut_args(|arg| arg.env(None::<&str>))
-            .try_get_matches_from(fixed.iter().chain(transport));
+        let matches = command.try_get_matches_from(fixed.iter().chain(transport));
         temp_env::with_vars_unset(["PGHOST", "PGHOSTADDR", "PGSSLMODE"], || {
             matches
                 .map_err(|error| error.to_string())
                 .and_then(|matches| handler(&matches).map(|_| ()).map_err(|e| format!("{e:#}")))
         })
     };
-    assert_eq!(start(&["--tls-pem-bundle=bundle"]), Ok(()));
-    assert_eq!(start(&["--socket-path=/run/genesis.sock"]), Ok(()));
-    for missing in [&[][..], &["--port=8443"]] {
-        let refused = start(missing).err().unwrap_or_default();
-        assert!(
-            refused.contains("--tls-pem-bundle"),
-            "{missing:?}: {refused}"
-        );
+    let strict = || commands::new().mut_args(|arg| arg.env(None::<&str>));
+    // Without the checks of the command line, only the code behind it is left.
+    let unchecked = || {
+        strict().mut_arg("tls-pem-bundle", |arg| {
+            arg.value_parser(clap::value_parser!(String))
+                .required(false)
+        })
+    };
+    for command in [strict(), unchecked()] {
+        let start = |transport: &[&str]| run(command.clone(), transport);
+        assert_eq!(start(&["--tls-pem-bundle=bundle"]), Ok(()));
+        assert_eq!(start(&["--socket-path=/run/genesis.sock"]), Ok(()));
+        for missing in [
+            &[][..],
+            &["--port=8443"],
+            &["--tls-pem-bundle="],
+            &["--tls-pem-bundle= "],
+        ] {
+            let refused = start(missing).err().unwrap_or_default();
+            assert!(
+                refused.contains("--tls-pem-bundle"),
+                "{missing:?}: {refused}"
+            );
+        }
+    }
+    for empty in ["", " "] {
+        let refused = temp_env::with_var("GENESIS_TLS_PEM_BUNDLE", Some(empty), || {
+            let only_bundle = commands::new().mut_args(|arg| match arg.get_id().as_str() {
+                "tls-pem-bundle" => arg,
+                _ => arg.env(None::<&str>),
+            });
+            only_bundle
+                .try_get_matches_from(["genesis"])
+                .map_err(|error| (error.kind(), error.to_string()))
+        });
+        let (kind, message) = refused.err().unzip();
+        assert_eq!(kind, Some(clap::error::ErrorKind::ValueValidation));
+        assert!(message.unwrap_or_default().contains("--tls-pem-bundle"));
     }
 }
 

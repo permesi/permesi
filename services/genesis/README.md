@@ -92,7 +92,7 @@ CLI args (also available via env vars):
 - `GENESIS_DSN` (required) base DSN; username/password are overwritten with OpenBao DB creds (e.g. `postgres://localhost:5432/genesis`)
 - `GENESIS_OPENBAO_URL` (required) OpenBao base URL (`https://openbao.tld:8200`) or unix socket path (`/run/openbao/proxy.sock` or `unix:///run/openbao/proxy.sock`)
 - `GENESIS_OPENBAO_NAMESPACE` (optional) OpenBao namespace of a [second instance](../../docs/second-instance.md); only with an Agent socket
-- `GENESIS_TLS_PEM_BUNDLE` (required) Path to TLS bundle (Key + Cert + CA) (PEM)
+- `GENESIS_TLS_PEM_BUNDLE` (required) Path to TLS bundle (Key + Cert + CA) (PEM); an empty one is refused at start
 - `GENESIS_OPENBAO_ROLE_ID` (required for AppRole TCP mode only)
 - `GENESIS_OPENBAO_SECRET_ID` (required for AppRole unless `GENESIS_OPENBAO_WRAPPED_TOKEN` is set)
 - `GENESIS_OPENBAO_WRAPPED_TOKEN` (optional; alternative to secret-id for AppRole)
