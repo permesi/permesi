@@ -428,6 +428,9 @@ pub(crate) struct PatchMachineRequest {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MachineScopesRequest {
+    /// The scopes that the machine has now. Leave it out only when it has none.
+    #[serde(default)]
+    pub expected_scopes: Vec<String>,
     /// The whole list; what is missing here is taken away.
     pub scopes: Vec<String>,
     /// Confirms added scopes that a client of the application has too, so that people can get them.

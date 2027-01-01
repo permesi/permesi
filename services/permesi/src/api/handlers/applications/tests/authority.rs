@@ -131,7 +131,7 @@ impl Targets {
             operation(
                 "PUT",
                 format!("{machine}/scopes"),
-                Some(json!({"scopes":[]})),
+                Some(json!({"expected_scopes":["jobs:read"],"scopes":[]})),
                 StatusCode::OK,
             ),
             operation(

@@ -4673,7 +4673,7 @@
             }
           },
           "409": {
-            "description": "`scope_shared_with_people`: a client has one of the added scopes too and `shared_with_people` is not set.",
+            "description": "`scopes_changed`: the machine has other scopes than `expected_scopes` says, or `scope_shared_with_people`: a client has one of the added scopes too and `shared_with_people` is not set.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16156,6 +16156,13 @@
           "scopes"
         ],
         "properties": {
+          "expected_scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The scopes that the machine has now. Leave it out only when it has none."
+          },
           "scopes": {
             "type": "array",
             "items": {

@@ -113,6 +113,16 @@ pub fn on_page_hidden(run: impl Fn() + 'static) {
     on_cleanup(move || listener.remove());
 }
 
+/// Runs when the browser shows a kept page again, whose values may be old.
+pub fn on_page_return(run: impl Fn() + 'static) {
+    let listener = window_event_listener(leptos::ev::pageshow, move |event| {
+        if event.persisted() {
+            run();
+        }
+    });
+    on_cleanup(move || listener.remove());
+}
+
 /// Renders one labelled section link. The active look says nothing about authorization.
 #[component]
 fn NavigationLink(

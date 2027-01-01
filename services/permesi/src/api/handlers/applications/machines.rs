@@ -48,6 +48,10 @@ impl IntoResponse for Error {
                 "scope_shared_with_people",
                 format!("People can get this scope too: {}", names.join(", ")),
             ),
+            Self::ScopesChanged => (
+                "scopes_changed",
+                "Somebody changed the permissions meanwhile. Load the machine again.".to_owned(),
+            ),
             Self::SecretChanged => (
                 "secret_changed",
                 "The current secret is another one. Load the machine again.".to_owned(),
@@ -347,7 +351,7 @@ pub(crate) async fn delete_machine(
         (status = 401, description = "Missing or invalid full session, or `reauthentication_required` when a scope is added."),
         (status = 403, description = "Enabled platform operator required."),
         (status = 404, description = "Application or machine not found."),
-        (status = 409, description = "`scope_shared_with_people`: a client has one of the added scopes too and `shared_with_people` is not set."),
+        (status = 409, description = "`scopes_changed`: the machine has other scopes than `expected_scopes` says, or `scope_shared_with_people`: a client has one of the added scopes too and `shared_with_people` is not set."),
         (status = 415, description = "JSON content type required."),
         (status = 422, description = "JSON payload deserialization failed."),
         (status = 503, description = "The deadline passed; look before repeating."),
@@ -377,7 +381,17 @@ pub(crate) async fn replace_machine_scopes(
                 shared_with_people: payload.shared_with_people,
             };
             let id = path.machine_id;
-            match manage::replace_scopes(&pool, policy, actor, application, id, scopes).await {
+            match manage::replace_scopes(
+                &pool,
+                policy,
+                actor,
+                application,
+                id,
+                payload.expected_scopes,
+                scopes,
+            )
+            .await
+            {
                 Ok(machine) => Json(MachineResponse::from(machine)).into_response(),
                 Err(error) => error.into_response(),
             }

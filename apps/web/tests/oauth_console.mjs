@@ -889,7 +889,7 @@ try {
  manyApplications=false;
  await goto('/console/applications');await wait("document.body.innerText.includes('Crono')");await screenshots('applications');
  assert(!await evaluate("[...document.querySelectorAll('button')].some(e=>e.textContent==='Next')"),'A listing that fits on one page must not offer another');
- await checkMachines({goto,wait,click,fill,evaluate,call,requests,screenshots,route,pause:paused=>{application={...application,disabled_at:paused?time:null};}});
+ await checkMachines({goto,wait,click,fill,evaluate,call,requests,screenshots,route,leaveAndReturn,operator:allowed=>{sessionIsOperator=allowed;},pause:paused=>{application={...application,disabled_at:paused?time:null};}});
  await goto('/console/applications');await wait("document.body.innerText.includes('Crono')");
  await evaluateWith(href=>{[...document.querySelectorAll('a')].find(e=>e.getAttribute('href')===href).click();},route);await wait("document.querySelector('#rename-application')");
  const assertNavigation=async(section)=>{

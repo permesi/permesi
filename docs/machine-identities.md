@@ -44,10 +44,11 @@ For vmagent 1.159:
 -remoteWrite.oauth2.clientID=<machine ID>
 -remoteWrite.oauth2.clientSecretFile=/etc/vmagent/permesi-secret
 -remoteWrite.oauth2.tokenUrl=https://auth.example.com/token
--remoteWrite.oauth2.scopes=metrics:write
+'-remoteWrite.oauth2.scopes="metrics:write"'
 ```
 
-- Several scopes are separated by `;`.
+- Several scopes are separated by `;`. Keep the double quotes: without them vmagent cuts the list at the first comma in a
+  name. The single quotes are for the shell.
 - vmagent has no setting for the CA of the token address. A private one must be in the trust store of the system,
   or in the file that `SSL_CERT_FILE` names.
 - While Permesi is away, vmagent keeps the metrics and sends them later. It pauses up to a minute between two tries.

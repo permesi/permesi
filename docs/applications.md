@@ -148,12 +148,12 @@ Machines are below `/v1/applications/{app_id}/machines`:
 | `POST …/machines` | Adds one with `name` and `scopes`; returns its secret once | yes |
 | `GET …/machines/{id}` | Reads one with its secrets and the networks that used them | |
 | `PATCH …/machines/{id}` | Changes `name` or `disabled` | for starting |
-| `PUT …/machines/{id}/scopes` | Replaces its scopes | if one is added |
+| `PUT …/machines/{id}/scopes` | Replaces its scopes; `expected_scopes` are the present ones | if one is added |
 | `DELETE …/machines/{id}` | Deletes it | |
 | `POST …/machines/{id}/secrets` | Makes a new secret; `expected_current` names the present one | yes |
 | `DELETE …/machines/{id}/secrets/{secret_id}` | Ends a secret at once | |
 
-`409` has a code that says why: `machine_limit`, `scope_shared_with_people`, `secret_changed`,
+`409` has a code that says why: `machine_limit`, `scope_shared_with_people`, `scopes_changed`, `secret_changed`,
 `two_valid_secrets` or `machine_stopped`.
 
 Clients, secrets and scopes are below the same address; see

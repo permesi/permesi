@@ -3,15 +3,16 @@
 //! Flow Overview: the dialog asks for a name and permissions. If the server wants a recent
 //! sign-in, the password dialog opens and the draft comes back. The secret then takes the place of
 //! the form. It is never part of an action result, an address or browser storage; closing the
-//! dialog drops it and opens the page of the machine.
+//! dialog or leaving for another site drops it and opens the page of the machine.
 
 use super::{
     machine_error,
     permissions::{Choice, PermissionFields, load, needs_shared_tick},
+    reveal::{Guard, SecretHeading, SecretNotes, SecretValue},
     unanswered,
 };
 use crate::{
-    components::{Alert, AlertKind, Button, CopyValue, IconName, ui::Dialog},
+    components::{Button, CopyValue, IconName, ui::Dialog},
     features::{
         machines::{
             client,
@@ -107,6 +108,7 @@ pub(super) fn AddMachineDialog(paths: StoredValue<ApplicationPaths>) -> impl Int
     on_cleanup(move || {
         forget(&created);
     });
+    let guard = Guard::new(created, open);
     let busy = create.pending();
     let waiting = loading.pending();
     let blocked = Signal::derive(move || {
@@ -126,7 +128,7 @@ pub(super) fn AddMachineDialog(paths: StoredValue<ApplicationPaths>) -> impl Int
     };
     view! {
         <Button on_click=move |_| { error.set(String::new()); loading.dispatch(()); open.set(true); }>"+ Add a machine"</Button>
-        <Dialog id="add-machine" title="Add a machine" icon=IconName::Machine open busy>
+        <Dialog id="add-machine" title="Add a machine" icon=IconName::Machine open busy leave=guard.leave(created)>
             <Show when=move || created.with(Option::is_some) fallback=move || view! {
                 <form class="space-y-4" on:submit=submit>
                     <div>
@@ -145,7 +147,7 @@ pub(super) fn AddMachineDialog(paths: StoredValue<ApplicationPaths>) -> impl Int
                     </div>
                 </form>
             }>
-                {move || created.get().map(|value| view! { <NewMachine value /> })}
+                {move || created.get().map(|value| view! { <NewMachine value guard /> })}
                 <div class="mt-4 flex justify-end"><Button on_click=move |_| open.set(false)>"I saved the secret"</Button></div>
             </Show>
         </Dialog>
@@ -155,13 +157,14 @@ pub(super) fn AddMachineDialog(paths: StoredValue<ApplicationPaths>) -> impl Int
 
 /// The values for the program. This is the only time that the secret is shown.
 #[component]
-fn NewMachine(value: CreatedMachine) -> impl IntoView {
+fn NewMachine(value: CreatedMachine, guard: Guard) -> impl IntoView {
     view! { <div class="space-y-4">
-        <p class="break-words text-sm">"Put these two values into the settings of "<strong>{value.machine.name}</strong>"."</p>
+        <SecretHeading text=format!("{} is added", value.machine.name) />
+        <p class="text-sm">"Put these two values into the settings of the program."</p>
         <dl class="space-y-4">
             <div><dt class="mb-1 text-sm font-medium">"Machine ID"</dt><dd><CopyValue value=value.machine.id label="machine ID" code_id="new-machine-id" /></dd></div>
-            <div><dt class="mb-1 text-sm font-medium">"Secret"</dt><dd><CopyValue value=value.credential.client_secret label="secret" code_id="one-time-machine-secret" button_text="Copy secret" /></dd></div>
+            <div><dt class="mb-1 text-sm font-medium">"Secret"</dt><dd><SecretValue value=value.credential.client_secret guard /></dd></div>
         </dl>
-        <Alert kind=AlertKind::Warning quiet=true message="The secret is shown only now. Save it before you close this window. If it gets lost, create a new one.".to_owned() />
+        <SecretNotes guard />
     </div> }
 }

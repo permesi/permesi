@@ -4,7 +4,7 @@
 //! client has too, which means that people can get it, needs a tick before it is added. The
 //! server checks the same and refuses without it; the list here only says it in time.
 
-use super::machine_error;
+use super::{LAST_TOKEN, machine_error, unanswered};
 use crate::{
     app_lib::AppError,
     components::{Alert, AlertKind, Button, Icon, IconName, UnsavedChangesBanner, icon_size},
@@ -81,6 +81,17 @@ impl Choice {
         !self.shared_with_people.get() && !self.shared().is_empty()
     }
 
+    fn changed(self) -> bool {
+        !scope_selection_matches(&self.selected.get(), &self.saved.get())
+    }
+
+    /// Drops what was not saved and starts from `scopes`.
+    fn restart(self, scopes: Vec<String>) {
+        self.saved.set(scopes.clone());
+        self.selected.set(scopes);
+        self.shared_with_people.set(false);
+    }
+
     fn toggle(self, name: &str, chosen: bool) {
         // The tick was for the permissions that it named.
         self.shared_with_people.set(false);
@@ -91,6 +102,11 @@ impl Choice {
             }
         });
     }
+}
+
+/// Whether the server refused because somebody else changed the permissions meanwhile.
+fn outdated_list(error: &AppError) -> bool {
+    matches!(error, AppError::Http { status: 409, code: Some(code), .. } if code == "scopes_changed")
 }
 
 /// The list of permissions with the tick for shared ones.
@@ -139,26 +155,63 @@ pub(super) fn PermissionFields(
     }
 }
 
+fn permission_list(scopes: &[String]) -> String {
+    if scopes.is_empty() {
+        "no permissions".to_owned()
+    } else {
+        scopes.join(", ")
+    }
+}
+
+/// Says that somebody else changed the machine while this page had changes that are not saved.
+#[component]
+pub(super) fn Changed(
+    #[prop(into)] shown: Signal<bool>,
+    #[prop(into)] now: Signal<String>,
+) -> impl IntoView {
+    view! { <div aria-live="polite">{move || shown.get().then(|| view! {
+        <Alert kind=AlertKind::Warning quiet=true message=format!("Somebody changed this machine meanwhile. It now has: {}. Discard your changes to start from there.", now.get()) />
+    })}</div> }
+}
+
+/// Lets the choice follow every read, unless it has changes that are not saved. Those stay, but
+/// they were made from older permissions and could give back what somebody else took away. The
+/// result says so.
+fn follow_reads(choice: Choice, present: Memo<Vec<String>>) -> Memo<bool> {
+    let outdated =
+        Memo::new(move |_| !scope_selection_matches(&choice.saved.get(), &present.get()));
+    Effect::new(move |_| {
+        let draft =
+            choice.changed() && !scope_selection_matches(&choice.selected.get(), &present.get());
+        if outdated.get() && !draft {
+            choice.restart(present.get_untracked());
+        }
+    });
+    outdated
+}
+
 /// Changes what a machine may do. Only adding needs a recent sign-in.
 #[component]
 pub(super) fn MachinePermissions(
     paths: StoredValue<ApplicationPaths>,
     detail: RwSignal<MachineDetail>,
-    registry: Vec<ScopeResponse>,
+    registry: RwSignal<Vec<ScopeResponse>>,
     dirty_out: RwSignal<bool>,
+    reload: Callback<()>,
 ) -> impl IntoView {
-    let choice = Choice::new(
+    let scopes = detail.with_untracked(|detail| detail.machine.scopes.clone());
+    let choice = Choice {
         registry,
-        detail.with_untracked(|detail| detail.machine.scopes.clone()),
-    );
+        ..Choice::new(Vec::new(), scopes)
+    };
     let error = RwSignal::new(String::new());
     let saved = RwSignal::new(false);
     let confirmed = RwSignal::new(false);
     let reauth = RwSignal::new(false);
-    let dirty = Signal::derive(move || {
-        !scope_selection_matches(&choice.selected.get(), &choice.saved.get())
-    });
+    let dirty = Signal::derive(move || choice.changed());
     Effect::new(move |_| dirty_out.set(dirty.get()));
+    let present = Memo::new(move |_| detail.with(|detail| detail.machine.scopes.clone()));
+    let outdated = follow_reads(choice, present);
     let save = Action::new_local(move |request: &MachineScopesRequest| {
         let request = request.clone();
         let paths = paths.get_value();
@@ -176,18 +229,23 @@ pub(super) fn MachinePermissions(
     });
     Effect::new(move |_| match save.value().get() {
         Some(Ok(machine)) => {
-            choice.saved.set(machine.scopes.clone());
-            choice.selected.set(machine.scopes.clone());
-            choice.shared_with_people.set(false);
+            choice.restart(machine.scopes.clone());
             detail.update(|detail| detail.machine = machine);
             saved.set(true);
         }
         Some(Err(err)) if needs_reauthentication(&err) => reauth.set(true),
-        Some(Err(err)) => error.set(machine_error(&err)),
+        Some(Err(err)) => {
+            // Without an answer the change may have been made; after a conflict there is a newer list.
+            if unanswered(&err) || outdated_list(&err) {
+                reload.run(());
+            }
+            error.set(machine_error(&err));
+        }
         None => {}
     });
     let busy = save.pending();
-    let blocked = Signal::derive(move || busy.get() || !dirty.get() || choice.needs_tick());
+    let blocked =
+        Signal::derive(move || busy.get() || !dirty.get() || outdated.get() || choice.needs_tick());
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         if blocked.get_untracked() {
@@ -197,13 +255,14 @@ pub(super) fn MachinePermissions(
         saved.set(false);
         confirmed.set(false);
         save.dispatch(MachineScopesRequest {
+            expected_scopes: choice.saved.get_untracked(),
             scopes: choice.selected.get_untracked(),
             shared_with_people: choice.shared_with_people.get_untracked(),
         });
     };
     view! { <section class=CARD aria-labelledby="machine-permissions-heading">
         <h3 id="machine-permissions-heading" class="text-lg font-medium">"What it may do"</h3>
-        <p class="my-3 text-sm text-gray-500 dark:text-gray-400">"The machine asks for these permissions when it gets a token. If you take one away, a gateway can accept a token that has it until the token ends."</p>
+        <p class="my-3 text-sm text-gray-500 dark:text-gray-400">"The machine asks for these permissions when it gets a token. If you take one away, it gets no more tokens with it. "{LAST_TOKEN}</p>
         <form class="space-y-4" on:submit=submit>
             <PermissionFields choice scopes_page=paths.get_value().scopes() busy error_id="machine-permissions-error" />
             <UnsavedChangesBanner
@@ -211,11 +270,11 @@ pub(super) fn MachinePermissions(
                 summary=Signal::derive(move || diff_scopes(&choice.saved.get(), &choice.selected.get()).describe())
                 busy
                 on_discard=Callback::new(move |()| {
-                    choice.selected.set(choice.saved.get_untracked());
-                    choice.shared_with_people.set(false);
+                    choice.restart(present.get_untracked());
                     error.set(String::new());
                 })
             />
+            <Changed shown=outdated now=Signal::derive(move || permission_list(&present.get())) />
             <FormError id="machine-permissions-error" error />
             <div aria-live="polite">{move || {
                 let text = match (dirty.get(), saved.get(), confirmed.get()) {

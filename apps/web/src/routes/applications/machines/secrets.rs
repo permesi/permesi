@@ -3,14 +3,17 @@
 //! Flow Overview: a new secret takes the place of the current one, which goes on working for the
 //! chosen time so that the program can be changed without a gap. The request names the secret that
 //! this page showed; if another operator was faster, the server refuses. The new text lives only
-//! in the open dialog. It is never part of an action result and closing drops it.
+//! in the open dialog. It is never part of an action result; closing and leaving for another site drop it.
 
-use super::{LastUsed, machine_error, unanswered};
+use super::{
+    LAST_TOKEN, LOOK, LastUsed, machine_error,
+    reveal::{Guard, SecretHeading, SecretNotes, SecretValue},
+    unanswered,
+};
 use crate::{
     app_lib::AppError,
     components::{
-        Alert, AlertKind, Button, CopyValue, DateTime, IconName, MetaItem, StatusBadge, StatusTone,
-        ui::Dialog,
+        Button, CopyValue, DateTime, IconName, MetaItem, StatusBadge, StatusTone, ui::Dialog,
     },
     features::{
         machines::{
@@ -65,19 +68,24 @@ pub(super) fn MachineSecrets(
         ending.set(Some(id));
         end_open.set(true);
     });
+    // Only the server knows whether the time of a secret is over, so one that nobody ended can always
+    // be ended here. That also ends what it got before its time was over.
     let split = Memo::new(move |_| {
         detail.with(|detail| {
             detail
                 .secrets
                 .iter()
                 .cloned()
-                .partition::<Vec<_>, _>(|secret| state(secret).works())
+                .partition::<Vec<_>, _>(|secret| secret.revoked_at.is_none())
         })
     });
-    let working = move || split.with(|(working, _)| working.len());
+    let working =
+        move || split.with(|(open, _)| open.iter().filter(|secret| state(secret).works()).count());
+    let heading = NodeRef::<leptos::html::H3>::new();
+    let error = RwSignal::new(String::new());
     view! { <section class=format!("space-y-4 {CARD}") aria-labelledby="machine-secrets-heading">
-        <h3 id="machine-secrets-heading" class="text-lg font-medium">"Secrets"</h3>
-        <p class="text-sm text-gray-500 dark:text-gray-400">"The machine signs in with its ID and a secret. A secret is shown once and works until you end it or create a new one."</p>
+        <h3 id="machine-secrets-heading" node_ref=heading tabindex="-1" class="text-lg outline-none font-medium">"Secrets"</h3>
+        <p class="text-sm text-gray-500 dark:text-gray-400">"The machine signs in with its ID and a secret. A secret is shown once. It works until you end it, or until its time is over after you create a new one."</p>
         <Show when=move || working() == 0>
             <p class="text-sm">{move || if stopped.get() {
                 "No secret works, because the machine is stopped."
@@ -85,12 +93,13 @@ pub(super) fn MachineSecrets(
                 "No secret works. Create one, or the machine gets no tokens."
             }}</p>
         </Show>
-        {move || (working() > 0).then(|| view! {
-            <ul aria-label="Secrets that work" class="divide-y divide-gray-200 dark:divide-gray-700">
-                {split.with(|(working, _)| working.clone()).into_iter().map(|secret| view! { <SecretRow secret end=Some(end) /> }).collect_view()}
+        {move || split.with(|(open, _)| !open.is_empty()).then(|| view! {
+            <ul aria-label="Secrets" class="divide-y divide-gray-200 dark:divide-gray-700">
+                {split.with(|(open, _)| open.clone()).into_iter().map(|secret| view! { <SecretRow secret end=Some(end) /> }).collect_view()}
             </ul>
         })}
-        <Button disabled=Signal::derive(move || stopped.get() || working() > 1) on_click=move |_| new_open.set(true)>"Create a new secret"</Button>
+        <FormError id="machine-secrets-error" error />
+        <Button disabled=stopped on_click=move |_| new_open.set(true)>"Create a new secret"</Button>
         <Show when=move || stopped.get()><p class="text-sm text-gray-600 dark:text-gray-300">"Start the machine before you create a secret."</p></Show>
         <Show when=move || { working() > 1 }>
             <p class="text-sm text-gray-600 dark:text-gray-300">"Two secrets can work at the same time. End the old one when the machine uses the new one, or wait until its time is over."</p>
@@ -99,19 +108,19 @@ pub(super) fn MachineSecrets(
             let over = split.with(|(_, over)| over.clone());
             (!over.is_empty()).then(|| view! {
                 <details class="rounded-lg border border-gray-200 dark:border-gray-700">
-                    <summary class="cursor-pointer rounded-lg px-4 py-3 text-sm font-medium hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-blue-500 dark:hover:bg-gray-700">{format!("Secrets that no longer work ({})", over.len())}</summary>
-                    <ul aria-label="Secrets that no longer work" class="divide-y divide-gray-200 border-t border-gray-200 px-4 dark:divide-gray-700 dark:border-gray-700">
+                    <summary class="cursor-pointer rounded-lg px-4 py-3 text-sm font-medium hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-blue-500 dark:hover:bg-gray-700">{format!("Ended secrets ({})", over.len())}</summary>
+                    <ul aria-label="Ended secrets" class="divide-y divide-gray-200 border-t border-gray-200 px-4 dark:divide-gray-700 dark:border-gray-700">
                         {over.into_iter().map(|secret| view! { <SecretRow secret end=None /> }).collect_view()}
                     </ul>
                 </details>
             })
         }}
         <NewSecretDialog paths detail open=new_open reload />
-        <EndSecretDialog paths detail open=end_open ending reload />
+        <EndSecretDialog paths detail open=end_open ending reload heading notice=error />
     </section> }
 }
 
-/// One secret. Only one that works can be ended.
+/// One secret, with a button for one that nobody ended.
 #[component]
 fn SecretRow(secret: MachineSecret, end: Option<Callback<String>>) -> impl IntoView {
     let state = state(&secret);
@@ -122,10 +131,10 @@ fn SecretRow(secret: MachineSecret, end: Option<Callback<String>>) -> impl IntoV
     };
     let id = StoredValue::new(secret.id.clone());
     let over = secret.revoked_at.or(secret.expires_at);
-    let (icon, label) = if state == SecretState::Old {
-        (IconName::Clock, "Works until")
-    } else {
-        (IconName::Ban, "Ended")
+    let (icon, label) = match state {
+        SecretState::Current | SecretState::Old => (IconName::Clock, "Works until"),
+        SecretState::Expired => (IconName::Clock, "Time was over"),
+        SecretState::Ended => (IconName::Ban, "Ended"),
     };
     view! { <li class="min-w-0 space-y-3 py-4">
         <StatusBadge tone label=state.label() />
@@ -214,6 +223,7 @@ fn NewSecretDialog(
         let id = detail.with_untracked(|detail| detail.machine.id.clone());
         async move { issue_once(&paths, &id, &request, state).await }
     });
+    let guard = Guard::new(issued, open);
     let busy = create.pending();
     // After an error the page may have been out of date, so the dialog has to be opened again.
     let blocked = Signal::derive(move || busy.get() || !error.with(String::is_empty));
@@ -228,7 +238,7 @@ fn NewSecretDialog(
         });
     };
     view! {
-        <Dialog id="new-machine-secret" title="Create a new secret" icon=IconName::Credentials open busy>
+        <Dialog id="new-machine-secret" title="Create a new secret" icon=IconName::Credentials open busy leave=guard.leave(issued)>
             <Show when=move || issued.with(Option::is_some) fallback=move || view! {
                 <form class="space-y-4" on:submit=submit>
                     <Show when=move || expected.with(Option::is_some) fallback=|| view! {
@@ -251,7 +261,7 @@ fn NewSecretDialog(
                     </div>
                 </form>
             }>
-                {move || issued.get().map(|value| view! { <NewSecret value /> })}
+                {move || issued.get().map(|value| view! { <NewSecret value guard /> })}
                 <div class="mt-4 flex justify-end"><Button on_click=move |_| open.set(false)>"I saved the secret"</Button></div>
             </Show>
         </Dialog>
@@ -261,12 +271,13 @@ fn NewSecretDialog(
 
 /// The only view of a new secret.
 #[component]
-fn NewSecret(value: IssuedMachineSecret) -> impl IntoView {
+fn NewSecret(value: IssuedMachineSecret, guard: Guard) -> impl IntoView {
     let until = value.previous.and_then(|previous| previous.expires_at);
     view! { <div class="space-y-4">
-        <CopyValue value=value.client_secret label="secret" code_id="one-time-machine-secret" button_text="Copy secret" />
+        <SecretHeading text="The new secret" />
+        <SecretValue value=value.client_secret guard />
         {until.map(|until| view! { <p class="text-sm">"The old secret works until "<strong><DateTime value=until /></strong>"."</p> })}
-        <Alert kind=AlertKind::Warning quiet=true message="The secret is shown only now. Save it before you close this window. If it gets lost, create a new one.".to_owned() />
+        <SecretNotes guard />
     </div> }
 }
 
@@ -277,11 +288,14 @@ fn EndSecretDialog(
     open: RwSignal<bool>,
     ending: RwSignal<Option<String>>,
     reload: Callback<()>,
+    heading: NodeRef<leptos::html::H3>,
+    notice: RwSignal<String>,
 ) -> impl IntoView {
     let error = RwSignal::new(String::new());
     Effect::new(move |_| {
         if open.get() {
             error.set(String::new());
+            notice.set(String::new());
         }
     });
     let end = Action::new_local(move |secret: &String| {
@@ -290,10 +304,23 @@ fn EndSecretDialog(
         let secret = secret.clone();
         async move { client::end_secret(&paths, &id, &secret).await }
     });
+    // The button that opened the dialog goes away with the secret, so the focus moves to the heading.
+    let close = move || {
+        open.set(false);
+        request_animation_frame(move || {
+            if let Some(heading) = heading.get_untracked() {
+                let _ = heading.focus();
+            }
+        });
+    };
     Effect::new(move |_| {
         if let Some(result) = end.value().get() {
             match result {
-                Ok(()) => open.set(false),
+                Ok(()) => close(),
+                Err(err) if unanswered(&err) => {
+                    close();
+                    notice.set(LOOK.to_owned());
+                }
                 // Somebody else ended or deleted it: the page shows what is left.
                 Err(AppError::Http { status: 404, .. }) => {
                     error.set("This secret or machine does not exist any more.".to_owned());
@@ -313,7 +340,7 @@ fn EndSecretDialog(
                 "This is the current secret. The machine gets no tokens with it any more and needs a new one."
             } else {
                 "The machine gets no tokens with this secret any more."
-            }}" This can't be undone."</p>
+            }}" "{LAST_TOKEN}" This can't be undone."</p>
             {move || ending.get().map(|id| view! { <code class="block break-all text-sm">{id}</code> })}
             <div class="mt-3"><FormError id="end-machine-secret-error" error /></div>
             <div class="mt-4 flex flex-wrap justify-end gap-3">

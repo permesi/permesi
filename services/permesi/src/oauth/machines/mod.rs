@@ -159,6 +159,8 @@ pub(crate) enum Error {
     /// Clients through which people sign in have these permissions too, and the request does not
     /// say that this is meant.
     SharedWithPeople(Vec<String>),
+    /// The machine has other scopes than the operator saw.
+    ScopesChanged,
     /// The current secret is not the one that the operator saw.
     SecretChanged,
     TwoValidSecrets,

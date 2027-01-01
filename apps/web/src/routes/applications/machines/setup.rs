@@ -39,9 +39,9 @@ pub(super) fn MachineSetup(
             }>
                 <p class="text-sm text-gray-600 dark:text-gray-300">"Save the secret in a file that only the program can read. These texts have all other values of this machine. "<a href=guide_url(GUIDE) target="_blank" rel="noopener noreferrer" class=LINK>"Read the guide"</a></p>
                 {move || setup.with(|setup| view! {
-                    <Ready title="vmagent" label="settings for vmagent" value=setup.vmagent() />
-                    <Ready title="Envoy Gateway" label="policy for Envoy Gateway" value=setup.envoy() />
-                    <Ready title="Test with curl" label="curl command" value=setup.curl() />
+                    <Ready title="vmagent" label="settings for vmagent" value=setup.vmagent() note="The address of the first line is an example." />
+                    <Ready title="Envoy Gateway" label="policy for Envoy Gateway" value=setup.envoy() note="The policy asks for all permissions of this machine, so it refuses machines that have fewer. Also remove x-identity from every incoming request, or a caller can write any identity into it. The guide shows how." />
+                    <Ready title="Test with curl" label="curl command" value=setup.curl() note="Run it where the file with the secret is." />
                 })}
             </Show>
         </section> },
@@ -49,9 +49,14 @@ pub(super) fn MachineSetup(
 }
 
 #[component]
-fn Ready(title: &'static str, label: &'static str, value: String) -> impl IntoView {
+fn Ready(
+    title: &'static str,
+    label: &'static str,
+    value: String,
+    note: &'static str,
+) -> impl IntoView {
     view! { <details class="min-w-0 rounded-lg border border-gray-200 dark:border-gray-700">
         <summary class="cursor-pointer rounded-lg px-4 py-3 text-sm font-medium hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-blue-500 dark:hover:bg-gray-700">{title}</summary>
-        <div class="min-w-0 border-t border-gray-200 p-4 dark:border-gray-700"><CopyValue value label block=true /></div>
+        <div class="min-w-0 space-y-3 border-t border-gray-200 p-4 dark:border-gray-700"><p class="text-sm text-gray-600 dark:text-gray-300">{note}</p><CopyValue value label block=true /></div>
     </details> }
 }

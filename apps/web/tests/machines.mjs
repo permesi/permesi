@@ -9,7 +9,7 @@ const secretText = secret => `pms.${secret}.${'S'.repeat(43)}`;
 const hostile = '<img src=x onerror="window.machineXss=true"> agent';
 
 // What the server holds, and what it does next.
-let active = false, machines = [], scopes = [], made = 0, recent = true, drop = false, hold = null, refuse = null;
+let active = false, machines = [], scopes = [], made = 0, recent = true, drop = false, lost = '', hold = null, refuse = null;
 const addresses = [];
 
 const scope = (name, description, used_by_clients = false) => ({
@@ -59,16 +59,20 @@ export async function machineReply(method, url, input, base) {
     if (drop) return [504, ''];
     return [201, {machine: created.machine, credential: {credential: created.secrets[0], client_secret: secretText(created.secrets[0].id), previous: null}}];
   }
+  // A lost answer comes after the change, or the request never arrived.
+  const answered = reply => lost === 'after' ? [504, ''] : reply;
+  if (method !== 'POST' && lost === 'before') return [504, ''];
   if (method === 'PATCH') {
     assert.equal(Object.keys(input).length, 1, 'One change at a time');
     if (input.disabled === false && !recent) return old;
     if (input.name !== undefined) entry.machine = {...entry.machine, name: input.name};
     if (input.disabled !== undefined) entry.machine = {...entry.machine, disabled_at: input.disabled ? time : null};
     if (input.disabled) entry.secrets = entry.secrets.map(value => ({...value, revoked_at: value.revoked_at ?? time}));
-    return [200, entry.machine];
+    return answered([200, entry.machine]);
   }
   if (method === 'PUT' && part === 'scopes') {
-    assert.deepEqual(Object.keys(input).sort(), ['scopes', 'shared_with_people']);
+    assert.deepEqual(Object.keys(input).sort(), ['expected_scopes', 'scopes', 'shared_with_people']);
+    if (input.expected_scopes.toSorted().join() !== entry.machine.scopes.toSorted().join()) return failure(409, 'scopes_changed', 'Somebody changed the permissions meanwhile. Load the machine again.');
     if (input.scopes.some(name => !entry.machine.scopes.includes(name)) && !recent) return old;
     if (unconfirmed(input.scopes, entry.machine.scopes)) return unconfirmed(input.scopes, entry.machine.scopes);
     entry.machine = {...entry.machine, scopes: input.scopes};
@@ -79,6 +83,7 @@ export async function machineReply(method, url, input, base) {
     await hold;
     const current = entry.secrets.find(value => !value.expires_at && !value.revoked_at);
     if (current?.id !== input.expected_current) return failure(409, 'secret_changed', 'The current secret is another one. Load the machine again.');
+    if (current && entry.secrets.filter(works).length > 1) return failure(409, 'two_valid_secrets', 'Two secrets are valid. End one first.');
     if (current) current.expires_at = new Date(Date.now() + input.keep_old_seconds * 1000).toISOString();
     const created = secret();
     entry.secrets.unshift(created);
@@ -88,7 +93,7 @@ export async function machineReply(method, url, input, base) {
   assert.equal(method, 'DELETE');
   if (part) entry.secrets.find(value => value.id === secretId).revoked_at = time;
   else machines = machines.filter(value => value !== entry);
-  return [204];
+  return answered([204]);
 }
 
 const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`;
@@ -103,8 +108,10 @@ export async function checkMachines(tools) {
   active = true;
   await checkAdding(tools);
   await checkPermissions(tools);
+  await checkTwoOperators(tools);
   await checkSecrets(tools);
   await checkEnd(tools);
+  await checkLostAnswers(tools);
   await checkList(tools);
   assert(addresses.every(address => !/S{10}|pms\./.test(address)), 'A secret must never be part of an address');
   assert(!await tools.evaluate('window.machineXss===true'), 'A name must stay text');
@@ -116,10 +123,17 @@ async function secretIsGone({evaluate}, text) {
   assert(!await evaluate(`[document.documentElement.innerHTML,location.href,JSON.stringify(localStorage),JSON.stringify(sessionStorage),JSON.stringify(history.state)].some(place=>place?.includes(${JSON.stringify(text)}))`), 'A closed window must leave no secret behind');
 }
 
+/** Escape as a person presses it. */
+async function escape(call) {
+  for (const type of ['keyDown', 'keyUp']) await call('Input.dispatchKeyEvent', {type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27});
+}
+const focused = text => `document.activeElement.textContent.trim()===${JSON.stringify(text)}&&document.activeElement.matches('h3')`;
+const unsaved = says('You did not copy the secret yet.');
+
 const posts = (requests, end) => requests.filter(({method, path}) => method === 'POST' && path.endsWith(end));
 
 async function checkAdding(tools) {
-  const {goto, wait, click, fill, evaluate, call, requests, screenshots, route} = tools;
+  const {goto, wait, click, fill, evaluate, call, requests, screenshots, route, leaveAndReturn} = tools;
   await goto(`${route}/machines`);
   await wait(says('No machines'));
   assert.equal(await evaluate("document.querySelector('nav[aria-label=Application] a[aria-current=page]').getAttribute('aria-label')"), 'Machines');
@@ -177,6 +191,11 @@ async function checkAdding(tools) {
   assert.deepEqual(sent.at(-1).input, {name: hostile, scopes: ['metrics:write', 'metrics:read'], shared_with_people: true});
   const text = await evaluate(`${shownSecret}.textContent`);
   assert.equal(text, secretText(machines[0].secrets[0].id));
+  await wait(focused(`${hostile} is added`));
+  await escape(call);
+  await wait(unsaved);
+  assert.equal(await evaluate(`${shownSecret}.textContent`), text, 'Escape must not lose a secret without a word');
+  await screenshots('machine-secret-unsaved');
   await evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{window.copiedValue=value;}}})");
   await click('Copy secret');
   await wait(says('Copied.'));
@@ -191,6 +210,17 @@ async function checkAdding(tools) {
   await wait(`${rows}`);
   await secretIsGone(tools, text);
 
+  // The Back button of the browser can show a page again as it was, but not the secret.
+  await click('+ Add a machine');
+  await wait(tick('metrics:write'));
+  await fill('machine-name', 'Agent before Back');
+  await click('Add machine');
+  await wait(shownSecret);
+  const kept = await evaluate(`${shownSecret}.textContent`);
+  await leaveAndReturn();
+  await wait(`!${dialog('add-machine')}.open&&${says('Agent before Back')}`);
+  await secretIsGone(tools, kept);
+
   // Without an answer the machine may exist, so the page says what to do and sends nothing.
   drop = true;
   await click('+ Add a machine');
@@ -199,7 +229,7 @@ async function checkAdding(tools) {
   await click('Add machine');
   await wait(says('No answer arrived.'));
   drop = false;
-  assert.equal(posts(requests, '/machines').length, 4);
+  assert.equal(posts(requests, '/machines').length, 5);
   await click('Close dialog');
   await click('Refresh');
   await wait(says('Lost agent'));
@@ -227,6 +257,8 @@ async function checkPermissions({goto, wait, click, fill, evaluate, requests, sc
   const texts = await evaluate("[...document.querySelectorAll('pre')].map(text=>text.textContent)");
   assert.equal(texts.length, 3);
   assert(texts.every(text => !text.includes('pms.')));
+  assert(texts[0].endsWith(`'-remoteWrite.oauth2.scopes="metrics:write"'`), 'vmagent cuts a value at commas without the quotes');
+  assert(await evaluate(says('it refuses machines that have fewer. Also remove x-identity')));
   assert(texts[0].includes(`clientID=${agent.machine.id}\n`) && texts[2].includes('https://issuer.example.test/token'));
   await screenshots('machine-page-open');
 
@@ -251,7 +283,7 @@ async function checkPermissions({goto, wait, click, fill, evaluate, requests, sc
   recent = true;
   await click('Save permissions');
   await wait(says('Permissions saved.'));
-  assert.deepEqual(requests.at(-1).input, {scopes: ['metrics:write', 'rules:read'], shared_with_people: true});
+  assert.deepEqual(requests.at(-1).input, {expected_scopes: ['metrics:write'], scopes: ['metrics:write', 'rules:read'], shared_with_people: true});
   // Taking one away asks for nothing.
   recent = false;
   await evaluate(`${tick('rules:read')}.click()`);
@@ -267,11 +299,70 @@ async function checkPermissions({goto, wait, click, fill, evaluate, requests, sc
   pause(false);
 }
 
+async function checkTwoOperators({goto, wait, click, fill, evaluate, requests, screenshots, route, operator}) {
+  scopes.push(scope('rules:write', 'Change the rules of alerts'));
+  scopes = scopes.map(value => ({...value, used_by_clients: false}));
+  const agent = machine('Shared agent', ['metrics:write', 'rules:read']);
+  machines.push(agent);
+  const change = fields => { agent.machine = {...agent.machine, ...fields}; };
+  const puts = () => requests.filter(({method, path}) => method === 'PUT' && path.includes(agent.machine.id));
+  const ticked = "[...document.querySelectorAll('input[name=machine-permission]:checked')].map(box=>box.value).join()";
+  const save = "[...document.querySelectorAll('button')].find(button=>button.textContent==='Save permissions')";
+  const meanwhile = says('Somebody changed this machine meanwhile.');
+  await goto(`${route}/machines/${agent.machine.id}`);
+  await wait(`${ticked}==='metrics:write,rules:read'`);
+
+  // Without a draft everything follows what another operator did.
+  change({name: 'Renamed agent', scopes: ['metrics:write']});
+  await click('Refresh');
+  await wait(`${ticked}==='metrics:write'&&document.querySelector('#machine-edit-name').value==='Renamed agent'`);
+  assert(!await evaluate(meanwhile) && !await evaluate(says('Unsaved changes')));
+  await evaluate(`${tick('rules:write')}.click()`);
+  await click('Save permissions');
+  await wait(says('Permissions saved.'));
+  assert.deepEqual(puts().at(-1).input, {expected_scopes: ['metrics:write'], scopes: ['metrics:write', 'rules:write'], shared_with_people: false}, 'What was taken away stays away');
+
+  // A draft stays and says what happened. It can't be saved over the newer permissions.
+  await evaluate(`${tick('metrics:read')}.click()`);
+  await fill('machine-edit-name', 'My name');
+  change({name: 'Their name', scopes: ['metrics:write']});
+  await click('Refresh');
+  await wait(`${says('It now has: metrics:write.')}&&${says('It now has: the name Their name.')}`);
+  assert.equal(await evaluate(ticked), 'metrics:read,metrics:write,rules:write');
+  assert.equal(await evaluate("document.querySelector('#machine-edit-name').value"), 'My name');
+  assert(await evaluate(`${save}.disabled`));
+  await screenshots('machine-changed-meanwhile');
+  for (let left = 2; left; left--) await click('Discard changes');
+  await wait(`${ticked}==='metrics:write'&&document.querySelector('#machine-edit-name').value==='Their name'&&!${meanwhile}`);
+
+  // Nobody pressed Refresh: the server knows better, and the page reads again.
+  await evaluate(`${tick('metrics:read')}.click()`);
+  change({scopes: []});
+  const sent = puts().length;
+  await click('Save permissions');
+  await wait(`${says('Somebody changed the permissions meanwhile.')}&&${says('It now has: no permissions.')}`);
+  assert.equal(puts().length, sent + 1);
+  assert.deepEqual(agent.machine.scopes, []);
+  await click('Discard changes');
+  await wait(`${ticked}===''`);
+
+  // Somebody takes the operator right away while the page is open.
+  operator(false);
+  await click('Refresh');
+  await wait("document.querySelector('#machine-error').innerText.length>0");
+  await click('Create a new secret');
+  await click('Create secret');
+  await wait("document.querySelector('#new-machine-secret-error').innerText.length>0");
+  assert(!await evaluate(shownSecret) && agent.secrets.length === 1);
+  await screenshots('machine-right-lost');
+  operator(true);
+}
+
 async function checkSecrets(tools) {
-  const {goto, wait, click, evaluate, call, requests, screenshots, route} = tools;
+  const {goto, wait, click, evaluate, call, requests, screenshots, route, leaveAndReturn} = tools;
   const agent = machines[0], first = agent.secrets[0].id;
   await goto(`${route}/machines/${agent.machine.id}`);
-  await wait(list('Secrets that work'));
+  await wait(list('Secrets'));
   await click('Create a new secret');
   await wait(`${dialog('new-machine-secret')}.open&&document.querySelector('#keep-old-secret').value==='86400'`);
   await screenshots('machine-secret-new');
@@ -297,20 +388,61 @@ async function checkSecrets(tools) {
   assert.equal(sent.length, 2, 'One refused for the sign-in and one that worked');
   assert.deepEqual(sent.at(-1).input, {expected_current: first, keep_old_seconds: 86400});
   assert(await evaluate(says('The old secret works until')));
+  await wait(focused('The new secret'));
   await screenshots('machine-secret-new-once');
-  await click('I saved the secret');
+  await escape(call);
+  await wait(unsaved);
+  await escape(call);
   await wait(`!${dialog('new-machine-secret')}.open&&!${shownSecret}`);
   await secretIsGone(tools, text);
-  await wait(`${list('Secrets that work')}.children.length===2&&${says('Two secrets can work at the same time.')}`);
-  assert(await evaluate("[...document.querySelectorAll('button')].find(button=>button.textContent==='Create a new secret').disabled"));
+  await wait(`${list('Secrets')}.children.length===2&&${says('Two secrets can work at the same time.')}`);
   await screenshots('machine-two-secrets');
+  // Only the server knows whether the time of the old one is over, so the page asks it.
+  await click('Create a new secret');
+  await click('Create secret');
+  await wait(says('Two secrets are valid. End one first.'));
+  await click('Close dialog');
 
-  await evaluate(`[...${list('Secrets that work')}.children].find(row=>row.innerText.includes('Old')).querySelector('button[aria-label^="End secret"]').click()`);
+  await evaluate(`[...${list('Secrets')}.children].find(row=>row.innerText.includes('Old')).querySelector('button[aria-label^="End secret"]').click()`);
   await wait(`${dialog('end-machine-secret')}.open&&${dialog('end-machine-secret')}.innerText.includes(${JSON.stringify(first)})`);
   await screenshots('machine-secret-end');
   await click('End secret');
-  await wait(`!${dialog('end-machine-secret')}.open&&${list('Secrets that work')}.children.length===1&&${says('Secrets that no longer work (2)')}`);
+  await wait(`!${dialog('end-machine-secret')}.open&&${list('Secrets')}.children.length===1&&${says('Ended secrets (2)')}`);
   assert.equal(agent.secrets.find(value => value.id === first).revoked_at, time);
+  await wait(focused('Secrets'));
+
+  // A secret whose time is over can still be ended, whatever the clock of this computer says.
+  const over = secret({expires_at: inDays(-1)});
+  agent.secrets.push(over);
+  await click('Refresh');
+  await wait(`${list('Secrets')}.children.length===2&&${list('Secrets')}.innerText.includes('Expired')`);
+  await screenshots('machine-secret-expired');
+  await evaluate(`[...${list('Secrets')}.children].find(row=>row.innerText.includes('Expired')).querySelector('button[aria-label^="End secret"]').click()`);
+  await click('End secret');
+  await wait(`${list('Secrets')}.children.length===1&&${says('Ended secrets (3)')}`);
+  assert.equal(over.revoked_at, time);
+
+  // Back from another site shows the page, but not the secret. After copying, Escape closes at once.
+  await click('Create a new secret');
+  await click('Create secret');
+  await wait(shownSecret);
+  const kept = await evaluate(`${shownSecret}.textContent`);
+  await leaveAndReturn();
+  await wait(`!${dialog('new-machine-secret')}.open&&${list('Secrets')}.children.length===2`);
+  await secretIsGone(tools, kept);
+  await evaluate(`[...${list('Secrets')}.children].find(row=>row.innerText.includes('Old')).querySelector('button[aria-label^="End secret"]').click()`);
+  await click('End secret');
+  await wait(`${list('Secrets')}.children.length===1`);
+  await evaluate("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{}}})");
+  await click('Create a new secret');
+  await click('Create secret');
+  await click('Copy secret');
+  await wait(says('Copied.'));
+  await escape(call);
+  await wait(`!${dialog('new-machine-secret')}.open&&!${shownSecret}`);
+  agent.secrets.find(value => value.expires_at && !value.revoked_at).revoked_at = time;
+  await click('Refresh');
+  await wait(`${list('Secrets')}.children.length===1`);
 
   // Another operator was faster.
   const before = agent.secrets.find(value => !value.revoked_at);
@@ -329,14 +461,14 @@ async function checkSecrets(tools) {
   drop = false;
   const tried = posts(requests, '/secrets').length;
   await click('Close dialog');
-  await wait(`${list('Secrets that work')}.children.length===2`);
+  await wait(`${list('Secrets')}.children.length===2`);
   assert.equal(posts(requests, '/secrets').length, tried);
 }
 
 async function checkEnd({wait, click, fill, evaluate, requests, screenshots, route}) {
   const agent = machines[0];
   await click('Stop machine');
-  await wait(`${dialog('machine-status')}.open`);
+  await wait(`${dialog('machine-status')}.open&&${dialog('machine-status')}.querySelector('h2').textContent.trim()==='Stop machine'`);
   assert.equal(agent.machine.disabled_at, null, 'Opening the window stops nothing');
   await screenshots('machine-stop');
   recent = false;
@@ -370,6 +502,39 @@ async function checkEnd({wait, click, fill, evaluate, requests, screenshots, rou
   await click('Delete machine');
   await wait(`location.pathname===${JSON.stringify(`${route}/machines`)}&&${rows}`);
   assert(!machines.includes(agent));
+}
+
+/** Nobody knows whether a change without an answer was made, so the page reads again. */
+async function checkLostAnswers({goto, wait, click, fill, evaluate, requests, screenshots, route}) {
+  const agent = machine('Two  spaces', ['metrics:write']);
+  machines.unshift(agent);
+  const look = says('No answer arrived. Look at the status.');
+  const sent = method => requests.filter(request => request.method === method && request.path.includes(agent.machine.id)).length;
+  await goto(`${route}/machines/${agent.machine.id}`);
+  await wait(list('Secrets'));
+  lost = 'after';
+  await evaluate("document.querySelector('button[aria-label^=\"End secret\"]').click()");
+  await click('End secret');
+  await wait(`${look}&&!${dialog('end-machine-secret')}.open&&${says('Ended secrets (1)')}`);
+  await wait(focused('Secrets'));
+  await click('Stop machine');
+  await click('Stop machine');
+  await wait(`document.querySelector('#machine-end-error').innerText.includes('Look at the status.')&&!${dialog('machine-status')}.open&&${says('This machine is stopped')}`);
+  assert.equal(sent('PATCH'), 1, 'Nothing is sent again');
+  await screenshots('machine-lost-answer');
+
+  lost = 'before';
+  await click('Delete machine');
+  assert(await evaluate(`${dialog('delete-machine')}.innerText.includes('Two  spaces')`), 'The name must be shown as it has to be typed');
+  await fill('delete-machine-confirmation', 'Two  spaces');
+  await click('Delete machine');
+  await wait(`${look}&&!${dialog('delete-machine')}.open`);
+  lost = 'after';
+  await click('Delete machine');
+  await fill('delete-machine-confirmation', 'Two  spaces');
+  await click('Delete machine');
+  await wait(`location.pathname===${JSON.stringify(`${route}/machines`)}`);
+  lost = '';
 }
 
 async function checkList({goto, wait, click, fill, evaluate, call, screenshots, route}) {

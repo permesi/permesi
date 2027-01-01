@@ -5,6 +5,7 @@
 //! nothing. What gives a machine more needs a recent sign-in, checked again before the commit.
 
 use sqlx::{PgPool, Postgres, Transaction};
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 use super::{
@@ -293,13 +294,16 @@ pub(crate) async fn delete(
 }
 
 /// Replaces the scopes of a machine. Only an added one needs the recent sign-in of `actor`'s
-/// session, or the confirmation that people can get it too. Taking one away never does.
+/// session, or the confirmation that people can get it too. Taking one away never does. `expected`
+/// are the scopes that the operator saw: a list made from older ones could give back what
+/// somebody else took away, so it changes nothing.
 pub(crate) async fn replace_scopes(
     pool: &PgPool,
     policy: MutationPolicy,
     actor: Actor,
     application: Uuid,
     id: Uuid,
+    expected: Vec<String>,
     scopes: Scopes,
 ) -> Result<Machine, Error> {
     let names = validate_scopes(scopes.names)?;
@@ -311,6 +315,10 @@ pub(crate) async fn replace_scopes(
     .on(application);
     let mut tx = policy.begin(pool).await?;
     lock(&mut tx, &plain, id).await?;
+    let present = read(&mut tx, &plain, id).await?.scopes;
+    if BTreeSet::from_iter(present) != BTreeSet::from_iter(expected) {
+        return Err(Error::ScopesChanged);
+    }
     let chosen = choose_scopes(&mut tx, &plain, &names).await?;
     let current: Vec<Uuid> =
         sqlx::query_scalar("SELECT scope_id FROM application_machine_scopes WHERE machine_id = $1")

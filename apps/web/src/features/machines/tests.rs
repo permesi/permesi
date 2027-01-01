@@ -22,6 +22,7 @@ fn machine_requests_match_the_published_api() -> Result<(), Box<dyn Error>> {
     assert_eq!(stop, json!({"disabled":true}));
     matches_schema("PatchMachineRequest", &stop)?;
     let scopes = serde_json::to_value(MachineScopesRequest {
+        expected_scopes: vec!["metrics:read".to_owned()],
         scopes: Vec::new(),
         shared_with_people: true,
     })?;
@@ -143,7 +144,7 @@ fn machine_setup_has_the_real_values() {
     let vmagent = setup.vmagent();
     assert!(vmagent.contains(&format!("-remoteWrite.oauth2.clientID={ID}\n")));
     assert!(vmagent.contains("\n-remoteWrite.oauth2.tokenUrl=https://auth.example.com/token\n"));
-    assert!(vmagent.ends_with("'-remoteWrite.oauth2.scopes=metrics:write;metrics:read'"));
+    assert!(vmagent.ends_with("'-remoteWrite.oauth2.scopes=\"metrics:write;metrics:read\"'"));
     let envoy = setup.envoy();
     for line in [
         r#"      issuer: "https://auth.example.com""#,

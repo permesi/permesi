@@ -900,9 +900,21 @@ impl Race {
                     names: vec!["metrics:read".into()],
                     shared_with_people: false,
                 };
-                manage::replace_scopes(pool, policy, actor, t.f.application, machine.id, scopes)
-                    .await
-                    .map_err(|e| failed(&e))?;
+                let seen: Vec<String> = sqlx::query_scalar("SELECT s.name FROM application_machine_scopes ms JOIN oauth_scopes s ON s.id=ms.scope_id WHERE ms.machine_id=$1")
+                    .bind(machine.id)
+                    .fetch_all(pool)
+                    .await?;
+                manage::replace_scopes(
+                    pool,
+                    policy,
+                    actor,
+                    t.f.application,
+                    machine.id,
+                    seen,
+                    scopes,
+                )
+                .await
+                .map_err(|e| failed(&e))?;
             }
             Self::DeleteScope => {
                 let scope: Uuid = sqlx::query_scalar(

@@ -70,13 +70,15 @@ fn CopyFeedback(status: RwSignal<String>, failed: RwSignal<bool>) -> impl IntoVi
 /// `label` names the value for assistive technology ("client ID" gives the button the
 /// accessible name "Copy client ID"). `compact` renders a monospaced inline identifier
 /// with an icon-only button instead of the labelled "Copy" button. `block` keeps the lines of a
-/// longer text and scrolls it sideways, also with the keyboard.
+/// longer text and scrolls it sideways, also with the keyboard. `done` becomes true once the value
+/// was copied.
 #[component]
 pub fn CopyValue(
     #[prop(into)] value: String,
     label: &'static str,
     #[prop(optional)] compact: bool,
     #[prop(optional)] block: bool,
+    #[prop(optional)] done: Option<RwSignal<bool>>,
     #[prop(optional)] code_id: Option<&'static str>,
     #[prop(default = "Copy")] button_text: &'static str,
 ) -> impl IntoView {
@@ -85,6 +87,11 @@ pub fn CopyValue(
     let copied = RwSignal::new(false);
     let failed = RwSignal::new(false);
     let generation = RwSignal::new(0u64);
+    Effect::new(move |_| {
+        if let Some(done) = done.filter(|_| copied.get()) {
+            done.set(true);
+        }
+    });
     let on_copy = move |_: web_sys::MouseEvent| {
         generation.update(|value| *value += 1);
         copied.set(false);

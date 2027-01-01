@@ -303,20 +303,20 @@ async fn machine_scope_that_people_can_get_needs_the_confirmation() -> Result<()
     assert_eq!(f.send("POST", "/machines", Some(body)).await?, conflict);
     let made = f.machine("mixed", &["own:write"]).await?;
     let scopes = format!("{}/scopes", made.path);
-    let both = json!({"scopes":["shared:read","own:write"]});
+    let both = json!({"expected_scopes":["own:write"],"scopes":["shared:read","own:write"]});
     assert_eq!(f.send("PUT", &scopes, Some(both)).await?, conflict);
-    let confirmed = json!({"scopes":["shared:read","own:write"],"shared_with_people":true});
+    let confirmed = json!({"expected_scopes":["own:write"],"scopes":["shared:read","own:write"],"shared_with_people":true});
     assert_eq!(
         f.send("PUT", &scopes, Some(confirmed)).await?.0,
         StatusCode::OK
     );
     // Taking the other one away asks nothing, although the shared one stays.
-    let fewer = json!({"scopes":["shared:read"]});
+    let fewer = json!({"expected_scopes":["own:write","shared:read"],"scopes":["shared:read"]});
     let (status, answer) = f.call("PUT", &scopes, &f.token, Some(fewer)).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer.get("scopes"), Some(&json!(["shared:read"])));
     // And adding it again beside the shared one, which it already has, neither.
-    let again = json!({"scopes":["shared:read","own:write"]});
+    let again = json!({"expected_scopes":["shared:read"],"scopes":["shared:read","own:write"]});
     assert_eq!(f.send("PUT", &scopes, Some(again)).await?.0, StatusCode::OK);
     // A deleted client can't give the scope to anybody any more.
     let removed = f
@@ -324,6 +324,36 @@ async fn machine_scope_that_people_can_get_needs_the_confirmation() -> Result<()
         .await?;
     assert_eq!(removed.0, StatusCode::NO_CONTENT);
     f.machine("later", &["shared:read"]).await?;
+    Ok(())
+}
+
+/// Two operators saw the same permissions. The second list would give back what the first one
+/// took away, so it changes nothing, also when it only takes something away.
+#[tokio::test]
+async fn machine_scopes_from_an_outdated_page_change_nothing() -> Result<()> {
+    let f = Fixture::new().await?.context("PostgreSQL is required")?;
+    for name in ["rules:read", "metrics:write", "rules:write"] {
+        f.scope(name).await?;
+    }
+    let made = f
+        .machine("collector", &["rules:read", "metrics:write"])
+        .await?;
+    let path = format!("{}/scopes", made.path);
+    let seen = ["metrics:write", "rules:read"];
+    let first = json!({"expected_scopes":seen,"scopes":["metrics:write"]});
+    assert_eq!(f.send("PUT", &path, Some(first)).await?.0, StatusCode::OK);
+    let before = authority::configuration(&f.db.pool).await?;
+    let changed = (StatusCode::CONFLICT, "scopes_changed".to_owned());
+    for body in [
+        json!({"expected_scopes":seen,"scopes":["metrics:write","rules:read","rules:write"]}),
+        json!({"expected_scopes":seen,"scopes":[]}),
+        json!({"expected_scopes":["rules:read"],"scopes":[]}),
+        json!({"scopes":["metrics:write","rules:write"]}),
+    ] {
+        let answer = f.send("PUT", &path, Some(body.clone())).await?;
+        assert_eq!(answer, changed, "{body}");
+    }
+    assert_eq!(authority::configuration(&f.db.pool).await?, before);
     Ok(())
 }
 
@@ -371,7 +401,9 @@ async fn machine_changes_that_give_access_need_a_recent_sign_in() -> Result<()> 
         (
             "PUT",
             &scopes,
-            Some(json!({"scopes":["metrics:read"]})),
+            Some(
+                json!({"expected_scopes":["metrics:read","metrics:write"],"scopes":["metrics:read"]}),
+            ),
             StatusCode::OK,
         ),
         (
@@ -593,7 +625,12 @@ async fn machine_requests_without_a_change_write_nothing() -> Result<()> {
             200,
         ),
         ("PATCH", &made.path, json!({}), 400),
-        ("PUT", &scopes, json!({"scopes":["metrics:read"]}), 200),
+        (
+            "PUT",
+            &scopes,
+            json!({"expected_scopes":["metrics:read"],"scopes":["metrics:read"]}),
+            200,
+        ),
     ] {
         let (status, _) = f.send(method, path, Some(body)).await?;
         assert_eq!(status.as_u16(), expected);

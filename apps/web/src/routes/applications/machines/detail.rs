@@ -8,7 +8,7 @@ use super::{
     LastUsed, MachineStatus, PausedNotice,
     lifecycle::MachineLifecycle,
     machine_error,
-    permissions::{MachinePermissions, load},
+    permissions::{Changed, MachinePermissions, load},
     secrets::{MachineNetworks, MachineSecrets},
     setup::MachineSetup,
 };
@@ -27,7 +27,7 @@ use crate::{
     },
     routes::oauth::common::{
         ApplicationContext, CARD, FormError, INPUT, LABEL, LINK, Loading, SECONDARY,
-        application_context, error_message,
+        application_context, error_message, on_page_return,
     },
 };
 use leptos::prelude::*;
@@ -79,14 +79,19 @@ fn MachineView(
     let id = detail.machine.id.clone();
     let created_at = detail.machine.created_at.clone();
     let detail = RwSignal::new(detail);
+    let registry = RwSignal::new(registry);
     let error = RwSignal::new(String::new());
     let read = Action::new_local(move |(): &()| {
         let paths = paths.get_value();
         let id = detail.with_untracked(|detail| detail.machine.id.clone());
         async move {
+            let scopes = load(&paths).await;
             match client::get(&paths, &id).await {
                 Ok(value) => {
                     error.try_set(String::new());
+                    if let Ok(scopes) = scopes {
+                        registry.try_set(scopes);
+                    }
                     detail.try_set(value);
                 }
                 Err(err) => {
@@ -98,6 +103,7 @@ fn MachineView(
     let reload = Callback::new(move |()| {
         read.dispatch(());
     });
+    on_page_return(move || reload.run(()));
     let name_dirty = RwSignal::new(false);
     let permissions_dirty = RwSignal::new(false);
     use_unsaved_changes_guard(Signal::derive(move || {
@@ -120,7 +126,7 @@ fn MachineView(
             </div>
         </div>
         <MachineName paths detail dirty_out=name_dirty />
-        <MachinePermissions paths detail registry dirty_out=permissions_dirty />
+        <MachinePermissions paths detail registry dirty_out=permissions_dirty reload />
         <MachineSecrets paths detail stopped reload />
         <MachineNetworks detail />
         <MachineSetup application detail />
@@ -135,12 +141,25 @@ fn MachineName(
     detail: RwSignal<MachineDetail>,
     dirty_out: RwSignal<bool>,
 ) -> impl IntoView {
-    let stored = move || detail.with(|detail| detail.machine.name.clone());
+    let present = Memo::new(move |_| detail.with(|detail| detail.machine.name.clone()));
+    // What the draft started from.
+    let seen = RwSignal::new(present.get_untracked());
     let name = RwSignal::new(detail.with_untracked(|detail| detail.machine.name.clone()));
     let error = RwSignal::new(String::new());
     let saved = RwSignal::new(false);
-    let dirty = Signal::derive(move || name.get().trim() != stored());
+    let dirty = Signal::derive(move || name.get().trim() != seen.get());
     Effect::new(move |_| dirty_out.set(dirty.get()));
+    let outdated = Memo::new(move |_| seen.get() != present.get());
+    let follow = move || {
+        seen.set(present.get_untracked());
+        name.set(present.get_untracked());
+    };
+    // A name without changes follows every read.
+    Effect::new(move |_| {
+        if outdated.get() && (!dirty.get() || name.get().trim() == present.get()) {
+            follow();
+        }
+    });
     let save = Action::new_local(move |name: &String| {
         let paths = paths.get_value();
         let id = detail.with_untracked(|detail| detail.machine.id.clone());
@@ -152,6 +171,7 @@ fn MachineName(
     });
     Effect::new(move |_| match save.value().get() {
         Some(Ok(machine)) => {
+            seen.set(machine.name.clone());
             name.set(machine.name.clone());
             detail.update(|detail| detail.machine = machine);
             saved.set(true);
@@ -184,10 +204,11 @@ fn MachineName(
                 summary=Signal::derive(|| "name".to_owned())
                 busy
                 on_discard=Callback::new(move |()| {
-                    name.set(detail.with_untracked(|detail| detail.machine.name.clone()));
+                    follow();
                     error.set(String::new());
                 })
             />
+            <Changed shown=outdated now=Signal::derive(move || format!("the name {}", present.get())) />
             <FormError id="machine-name-error" error />
             <div aria-live="polite">{move || (saved.get() && !dirty.get()).then(|| view! { <Alert kind=AlertKind::Success message="Name saved.".to_owned() /> })}</div>
             <Button button_type="submit" disabled=blocked>{move || if busy.get() { "Saving…" } else { "Save name" }}</Button>

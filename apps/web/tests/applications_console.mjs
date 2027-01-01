@@ -118,10 +118,10 @@ try {
  assert.match(await content('one-time-machine-secret'),new RegExp(`^pms\\.${uuid}\\..{43}$`));
  await clickButton('I saved the secret');await wait(`location.pathname===${JSON.stringify(created+'/machines/'+machineId)}&&${text('No network got a token in the last 30 days.')}`);
  assert(!await evaluate("document.documentElement.innerHTML.includes('pms.')"),'The secret is gone with its window');
- const working="document.querySelectorAll('ul[aria-label=\"Secrets that work\"] > li').length";
+ const working="document.querySelectorAll('ul[aria-label=Secrets] > li').length";
  await clickButton('Create a new secret');await clickButton('Create secret');await wait("document.querySelector('#one-time-machine-secret')");await clickButton('I saved the secret');
  await wait(`${working}===2&&${text('Works until')}`);
- await clickButton('Stop machine');await evaluate("[...document.querySelectorAll('#machine-status button')].at(-1).click()");await wait(`${working}===0&&${text('Secrets that no longer work (2)')}`);
+ await clickButton('Stop machine');await evaluate("[...document.querySelectorAll('#machine-status button')].at(-1).click()");await wait(`${working}===0&&${text('Ended secrets (2)')}`);
  await clickLink(created+'/clients');await wait(newClient);await evaluate(`(${newClient}).click()`);await wait(text('A machine has this too.'));
  // Sign-in activity of one application, then of everybody.
  const rows="document.querySelectorAll('ul[aria-label=\"Activity\"] > li').length";

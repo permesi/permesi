@@ -8,6 +8,7 @@ mod create;
 mod detail;
 mod lifecycle;
 mod permissions;
+mod reveal;
 mod secrets;
 mod setup;
 
@@ -27,7 +28,8 @@ use crate::{
         oauth::paths::ApplicationPaths,
     },
     routes::oauth::common::{
-        EmptyState, FormError, INPUT, LABEL, Loading, SECONDARY, application_context, error_message,
+        EmptyState, FormError, INPUT, LABEL, Loading, SECONDARY, application_context,
+        error_message, on_page_return,
     },
 };
 use leptos::prelude::*;
@@ -35,6 +37,13 @@ use leptos_router::components::A;
 
 /// Permissions that a row names before it only counts the rest.
 const NAMED: usize = 2;
+
+/// Gateways check a token without asking, and accept it for a minute after its end.
+const LAST_TOKEN: &str =
+    "With the standard settings, a gateway can accept the last token for up to six more minutes.";
+
+/// Shown after a change without an answer, when the page has read the machine again.
+const LOOK: &str = "No answer arrived. Look at the status.";
 
 /// What the operator can do about a refused change. Codes of the machine endpoints come with a
 /// text of the server that is made for this page.
@@ -76,6 +85,7 @@ pub(crate) fn MachinesPage() -> impl IntoView {
         async move { client::list(&paths, &search, shown, after.as_deref()).await }
     });
     let any = RwSignal::new(false);
+    on_page_return(move || machines.refetch());
     Effect::new(move |_| {
         if let Some(Ok(page)) = machines.get()
             && !page.items.is_empty()
@@ -216,7 +226,7 @@ fn StateChoice(shown: RwSignal<Shown>, on_change: Callback<Shown>) -> impl IntoV
     </div> }
 }
 
-/// Searches when it is sent. Text that holds a secret stays in the field and goes nowhere.
+/// Searches when it is sent. Text that holds a secret is taken out of the field and goes nowhere.
 #[component]
 fn SearchForm(on_search: Callback<String>) -> impl IntoView {
     let text = RwSignal::new(String::new());

@@ -176,9 +176,11 @@ pub struct PatchMachineRequest {
     pub disabled: Option<bool>,
 }
 
-/// The whole list of permissions of a machine.
+/// The whole list of permissions of a machine. `expected_scopes` are those that the operator saw,
+/// so the server can refuse a list that is made from older ones.
 #[derive(Clone, Debug, Serialize)]
 pub struct MachineScopesRequest {
+    pub expected_scopes: Vec<String>,
     pub scopes: Vec<String>,
     pub shared_with_people: bool,
 }
@@ -243,8 +245,9 @@ impl Setup {
                 "-remoteWrite.oauth2.tokenUrl={}/token",
                 self.issuer
             )),
+            // vmagent cuts a value at commas unless it is in double quotes.
             quoted(&format!(
-                "-remoteWrite.oauth2.scopes={}",
+                "-remoteWrite.oauth2.scopes=\"{}\"",
                 self.scopes.join(";")
             )),
         ]

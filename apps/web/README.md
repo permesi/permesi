@@ -142,7 +142,9 @@ Programs that sign in by themselves are [machines](../../docs/applications.md#ma
 `src/features/machines` has their types and requests and `src/routes/applications/machines` their pages. A new
 secret is only in a signal of the open dialog, never in the result of an action, and closing the dialog drops
 it. Requests that make a secret are never repeated by the console: without an answer the page says where to look.
-The search refuses a text that looks like a secret before it becomes part of an address.
+The search refuses a text that looks like a secret before it becomes part of an address. Fields without changes follow
+every read of a machine. A draft stays and says when somebody else changed the machine, and the server refuses a list of
+permissions that was made from older ones.
 
 `src/features/oauth/client.rs` uses the existing cookie-authenticated HTTP helpers;
 PATCH and PUT use the same API base, request timeout and error decoder. Pure DTOs,
