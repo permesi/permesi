@@ -188,25 +188,32 @@ impl SignIn {
             return Ok(self);
         };
         let hash = hash_session_token(&token);
-        let limited = match SessionKind::from_token(&token) {
+        // The conditions belong into a second statement: PostgreSQL checks those of the locking one
+        // before it waits.
+        let (lock, usable) = match SessionKind::from_token(&token) {
             SessionKind::Full => {
                 self.replaces = Some(hash);
                 return Ok(self);
             }
-            SessionKind::MfaBootstrap => {
-                "SELECT CASE WHEN expires_at>clock_timestamp() AND session_allowed(user_id)
-                     THEN replaces_hash END
-                 FROM user_mfa_bootstrap_sessions WHERE session_hash=$1 FOR UPDATE"
-            }
-            SessionKind::MfaChallenge => {
-                "SELECT CASE WHEN expires_at>clock_timestamp() AND failed_attempts<max_attempts
-                     AND session_allowed(user_id) THEN replaces_hash END
-                 FROM user_mfa_challenge_sessions WHERE session_hash=$1 FOR UPDATE"
-            }
+            SessionKind::MfaBootstrap => (
+                "SELECT FROM user_mfa_bootstrap_sessions WHERE session_hash=$1 FOR UPDATE",
+                "SELECT replaces_hash FROM user_mfa_bootstrap_sessions WHERE session_hash=$1
+                     AND expires_at>clock_timestamp() AND session_allowed(user_id)",
+            ),
+            SessionKind::MfaChallenge => (
+                "SELECT FROM user_mfa_challenge_sessions WHERE session_hash=$1 FOR UPDATE",
+                "SELECT replaces_hash FROM user_mfa_challenge_sessions WHERE session_hash=$1
+                     AND expires_at>clock_timestamp() AND failed_attempts<max_attempts
+                     AND session_allowed(user_id)",
+            ),
         };
-        self.replaces = sqlx::query_scalar(limited)
-            .bind(hash)
-            .fetch_optional(connection)
+        sqlx::query(lock)
+            .bind(&hash)
+            .execute(&mut *connection)
+            .await?;
+        self.replaces = sqlx::query_scalar(usable)
+            .bind(&hash)
+            .fetch_optional(&mut *connection)
             .await?
             .flatten();
         Ok(self)

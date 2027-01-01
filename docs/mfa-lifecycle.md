@@ -19,7 +19,8 @@ transaction. The guard locks the user before the original session, using `FOR NO
 UPDATE` to serialize lifecycle writers while permitting foreign-key checks. Password
 rotation takes the same user writer lock. If factor completion wins, rotation revokes
 its newly issued authority; if rotation wins, completion rejects the removed cookie.
-Expired, missing, foreign-user and wrong-kind sessions never elevate. Bootstrap
+Expired, missing, foreign-user and wrong-kind sessions never elevate. Expiry and attempts are checked
+in a statement after the one that locks the session, so a session that expires during the wait is refused too. Bootstrap
 cookies authorize enrollment only in `required_unenrolled` state. Completion removes
 all bootstrap rows; a second
 old bootstrap cannot replace or add a factor after that transition.

@@ -391,25 +391,35 @@ fn allowed_session(
 
 /// Locks the exact session of `user` and refuses one that is missing, expired, used up or
 /// no longer covered by the rules that let the person in. The
-/// caller holds the lock of the account.
+/// caller holds the lock of the account. The conditions are checked in a second statement: PostgreSQL
+/// checks those of the locking one before it waits, and the session may expire meanwhile.
 async fn lock_session(
     connection: &mut PgConnection,
     user: Uuid,
     hash: &[u8],
     kind: SessionKind,
 ) -> Result<(), StatusCode> {
-    let query = match kind {
-        SessionKind::Full => {
-            "SELECT expires_at>clock_timestamp() AND session_allowed(user_id) FROM user_sessions WHERE user_id=$1 AND session_hash=$2 FOR UPDATE"
-        }
-        SessionKind::MfaBootstrap => {
-            "SELECT expires_at>clock_timestamp() AND session_allowed(user_id) FROM user_mfa_bootstrap_sessions WHERE user_id=$1 AND session_hash=$2 FOR UPDATE"
-        }
-        SessionKind::MfaChallenge => {
-            "SELECT expires_at>clock_timestamp() AND failed_attempts<max_attempts AND session_allowed(user_id) FROM user_mfa_challenge_sessions WHERE user_id=$1 AND session_hash=$2 FOR UPDATE"
-        }
+    let (lock, usable) = match kind {
+        SessionKind::Full => (
+            "SELECT FROM user_sessions WHERE user_id=$1 AND session_hash=$2 FOR UPDATE",
+            "SELECT expires_at>clock_timestamp() AND session_allowed(user_id) FROM user_sessions WHERE user_id=$1 AND session_hash=$2",
+        ),
+        SessionKind::MfaBootstrap => (
+            "SELECT FROM user_mfa_bootstrap_sessions WHERE user_id=$1 AND session_hash=$2 FOR UPDATE",
+            "SELECT expires_at>clock_timestamp() AND session_allowed(user_id) FROM user_mfa_bootstrap_sessions WHERE user_id=$1 AND session_hash=$2",
+        ),
+        SessionKind::MfaChallenge => (
+            "SELECT FROM user_mfa_challenge_sessions WHERE user_id=$1 AND session_hash=$2 FOR UPDATE",
+            "SELECT expires_at>clock_timestamp() AND failed_attempts<max_attempts AND session_allowed(user_id) FROM user_mfa_challenge_sessions WHERE user_id=$1 AND session_hash=$2",
+        ),
     };
-    let valid: Option<bool> = sqlx::query_scalar(query)
+    sqlx::query(lock)
+        .bind(user)
+        .bind(hash)
+        .execute(&mut *connection)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let valid: Option<bool> = sqlx::query_scalar(usable)
         .bind(user)
         .bind(hash)
         .fetch_optional(connection)

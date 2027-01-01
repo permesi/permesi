@@ -9,7 +9,7 @@ use crate::api::handlers::auth::{
     storage::{self, FirstFactor, ProvedAt, SignIn, insert_login_session_on},
 };
 use anyhow::{Context, Result, anyhow};
-use axum::http::{HeaderMap, header::COOKIE};
+use axum::http::{HeaderMap, StatusCode, header::COOKIE};
 use sqlx::{PgConnection, PgPool};
 use std::time::Duration;
 use uuid::Uuid;
@@ -44,6 +44,35 @@ async fn sign_in(pool: &PgPool, user: Uuid, token: Option<&str>) -> Result<Strin
     let token = insert_login_session_on(&mut tx, user, &config, attempt, sign_in).await?;
     tx.commit().await?;
     Ok(token)
+}
+
+/// Returns once another transaction waits for a lock.
+async fn blocked(pool: &PgPool) -> Result<()> {
+    let waiting = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM pg_stat_activity
+                 WHERE datname=current_database() AND wait_event_type='Lock')",
+        )
+        .fetch_one(pool)
+        .await?
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        Ok(())
+    };
+    tokio::time::timeout(Duration::from_secs(10), waiting).await?
+}
+
+/// Starts [`sign_in`] and returns once it waits for a lock.
+async fn blocked_sign_in(
+    pool: &PgPool,
+    user: Uuid,
+    token: &str,
+) -> Result<tokio::task::JoinHandle<Result<String>>> {
+    let (own, token) = (pool.clone(), token.to_owned());
+    let task = tokio::spawn(async move { sign_in(&own, user, Some(&token)).await });
+    blocked(pool).await?;
+    Ok(task)
 }
 
 async fn alive(pool: &PgPool, token: &str) -> Result<bool> {
@@ -210,11 +239,9 @@ async fn a_limited_session_is_read_after_the_code_that_is_being_counted() -> Res
     sqlx::query("UPDATE user_mfa_challenge_sessions SET failed_attempts=max_attempts")
         .execute(&mut *counting)
         .await?;
-    let mut new = std::pin::pin!(sign_in(pool, other, Some(&limited)));
-    let early = tokio::time::timeout(Duration::from_secs(1), &mut new).await;
-    assert!(early.is_err());
+    let new = blocked_sign_in(pool, other, &limited).await?;
     counting.commit().await?;
-    new.await?;
+    new.await??;
     assert!(alive(pool, &old).await?);
     Ok(())
 }
@@ -236,11 +263,9 @@ async fn a_new_sign_in_waits_for_the_session_it_replaces() -> Result<()> {
         ] {
             sqlx::query(lock).bind(user).execute(&mut *busy).await?;
         }
-        let mut new = std::pin::pin!(sign_in(pool, next, Some(&old)));
-        let early = tokio::time::timeout(Duration::from_secs(1), &mut new).await;
-        assert!(early.is_err(), "the old session was skipped");
+        let new = blocked_sign_in(pool, next, &old).await?;
         busy.rollback().await?;
-        let new = tokio::time::timeout(Duration::from_secs(5), new).await??;
+        let new = new.await??;
         assert!(alive(pool, &new).await? && !alive(pool, &old).await?);
     }
     Ok(())
@@ -258,8 +283,7 @@ async fn a_new_sign_in_gives_up_at_its_deadline_and_changes_nothing() -> Result<
     sqlx::query("SELECT FROM user_sessions FOR SHARE")
         .execute(&mut *busy)
         .await?;
-    let refused = tokio::time::timeout(Duration::from_secs(5), sign_in(pool, other, Some(&old)));
-    assert!(refused.await?.is_err());
+    assert!(sign_in(pool, other, Some(&old)).await.is_err());
     busy.rollback().await?;
     assert!(alive(pool, &old).await?);
     let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM user_sessions")
@@ -301,5 +325,113 @@ async fn sign_ins_that_replace_each_others_accounts_do_not_block() -> Result<()>
     left.commit().await?;
     right.commit().await?;
     assert!(!alive(pool, first).await? && !alive(pool, second).await?);
+    Ok(())
+}
+
+/// Stores a limited session of `user` that remembers `replaced`.
+async fn limited_session(
+    pool: &PgPool,
+    user: Uuid,
+    replaced: &str,
+    policy: Policy,
+) -> Result<(&'static str, String)> {
+    let mut connection = pool.acquire().await?;
+    let first = first_factor(&mut connection, Some(replaced)).await?;
+    if matches!(policy, Policy::Challenge) {
+        let token =
+            storage::insert_mfa_challenge_session_on(&mut connection, user, 300, 5, &first).await?;
+        return Ok(("user_mfa_challenge_sessions", token));
+    }
+    let token =
+        storage::insert_mfa_bootstrap_session_on(&mut connection, user, 300, &first).await?;
+    Ok(("user_mfa_bootstrap_sessions", token))
+}
+
+/// Locks the row of `token` without changing it, and lets it expire in a moment.
+async fn held_until_expiry(
+    pool: &PgPool,
+    table: &str,
+    token: &str,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let hash = hash_session_token(token);
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {table} SET expires_at=clock_timestamp()+INTERVAL '150 ms' WHERE session_hash=$1"
+    )))
+    .bind(&hash)
+    .execute(pool)
+    .await?;
+    let mut held = pool.begin().await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT FROM {table} WHERE session_hash=$1 FOR UPDATE"
+    )))
+    .bind(&hash)
+    .execute(&mut *held)
+    .await?;
+    Ok(held)
+}
+
+/// Ends the transaction that [`held_until_expiry`] began as soon as the session has expired.
+async fn released_after_expiry(
+    mut held: sqlx::Transaction<'static, sqlx::Postgres>,
+    table: &str,
+) -> Result<()> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT pg_sleep_until(min(expires_at)) FROM {table} WHERE expires_at>clock_timestamp()
+             AND expires_at<clock_timestamp()+INTERVAL '1 second'"
+    )))
+    .execute(&mut *held)
+    .await?;
+    held.rollback().await?;
+    Ok(())
+}
+
+/// A lock that is given back without a change makes PostgreSQL go on with what it checked before the
+/// wait. The session has expired since.
+#[tokio::test]
+async fn a_limited_session_that_expires_during_the_wait_ends_nothing() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL")?;
+    let pool = &db.pool;
+    let user = insert_active_user(pool, "owner@example.test").await?;
+    let other = insert_active_user(pool, "other@example.test").await?;
+    for policy in [Policy::Challenge, Policy::Enrollment] {
+        let old = insert_session(pool, user).await?;
+        let (table, limited) = limited_session(pool, user, &old, policy).await?;
+        let held = held_until_expiry(pool, table, &limited).await?;
+        let new = blocked_sign_in(pool, other, &limited).await?;
+        released_after_expiry(held, table).await?;
+        new.await??;
+        assert!(alive(pool, &old).await?, "{table}");
+    }
+    Ok(())
+}
+
+/// The same for the request that wants to use the session itself.
+#[tokio::test]
+async fn a_session_that_expires_during_the_wait_is_refused() -> Result<()> {
+    let db = TestDb::new().await?.context("PostgreSQL")?;
+    let pool = &db.pool;
+    let user = insert_active_user(pool, "owner@example.test").await?;
+    sqlx::query("INSERT INTO user_mfa_state (user_id,state) VALUES ($1,'required_unenrolled')")
+        .bind(user)
+        .execute(pool)
+        .await?;
+    let old = insert_session(pool, user).await?;
+    for policy in [Policy::Challenge, Policy::Enrollment, Policy::Full] {
+        let (table, token) = if matches!(policy, Policy::Full) {
+            ("user_sessions", insert_session(pool, user).await?)
+        } else {
+            limited_session(pool, user, &old, policy).await?
+        };
+        let held = held_until_expiry(pool, table, &token).await?;
+        let (own, headers) = (pool.clone(), browser(&token)?);
+        let guard = tokio::spawn(async move {
+            AuthorityGuard::acquire(&own, &headers, user, policy, DEADLINE)
+                .await
+                .map(|_| ())
+        });
+        blocked(pool).await?;
+        released_after_expiry(held, table).await?;
+        assert_eq!(guard.await?, Err(StatusCode::UNAUTHORIZED), "{table}");
+    }
     Ok(())
 }
