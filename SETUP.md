@@ -38,7 +38,8 @@ images, PostgreSQL 19, and OpenBao. For Kubernetes, use the
   TLS and provision the outbox key ring in OpenBao. See [registration and
   delivery setup](docs/registration-security.md).
 - **Container Runtime**: Podman, to run the pre-built service images.
-- **Web Server**: (Nginx, HAProxy, or similar) To serve the static frontend assets.
+- **Web Server**: (Nginx, HAProxy, or similar) To serve the static frontend assets. On Red Hat, Rocky and Alma, SELinux
+  keeps nginx from reaching the services behind it until you run `sudo setsebool -P httpd_can_network_connect 1`.
 
 ---
 
@@ -77,7 +78,7 @@ version first when its release notes ask for it.
 
 To run another Permesi and Genesis on servers that already have one, read [A second instance](docs/second-instance.md) first.
 
-Permesi requires a Postgres 19 instance. You can find the initialization and service schemas in the repository under `db/sql/`.
+Permesi requires a Postgres 19 instance. You can find the initialization and service schemas in the repository under `db/sql/`. On Red Hat, Rocky and Alma also install `postgresql19-contrib`, which has the extension `citext`.
 
 Create the server or its databases with the encoding `UTF8` (`SHOW server_encoding`). A cluster made with `LC_ALL=C` gets `SQL_ASCII`, which counts bytes instead of characters and refuses some names that are not plain ASCII.
 
@@ -276,7 +277,8 @@ To upgrade:
 4. Back up both databases, the roles and OpenBao, and try the backup: restore it on another server as in
    [backup and recovery](docs/backup-recovery.md#on-new-servers). A backup that was never
    restored may be none.
-5. Run each upgrade as the role that owns the tables, with its password in a `PGPASSFILE`:
+5. Run each upgrade as the role that owns the tables, with its password in a `PGPASSFILE`. If OpenBao replaced the
+   passwords, nobody knows them: [log in as the owner](#log-in-as-the-owner) in another way.
 
    ```sh
    psql -X -w "host=<host> port=<port> dbname=permesi user=openbao_permesi sslmode=verify-full" \
@@ -287,12 +289,12 @@ To upgrade:
 
    A [second instance](docs/second-instance.md) uses its own databases and owners, here and in the
    queries above. They end with `The Permesi database is up to date.` and `The Genesis database is up to
-   date.`, and exit code 0. OpenBao manages these passwords if you rotated them; the owners need a login
-   for this step.
+   date.`, and exit code 0.
 6. Start the new version of Genesis and Permesi, then publish its web application. See
    [web application and server versions](#web-application-and-server-versions).
 7. Sign in yourself while visitors are still kept out. If that works, let them in, start again what you
-   wrote down in step 2, except the script for old keys, for `pg_cron` with the numbers from there. Turn user images on only if they were on before:
+   wrote down in step 2, except the script for old keys. For `pg_cron`, use the numbers from there. Turn user
+   images on only if they were on before.
 
    ```sql
    SELECT cron.alter_job(jobid, active := true) FROM cron.job WHERE jobid IN (<numbers>);
@@ -348,10 +350,68 @@ and their settings go back together, and everything since the backup is lost. Fo
 [the order of a restore](docs/backup-recovery.md#restoring) from its first step; it also says what stays in
 OpenBao and how to spare other instances on the same servers.
 
+#### Log in as the owner
+
+After `bao write -f database/rotate-root/…` only OpenBao knows the passwords of `openbao_permesi` and
+`openbao_genesis`. The first two ways work for both databases, for the upgrade and for
+[`after_restore.sql`](docs/backup-recovery.md#restoring).
+
+**On the database server**, without any password. The system user `postgres` may log in as the owners through the
+Unix socket. If `pg_cron` runs the cleanup, you have these lines already. Otherwise put them in once:
+
+```text
+# at the end of pg_ident.conf
+cronmap  postgres  openbao_permesi
+cronmap  postgres  openbao_genesis
+
+# in pg_hba.conf, before the other lines that start with "local"
+local  permesi,permesi_aside  openbao_permesi  peer  map=cronmap
+local  genesis,genesis_aside  openbao_genesis  peer  map=cronmap
+```
+
+`SHOW ident_file` and `SHOW hba_file` name the files. A reload is enough:
+`sudo -u postgres psql -c 'SELECT pg_reload_conf()'`. Copy the whole `db/sql` directory to a place that `postgres`
+can read, which a home directory often is not:
+
+```sh
+sudo cp -r db/sql /var/lib/permesi-sql && sudo chmod -R u=rwX,go=rX /var/lib/permesi-sql
+cd /
+sudo -u postgres psql -X -U openbao_permesi -d permesi -f /var/lib/permesi-sql/upgrade_permesi.sql
+sudo -u postgres psql -X -U openbao_genesis -d genesis -f /var/lib/permesi-sql/upgrade_genesis.sql
+```
+
+**Without access to the server**, for example with a managed database, use a temporary password. Do this once for
+`openbao_permesi` with `permesi`, and once for `openbao_genesis` with `genesis`:
+
+1. As the administrator, in the database `postgres`. `\password` asks for the new one:
+
+   ```sql
+   SET password_encryption = 'scram-sha-256';
+   \password openbao_permesi
+   ```
+
+2. Tell OpenBao right away, or it can't issue logins any more. Its other settings stay:
+
+   ```bash
+   IFS= read -rsp 'Temporary password: ' NEW; echo
+   printf '%s' "$NEW" | bao write database/config/permesi password=-
+   unset NEW
+   ```
+
+3. Run the upgrade of this database with that password.
+4. Let OpenBao replace it with one that only it knows, and check that it can still issue a login:
+
+   ```sh
+   bao write -f database/rotate-root/permesi
+   bao read -field=username database/creds/permesi
+   ```
+
+**On Kubernetes**, OpenBao can also issue a login for the database of Permesi, as follows. After a restore it works
+only if the backup was made after `separate_owner.sql`.
+
 #### Upgrade with a login that OpenBao issues
 
-If OpenBao rotated the password of `openbao_permesi`, nobody can log in as the owner of the tables.
-The tables can belong to a role of their own instead, for which OpenBao issues a login that lasts 15
+The tables of Permesi can belong to a role of their own, for which OpenBao issues a login that lasts 15
 minutes. The Helm chart has a [Job](https://github.com/permesi/permesi-helm/blob/main/docs/install-guide.md#75-upgrade-the-database-with-a-job)
 that uses it. This covers the database of Permesi only; Genesis is upgraded as above.
 

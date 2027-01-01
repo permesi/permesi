@@ -44,6 +44,8 @@ What changed
   change anything when a table is missing that your version had, or when a column of Genesis is missing or different, and
   so does `00_init.sql` for a table. Until now they created a lost table again, empty, and reported success. Tables and
   columns that you added are no problem, but [keep them apart](SETUP.md#upgrading-the-database).
+- The guide says how to [log in as the owner](SETUP.md#log-in-as-the-owner) for the upgrade when OpenBao replaced the
+  passwords, also without Kubernetes.
 - [One order of steps](docs/backup-recovery.md#restoring) now covers every restore, also going back after an upgrade. It
   keeps visitors out until the sign-ins of the backup are ended and what was deleted or blocked since is done again.
 - If somebody wrote a sign-in provider into the database by hand, with an ID that starts with `oidc_`, the upgrade from

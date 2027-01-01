@@ -48,7 +48,7 @@ databases and owners; those of a [second instance](second-instance.md) have its 
    - [In place](#in-place), to go back. Always choose this if another instance or program uses the same PostgreSQL or
      OpenBao: the roles and the OpenBao snapshot cover all of them and would take the others back too.
 3. End all sign-ins, because the backup also brings back those that were ended since: browser sessions and the refresh
-   tokens of applications. You need [a login of the owner](#a-login-of-the-owner), not the administrator: the tables
+   tokens of applications. [Log in as the owner](../SETUP.md#log-in-as-the-owner), not as the administrator: the tables
    could run code of their owner with the rights of whoever changes them.
 
    ```sh
@@ -85,8 +85,8 @@ databases and owners; those of a [second instance](second-instance.md) have its 
    pg_restore --exit-on-error --create -d postgres genesis.dump
    ```
 
-If OpenBao changed the password of an owner between the two backups, its login fails. Set a new one
-[in both places](second-instance.md#when-apply-stops).
+If OpenBao changed the password of an owner between the two backups, its login fails. Set
+[a temporary one](../SETUP.md#log-in-as-the-owner) and let OpenBao replace it.
 
 ### In place
 
@@ -138,14 +138,6 @@ of the old version before step 4, in the workspace of this pair. Its plan must n
 4. Go on with step 3 of the order above. Drop the two databases with `_aside` only when you no longer need them.
 
 To take back only one database, leave the other one out of every command.
-
-### A login of the owner
-
-- If OpenBao issues a [login for the upgrade](../SETUP.md#upgrade-with-a-login-that-openbao-issues), use it here as well,
-  unless the backup is older than `separate_owner.sql`.
-- If you still know the password of `openbao_permesi`, use that.
-- If OpenBao changed it, nobody knows it. Give the role a temporary one and let OpenBao replace it afterwards, as in
-  [a password change that stopped halfway](second-instance.md#when-apply-stops).
 
 ### What changed since the backup
 
