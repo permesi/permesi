@@ -42,8 +42,12 @@ DO $$ BEGIN
 END $$;
 ```
 
-It either does all of it or nothing. The audit log keeps the old ID.
-Nobody can sign in with the renamed row either. Add the server [in the console](sign-in-providers.md) for that.
+It either does all of it or nothing. Sign-ins with this provider that are in progress end. The row gets a new
+revision and time stamp, and the audit log keeps the old ID.
+
+Nobody can sign in with the renamed row. Add the server [in the console](sign-in-providers.md#add-a-server-of-your-own) for
+that. It doesn't know the old connections, and an operator can't make them: each person signs in with a password or a
+passkey and connects it under **Security**.
 
 ## The script that removes old key versions
 

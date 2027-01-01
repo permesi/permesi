@@ -211,13 +211,11 @@ stack configures its own test client.
 
 ### Web application and server versions
 
-Use the web application and the server of the same release; only this pair is tested. In an upgrade the
-server comes first and the web application right after it. In between, a web application that is one
-release behind usually keeps working, but nothing guarantees it, so keep that time short.
+Use the web application and the server of the same release; only this pair is tested. Update both while visitors are
+kept out, in the order of [the upgrade](#upgrading-the-database), and ask people to reload pages that were open.
 
-When coming from before 0.7.4, replace Genesis, Permesi and the web application together and reload any open
-pages. Since then every [admission token has to name its purpose](docs/registration-security.md#admission-tokens),
-which older ones do not do.
+Since 0.7.3 an [admission token can name its purpose](docs/registration-security.md#admission-tokens), and since 0.7.4 it
+has to. So Genesis and a web application of 0.7.2 or older do not work with this version at all.
 
 The web application compares both versions when a page is loaded. If the server is older, or is 0.7.1 or
 older and reports no version, every page says so. **System status**, at `/health` of the web application,
@@ -251,7 +249,7 @@ installation and refuses an older database.
 
 To upgrade:
 
-1. If user images are on, turn them off in the console.
+1. If user images are on, write that down and turn them off in the console.
 2. Pause everything that could use the databases or start the services again: the daily cleanup, a
    supervisor, an autoscaler, and tools such as Flux or Argo CD. Write down what was active; only that is
    started again later. For `pg_cron`, as the administrator in the database `postgres`, with the names of
@@ -275,7 +273,7 @@ To upgrade:
 
    Also check that no Job of a CronJob is still running.
 4. Back up both databases, the roles and OpenBao, and try the backup: restore it on another server as in
-   [backup and recovery](docs/backup-recovery.md#restoring-on-new-servers). A backup that was never
+   [backup and recovery](docs/backup-recovery.md#on-new-servers). A backup that was never
    restored may be none.
 5. Run each upgrade as the role that owns the tables, with its password in a `PGPASSFILE`:
 
@@ -293,7 +291,7 @@ To upgrade:
 6. Start the new version of Genesis and Permesi, then publish its web application. See
    [web application and server versions](#web-application-and-server-versions).
 7. Sign in yourself while visitors are still kept out. If that works, let them in, start again what you
-   wrote down in step 2, for `pg_cron` with the numbers from there, and turn user images on:
+   wrote down in step 2, for `pg_cron` with the numbers from there. Turn user images on only if they were on before:
 
    ```sql
    SELECT cron.alter_job(jobid, active := true) FROM cron.job WHERE jobid IN (<numbers>);
@@ -304,9 +302,10 @@ the old one.
 
 Each database is upgraded on its own. Its schema and revision are committed together, after the result
 was checked, so a failed upgrade leaves that database as it was. One exception: if the connection was
-lost at the very end, the upgrade may be done although `psql` failed. Connect again and run
-`SELECT max(revision) FROM schema_revisions`, or just repeat the upgrade. Otherwise the message says what
-to do:
+lost at the very end, the upgrade may be done although `psql` failed. Just repeat it, or look with
+`SELECT to_regclass('public.schema_revisions')` first: a Genesis of 0.7.0 or 0.7.1 has no such table, so an
+empty answer there means that it was not upgraded. Otherwise `SELECT max(revision) FROM schema_revisions`
+says it. For every other failure the message says what to do:
 
 | Message | What to do |
 | --- | --- |
@@ -314,13 +313,19 @@ to do:
 | `This database belongs to Permesi 0.6 or older` | start with an empty database |
 | `Schema revision … is newer than this script` | use the SQL files of the release that runs on this database, or a later one |
 | `The schema of this database is unknown` | no release made these tables, or the table `schema_revisions` was lost; restore the backup |
-| `Tables that belong to revision … are missing`, or `The schema of this database is not the one of Genesis, these columns are missing or different` | something was lost or changed by hand; restore the backup, or put back what is named. Tables and columns that you added are no problem |
+| `Tables that belong to revision … are missing`, or `The schema of this database is not the one of Genesis, these columns are missing or different` | something was lost or changed by hand; restore the backup, or put back what is named. Tables and columns that you added are no problem, see below |
 | `The rows … of identity_providers use the reserved beginning oidc_` | [rename them](docs/upgrade-by-version.md#a-sign-in-provider-written-by-hand) |
 | `The database … has schema revision …, older than …`, or `… has no schema revision`, from `00_init.sql` | run the upgrade that the message names |
+| `The database … has lost tables of …`, from `00_init.sql` | restore the backup |
+| `Genesis could not store a receipt` | the rest of the message names the cause, for example a rule that you added to `tokens` |
 | `The database … has schema revision …, newer than …`, from `00_init.sql` | use the SQL files of the release that runs on this database, or a later one |
 | `Run the upgrade as the role that owns the Permesi tables` | connect as `openbao_permesi`, or with the login that OpenBao issues for the upgrade |
 | `Run the upgrade as the role that owns the Genesis tables` | connect as `openbao_genesis` |
 | `canceling statement due to lock timeout` | something else uses the tables, such as a backup; repeat afterwards |
+
+**Put your own tables into a schema or a database of their own.** The service can read every table in the schema
+`public` of the Permesi database that belongs to the same owner, also one that you added. The upgrade and
+`00_init.sql` give it that right.
 
 #### If only one of the two upgrades worked
 
@@ -330,30 +335,17 @@ harm. If you cannot fix it now:
 - **Permesi failed, Genesis worked.** The Permesi database is unchanged. Start the old version of both
   services. The tables that Genesis uses have not changed since 0.7.0, so the old Genesis runs on them.
 - **Genesis failed, Permesi worked.** Do not start the old Permesi on the new database: it would start, but
-  nobody tested that. Restore the Permesi database from the backup first, then start the old version of
-  both.
+  nobody tested that. [Go back](#going-back) with the Permesi database only.
 
 Start the old version with its old settings and its web application, sign in, and only then let visitors in
-and start again what you paused. The lists in the next part apply here too.
+and start again what you paused.
 
 #### Going back
 
-Installing an older version without restoring is not supported. These belong together, so all of them go
-back to the state of the backup: both databases, the programs of Permesi and Genesis, the web application,
-their settings, and what OpenBao holds for this pair.
-
-Everything since the backup is lost: new accounts, changed passwords, and also what you blocked or withdrew.
-[Backup and recovery](docs/backup-recovery.md#restoring-on-new-servers) says what to check afterwards.
-
-1. Keep visitors out, and the jobs of step 2 paused. Stop both services.
-2. Restore both databases. If the servers hold nothing else, follow
-   [backup and recovery](docs/backup-recovery.md#restoring-on-new-servers). **If another instance or another
-   program uses the same PostgreSQL or OpenBao, never restore the whole server, its roles or the OpenBao
-   snapshot**: that would take the others back too. Restore only the
-   [two databases of this pair](docs/backup-recovery.md#restoring-one-pair-on-a-shared-server).
-3. End the restored sign-ins with `after_restore.sql`, as described there.
-4. Start the old version with its old settings, and publish its web application.
-5. Sign in, let visitors in, and start again only what you wrote down.
+Installing an older version without restoring is not supported. The databases, the programs, the web application
+and their settings go back together, and everything since the backup is lost. Follow
+[the order of a restore](docs/backup-recovery.md#restoring) from its first step; it also says what stays in
+OpenBao and how to spare other instances on the same servers.
 
 #### Upgrade with a login that OpenBao issues
 

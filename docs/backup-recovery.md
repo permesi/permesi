@@ -4,7 +4,7 @@ Permesi keeps its state in two places that only work together: PostgreSQL holds 
 OpenBao holds the secrets without which nobody can sign in to them. Back up both, and rehearse
 the restore before you need it.
 
-`just rehearse-recovery` runs everything on this page on throwaway containers: it signs up in a
+`just rehearse-recovery` runs the restore on new servers on throwaway containers: it signs up in a
 real browser on the last release, upgrades, destroys both servers, restores them and signs in again.
 CI runs it on every push to `sandbox` with the images it just built.
 
@@ -36,10 +36,38 @@ pg_restore --list permesi.dump >/dev/null && pg_restore --list genesis.dump >/de
 Dumps lose what happened since the last one. For a smaller gap, archive the PostgreSQL WAL with a
 tool such as pgBackRest, which copies the whole cluster and therefore also the roles.
 
-## Restoring on new servers
+## Restoring
 
-1. Keep Permesi and Genesis stopped, and keep visitors out.
-2. Start an empty OpenBao of the same version, initialize and unseal it, and restore the snapshot:
+This is the one order for every restore, after a disaster and when you go back after an upgrade. Use the names of your
+databases and owners; those of a [second instance](second-instance.md) have its name in front.
+
+1. Keep visitors out until step 7, for example with a maintenance page. Stop Permesi and Genesis, and everything that
+   could start them. Pause the daily cleanup and the script that removes old key versions, and write down what was active.
+2. Restore the servers or the databases:
+   - [On new servers](#on-new-servers), if the old ones are lost.
+   - [In place](#in-place), to go back. Always choose this if another instance or program uses the same PostgreSQL or
+     OpenBao: the roles and the OpenBao snapshot cover all of them and would take the others back too.
+3. End all sign-ins, because the backup also brings back those that were ended since: browser sessions and the refresh
+   tokens of applications. You need [a login of the owner](#a-login-of-the-owner), not the administrator: the tables
+   could run code of their owner with the rights of whoever changes them.
+
+   ```sh
+   psql -X -U openbao_permesi -d permesi -f db/sql/after_restore.sql
+   ```
+
+   The file of this version also works for a backup of an older one. Access tokens that applications already hold stay
+   valid until they expire, 5 minutes by default.
+4. Start the mail relay, then Genesis, Permesi and the web application of the version that made the backup, with the
+   settings of that time. Visitors are still kept out.
+5. Do again what was deleted, blocked or withdrawn [since the backup](#what-changed-since-the-backup).
+6. Sign in with a password and with a passkey, and request a password reset to see mail arrive.
+7. Let visitors in, and start the jobs that you wrote down. Jobs of `pg_cron` are in no dump; on new servers
+   [create them again](../SETUP.md#pg_cron-setup-one-time). Start the script that removes old key versions only when you are
+   sure that you keep this state: the other one may need a version that it deletes.
+
+### On new servers
+
+1. Start an empty OpenBao of the same version, initialize and unseal it, and restore the snapshot:
 
    ```sh
    bao operator raft snapshot restore -force openbao.snap
@@ -47,7 +75,7 @@ tool such as pgBackRest, which copies the whole cluster and therefore also the r
 
    `-force` is needed because the new server has other keys. From now on the **original** unseal keys and
    tokens count, and the ones from this initialization are worthless.
-3. Start an empty PostgreSQL of the same major version under the address OpenBao knows, and restore the
+2. Start an empty PostgreSQL of the same major version under the address OpenBao knows, and restore the
    roles, then the databases. The first command leaves out the administrator, here `postgres`: the new
    server has that role already, and the old one's password would replace its password halfway through.
 
@@ -57,28 +85,98 @@ tool such as pgBackRest, which copies the whole cluster and therefore also the r
    pg_restore --exit-on-error --create -d postgres genesis.dump
    ```
 
-4. End all sign-ins, because the backup also brings back those that were ended since. This covers
-   browser sessions and the refresh tokens of connected applications, so everybody signs in again:
+If OpenBao changed the password of an owner between the two backups, its login fails. Set a new one
+[in both places](second-instance.md#when-apply-stops).
+
+### In place
+
+Only the databases of this pair go back. Everything in OpenBao stays current: keys, passwords and logins. They fit the
+restored data, as long as no key version was deleted. Only if you applied the OpenTofu module for the upgrade, apply the one
+of the old version before step 4, in the workspace of this pair. Its plan must not delete or replace a key.
+
+1. Check both archives. The first command shows which database each one restores, the second one which roles it
+   needs; every one of them has to exist.
 
    ```sh
-   psql -X -U openbao_permesi -d permesi -f db/sql/after_restore.sql
+   for dump in permesi.dump genesis.dump; do
+     pg_restore --list "$dump" | grep 'dbname:'
+     pg_restore --create --schema-only -f - "$dump" |
+       sed -nE 's/^(ALTER .* OWNER|GRANT .*) TO ([^; ]+).*/\2/p' | sort -u
+   done
+   psql -X -d postgres -c 'SELECT rolname FROM pg_roles ORDER BY 1' -c 'SELECT datname FROM pg_database ORDER BY 1'
    ```
 
-   If OpenBao rotated the password of `openbao_permesi`, nobody knows it: run the same command as the
-   administrator instead, here `-U postgres`. It changes no ownership.
+   The list of databases must not have `permesi_aside` or `genesis_aside` yet.
+2. As the administrator in the database `postgres`, move the databases aside. Nothing can connect to them meanwhile:
 
-   Access tokens that applications already hold stay valid until they expire, 5 minutes by default.
+   ```sql
+   ALTER DATABASE permesi ALLOW_CONNECTIONS false;
+   ALTER DATABASE genesis ALLOW_CONNECTIONS false;
+   SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname IN ('permesi', 'genesis');
+   ALTER DATABASE permesi RENAME TO permesi_aside;
+   ALTER DATABASE genesis RENAME TO genesis_aside;
+   ALTER DATABASE permesi_aside ALLOW_CONNECTIONS true;
+   ```
 
-5. Bring the mail relay up before Permesi. After a failed delivery Permesi waits up to a minute.
-6. Start Genesis, Permesi and the web application. Sign in with a password and with a passkey, and
-   request a password reset to see mail arrive. Then let visitors in.
-7. Schedule the `pg_cron` jobs again as described in [setup](../SETUP.md#pg_cron-setup-one-time). They live
-   in another database and are not part of these dumps.
+3. Restore both. This brings back their owner, grants and connection limit too:
 
-A restore turns back time. Check what changed since the backup, above all if the restore follows an
-attack: [deleted accounts](account-deletion.md) are back, and changed passwords, removed passkeys, disabled accounts, withdrawn application access, deleted
-OAuth clients, rotated client secrets and bans are as they were before. So are stopped [machines](applications.md#machines)
-and their ended secrets. Look for some that should not work any more:
+   ```sh
+   pg_restore --exit-on-error --create -d postgres permesi.dump
+   pg_restore --exit-on-error --create -d postgres genesis.dump
+   ```
+
+   **If one of them fails**, its database is half finished. Fix the cause, remove only this database, and run its command
+   again. With `psql`, this removes `permesi` only if the original is still aside:
+
+   ```sql
+   SELECT 'DROP DATABASE IF EXISTS permesi WITH (FORCE)'
+   WHERE EXISTS (SELECT FROM pg_database WHERE datname = 'permesi_aside') \gexec
+   ```
+
+   To give up, remove it the same way and give the original its name back with `ALTER DATABASE … RENAME TO …` and
+   `ALLOW_CONNECTIONS true`.
+4. Go on with step 3 of the order above. Drop the two databases with `_aside` only when you no longer need them.
+
+To take back only one database, leave the other one out of every command.
+
+### A login of the owner
+
+- If OpenBao issues a [login for the upgrade](../SETUP.md#upgrade-with-a-login-that-openbao-issues), use it here as well.
+- If you still know the password of `openbao_permesi`, use that.
+- If OpenBao changed it, nobody knows it. Give the role a temporary one and let OpenBao replace it afterwards, as in
+  [a password change that stopped halfway](second-instance.md#when-apply-stops).
+
+### What changed since the backup
+
+A restore turns back time: [deleted accounts](account-deletion.md) and old passwords are back, and so are removed passkeys,
+suspended accounts, withdrawn access, deleted clients, replaced secrets, lifted bans and stopped machines. If you still have the
+newer database, such as `permesi_aside`, ask it as its owner with `psql`. Put in the time of the backup:
+
+```sql
+\set backup '2027-01-01 00:00+00'
+SELECT created_at, 'account deleted' AS what, target_id AS id FROM user_deletion_audit_log WHERE created_at > :'backup'
+UNION ALL SELECT created_at, 'account: ' || action, target_id FROM user_lifecycle_audit_log WHERE created_at > :'backup'
+UNION ALL SELECT created_at, 'operator: ' || action, target_id FROM platform_operator_audit_log
+    WHERE created_at > :'backup' AND action <> 'elevate'
+UNION ALL SELECT created_at, 'application: ' || action, target_id FROM application_audit_log WHERE created_at > :'backup'
+UNION ALL SELECT created_at, 'passkey removed', user_id FROM passkey_audit_log WHERE created_at > :'backup' AND action = 'delete'
+UNION ALL SELECT created_at, 'network banned: ' || coalesce(network::text, 'AS' || asn), id FROM network_bans
+    WHERE created_at > :'backup'
+ORDER BY created_at;
+```
+
+It doesn't show new passwords. Ask people who changed theirs to do it again, above all after an attack. Without the newer
+database, look for secrets in the restored one that should not work any more:
+
+```sql
+SELECT a.name AS application, c.name AS client, s.id AS secret, s.created_at, s.expires_at
+FROM oauth_client_secrets s JOIN oauth_clients c ON c.id = s.client_id JOIN applications a ON a.id = c.application_id
+WHERE a.deleted_at IS NULL AND a.disabled_at IS NULL AND c.deleted_at IS NULL AND c.disabled_at IS NULL
+  AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > now())
+ORDER BY a.name, c.name;
+```
+
+[Machines](applications.md#machines) exist from schema revision 11 on, `SELECT max(revision) FROM schema_revisions` shows it:
 
 ```sql
 SELECT a.name AS application, m.name AS machine, m.id, s.id AS secret, s.created_at, s.expires_at
@@ -89,41 +187,6 @@ WHERE a.deleted_at IS NULL AND a.disabled_at IS NULL AND m.deleted_at IS NULL AN
   AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > now())
 ORDER BY a.name, m.name;
 ```
-
- If OpenBao rotated the owner's database password between the two
-backups, its login fails; set the password in PostgreSQL and in `database/config/permesi` again.
-
-## Restoring one pair on a shared server
-
-Use this when other instances or programs use the same PostgreSQL or OpenBao, for example to go back after an
-upgrade. Only the two databases of this pair are replaced. The other ones, the roles and OpenBao stay as they
-are, so `roles.sql` and the OpenBao snapshot are not used here, and the passwords in OpenBao still fit.
-
-1. Keep visitors out, pause the jobs of this pair and stop its Permesi and Genesis.
-2. As the administrator, in the database `postgres`, end what is still connected and move both databases
-   aside. Repeat the two lines of a database if OpenBao connected again in between:
-
-   ```sql
-   SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'permesi';
-   ALTER DATABASE permesi RENAME TO permesi_aside;
-   SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'genesis';
-   ALTER DATABASE genesis RENAME TO genesis_aside;
-   ```
-
-3. Restore the backup. This also brings back the owner, the grants and the connection limit of each database:
-
-   ```sh
-   pg_restore --exit-on-error --create -d postgres permesi.dump
-   pg_restore --exit-on-error --create -d postgres genesis.dump
-   ```
-
-4. End all sign-ins with `after_restore.sql`, as in step 4 above.
-5. If you applied the OpenTofu module for the upgrade, apply the one of the version you go back to, in the
-   workspace of this pair. Read its plan first: it must not delete or replace a key.
-6. Start the old version with its old settings and its web application, and sign in. Then let visitors in, start
-   the jobs again that were active, and drop the two databases that you moved aside.
-
-Everything written since the backup is lost, as after every restore. The list above says what to check.
 
 ## What to watch
 

@@ -41,8 +41,11 @@ What changed
   without checking whether the services were still connected. If a script of yours runs it at every start, run
   `upgrade_permesi.sql` and `upgrade_genesis.sql` before it when you update.
 - The upgrade scripts say whether a database is too old, newer than the script, or unknown. They also stop before they
-  change anything when a table is missing that every release has, or a column of Genesis. Until now they created a lost
-  table again, empty, and reported success. Tables and columns that you added are no problem.
+  change anything when a table is missing that your version had, or when a column of Genesis is missing or different, and
+  so does `00_init.sql` for a table. Until now they created a lost table again, empty, and reported success. Tables and
+  columns that you added are no problem, but [keep them apart](SETUP.md#upgrading-the-database).
+- [One order of steps](docs/backup-recovery.md#restoring) now covers every restore, also going back after an upgrade. It
+  keeps visitors out until the sign-ins of the backup are ended and what was deleted or blocked since is done again.
 - If somebody wrote a sign-in provider into the database by hand, with an ID that starts with `oidc_`, the upgrade from
   0.7.5 or older stops and names it. [How to keep the row](docs/upgrade-by-version.md#a-sign-in-provider-written-by-hand).
 - **The example files for the OpenBao Agent start with OpenBao 2.7.4.** If you copied `contrib/openbao-agent/*.hcl`, write
