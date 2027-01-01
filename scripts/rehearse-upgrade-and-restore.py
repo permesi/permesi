@@ -483,6 +483,7 @@ server {{
 
             run("podman", "kill", f"{POD}-mail")
             take("ask-reset")
+            asked = time.monotonic()
             until(lambda: self.metric("permesi_email_pending_depth") >= 1, "the backlog metric")
             step("the relay is down: the metrics show the waiting mail")
 
@@ -499,6 +500,8 @@ server {{
             for name in ("password", "passkey"):
                 take(name)
             # The one asked for before the disaster was cancelled, so this can only be the new one.
+            # Permesi takes one request in 60 seconds from an account, which a real restore outlasts.
+            time.sleep(max(0, asked + 61 - time.monotonic()))
             take("ask-reset")
             take("reset")
             take("password")
