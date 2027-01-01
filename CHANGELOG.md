@@ -5,8 +5,9 @@ Releases before 0.7.0 are described on the [releases page](https://github.com/pe
 ## Unreleased
 
 **Apply the SQL before starting the new Permesi.** Stop every replica and run `db/sql/upgrade_permesi.sql` as
-`openbao_permesi` on the database of 0.7.7 or 0.7.6. Permesi needs revision 11 to start. Genesis needs no SQL.
-See [Upgrading the database](SETUP.md#upgrading-the-database).
+`openbao_permesi`. Permesi needs revision 11 to start. **You can come from any release since 0.7.0** and skip the ones in
+between. Genesis needs SQL only if you come from 0.7.0 or 0.7.1: run `db/sql/upgrade_genesis.sql` as well.
+[Upgrading the database](SETUP.md#upgrading-the-database) has the steps, and a table of what else your version needs.
 
 Update Genesis, Permesi and the web app together. No new option has to be set.
 
@@ -34,6 +35,10 @@ What changed
 - A sign-in to an application could fail with 503 when the same person signed in with a password at that moment. A NUL
   character in `redirect_uri` is answered with 400 instead of 503.
 - Genesis refuses an empty `--tls-pem-bundle` at the start and names the setting.
+- `db/sql/00_init.sql` is for new installations. It now refuses the database of an older or newer release before it
+  changes anything, and names the upgrade. Until now it upgraded an older one without checking whether Permesi was still
+  connected. If a script of yours runs it at every start, run `upgrade_permesi.sql` before it when you update.
+- The upgrade scripts say whether a database is too old, newer than the script, or unknown.
 - **The example files for the OpenBao Agent start with OpenBao 2.7.4.** If you copied `contrib/openbao-agent/*.hcl`, write
   `reload = true` without quotes, and remove the line `cache {}`: with it, the Agent can hand out a database login that was
   already revoked. The Helm charts are not affected. [#36](https://github.com/permesi/permesi/issues/36)
