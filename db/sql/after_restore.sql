@@ -9,6 +9,8 @@
 -- docs/backup-recovery.md says how to get a login of the owner.
 \set ON_ERROR_STOP on
 BEGIN;
+-- A schema named like the owner would come first, and could have tables with the same names.
+SET LOCAL search_path = public, pg_temp;
 -- Browser sessions, with the admin pages they opened, and the refresh tokens of applications.
 DELETE FROM user_sessions;
 UPDATE oauth_refresh_families SET revoked_at = clock_timestamp(), revocation_reason = 'recovery'

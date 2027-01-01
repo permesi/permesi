@@ -383,8 +383,9 @@ sudo -u postgres psql -X -U openbao_permesi -d permesi -f "$SQL/<script>"
 `openbao_permesi` with `permesi`, and once for `openbao_genesis` with `genesis`:
 
 1. Check that you reach the right OpenBao and may do the later steps. A
-   [second instance](docs/second-instance.md) also needs `BAO_NAMESPACE`. The first command must show this database and
-   owner, the other two `root`, or a list with `update`. Otherwise stop here:
+   [second instance](docs/second-instance.md) also needs `BAO_NAMESPACE`. The first command must show this server and the
+   owner. Its `connection_url` ends with the database `permesi` for Permesi, and with `postgres` for Genesis. The other
+   two must show `root`, or a list with `update`. Otherwise stop here:
 
    ```sh
    bao read database/config/permesi

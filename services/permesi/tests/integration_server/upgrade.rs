@@ -380,6 +380,16 @@ const USE_RESET: &str = "
 UPDATE password_reset_tokens SET consumed_at = clock_timestamp()
 WHERE token_hash = sha256('used after the backup')";
 
+/// An operator's own tables, in the schema that PostgreSQL looks into before `public`.
+const PRIVATE_TABLES: &str = "
+CREATE SCHEMA openbao_permesi AUTHORIZATION openbao_permesi;
+CREATE TABLE openbao_permesi.user_sessions AS SELECT 1 AS mine;
+CREATE TABLE openbao_permesi.operator_link AS SELECT 1 AS mine;
+ALTER TABLE openbao_permesi.user_sessions OWNER TO openbao_permesi;
+ALTER TABLE openbao_permesi.operator_link OWNER TO openbao_permesi";
+const PRIVATE_ROWS: &str = "SELECT (SELECT count(*) FROM openbao_permesi.user_sessions)
+    + (SELECT count(*) FROM openbao_permesi.operator_link)";
+
 /// A reset is used after the backup, here a copy of the database. In the copy it is open again, as is
 /// everything of its kind, until the script for a restore ran.
 async fn restore_ends_what_works_once(postgres: &PostgresContainer) -> Result<()> {
@@ -396,6 +406,7 @@ async fn restore_ends_what_works_once(postgres: &PostgresContainer) -> Result<()
     admin.close().await?;
 
     let mut restored = PgConnection::connect(&postgres.admin_dsn_for_db("restored")).await?;
+    sqlx::raw_sql(PRIVATE_TABLES).execute(&mut restored).await?;
     let kept: String = sqlx::query_scalar(KEPT_BY_A_RESTORE)
         .fetch_one(&mut restored)
         .await?;
@@ -420,6 +431,10 @@ async fn restore_ends_what_works_once(postgres: &PostgresContainer) -> Result<()
         .fetch_one(&mut restored)
         .await?;
     ensure!(after == kept, "{after} instead of {kept}");
+    let private: i64 = sqlx::query_scalar(PRIVATE_ROWS)
+        .fetch_one(&mut restored)
+        .await?;
+    ensure!(private == 2, "the script changed tables outside of public");
     restored.close().await?;
     sqlx::raw_sql("DROP DATABASE restored WITH (FORCE)")
         .execute(&mut cluster)
