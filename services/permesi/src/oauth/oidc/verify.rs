@@ -53,9 +53,20 @@ pub(crate) struct AccessClaims {
     pub application_id: Uuid,
     pub grant_id: Uuid,
     /// Not issued yet. A later version writes both, and this one has to read its tokens when they run
-    /// side by side.
+    /// side by side. Either may be missing, but null is no value that any version writes.
+    #[serde(default, deserialize_with = "present")]
     pub auth_time: Option<i64>,
+    #[serde(default, deserialize_with = "present")]
     pub acr: Option<String>,
+}
+
+/// Reads a claim that is there, and so refuses null.
+fn present<'de, D, T>(claim: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(claim).map(Some)
 }
 
 impl AccessTokenClaims for AccessClaims {

@@ -87,6 +87,8 @@ async fn access_token_and_receipt_must_agree_about_the_sign_in() -> Result<()> {
         ((None, None), json!({}), true),
         ((None, None), json!({"auth_time":1000}), false),
         ((None, None), json!({"acr":"x"}), false),
+        ((None, None), json!({"auth_time":null}), false),
+        ((None, None), json!({"acr":null}), false),
         ((Some(1000), None), json!({}), false),
         ((Some(1000), None), json!({"auth_time":1000}), true),
         ((Some(1000), None), json!({"auth_time":1001}), false),
@@ -115,6 +117,18 @@ async fn access_token_and_receipt_must_agree_about_the_sign_in() -> Result<()> {
         all.as_object_mut()
             .context("claims")?
             .extend(claims.as_object().context("claims")?.clone());
+        if claims
+            .as_object()
+            .context("claims")?
+            .values()
+            .any(Value::is_null)
+        {
+            assert!(
+                serde_json::from_value::<AccessClaims>(all).is_err(),
+                "{claims}"
+            );
+            continue;
+        }
         let all: AccessClaims = serde_json::from_value(all)?;
         assert_eq!(
             check_receipt(&row, &all).is_ok(),
