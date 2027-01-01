@@ -102,6 +102,8 @@ platform's sign-in activity filtered by this application. What each of them does
 Values that must not outlive a page, such as a password or a one-time secret, are cleared with
 `forget` from `src/routes/oauth/common.rs`. It does not notify anyone: while a page is taken down, a notified
 view would read signals that are already gone, and the panic would stop the whole console.
+A one-time secret also needs `on_page_hidden`: when somebody leaves for another site, the browser can keep the
+page as it is and show it again with the Back button.
 
 Client pages support creation, name changes, exact redirect URI allow-lists, delegated
 scope allow-lists, enable/disable, and deletion. Redirect edits are staged until Save;

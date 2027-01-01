@@ -2,11 +2,12 @@
 //!
 //! Flow Overview: load server metadata, confirm an explicit creation/rotation/revocation,
 //! then refresh metadata. Plaintext lives only in the mounted reveal dialog; action
-//! results contain no secret. Dismissal/navigation clears disclosure. Failed issuance
+//! results contain no secret. Dismissal/navigation clears disclosure, also before the browser
+//! keeps the page for its Back button. Failed issuance
 //! refreshes metadata and offers recovery without an automatic mutation retry.
 
 use super::{
-    common::{CARD, DESTRUCTIVE, FormError, SECONDARY, error_message, forget},
+    common::{CARD, DESTRUCTIVE, FormError, SECONDARY, error_message, forget, on_page_hidden},
     reauth::{ReauthenticateDialog, needs_reauthentication},
 };
 use crate::{
@@ -75,6 +76,7 @@ pub(super) fn CredentialSection(
         forget(&secret);
         forget(&issue.value());
     });
+    on_page_hidden(move || state.drop_secret());
     let busy = Signal::derive(move || issue.pending().get() || revoke.pending().get());
     view! { <section class=CARD aria-labelledby="credential-heading">
         <h3 id="credential-heading" class="mb-3 text-lg font-medium">"Client secrets"</h3>
@@ -204,6 +206,17 @@ struct IssueState {
     error: RwSignal<String>,
     reauth: RwSignal<bool>,
     refresh: RwSignal<u64>,
+}
+
+impl IssueState {
+    /// Closes the dialog only if it shows a secret. One that still waits for its secret stays open,
+    /// or nobody would see what arrives.
+    fn drop_secret(self) {
+        if self.secret.with_untracked(Option::is_some) {
+            self.secret.set(None);
+            self.open.set(false);
+        }
+    }
 }
 
 /// Handles one explicitly confirmed issuance; errors refresh metadata but never retry.

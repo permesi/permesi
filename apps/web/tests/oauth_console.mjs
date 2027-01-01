@@ -476,6 +476,13 @@ try {
  // People without the side navigation open a section from the account home.
  const openSection=async href=>{if(await evaluate("location.pathname!=='/account'")){await click('Account');await wait("location.pathname==='/account'");}const entry=`document.querySelector('section[aria-label="Account sections"] a[href="${href}"]')`;await wait(entry);await evaluate(`${entry}.click()`);await wait(`location.pathname===${JSON.stringify(href)}`);};
  const fill=async(id,value)=>{await wait(`document.getElementById(${JSON.stringify(id)}) && !document.getElementById(${JSON.stringify(id)}).disabled`);return evaluate(`(()=>{const e=document.getElementById(${JSON.stringify(id)});if(!e)throw Error('Missing input');const proto=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`);};
+ // Leaves for another site and comes back. The browser must show the kept page, or this proves nothing.
+ const leaveAndReturn=async()=>{
+  await evaluate('window.keptPage=true');
+  await call('Page.navigate',{url:origin.replace('127.0.0.1','localhost')+'/favicon.ico'});await wait("location.hostname==='localhost'");
+  await evaluate('history.back()');await wait("location.hostname==='127.0.0.1'");
+  assert(await evaluate('window.keptPage===true'),'The browser did not keep the page');
+ };
  const goto=async(p)=>{await call('Page.navigate',{url:origin+p});};
  await call('Runtime.enable');await call('Page.enable');await call('Page.bringToFront');
  // A control replaced by a render between browser commands must be clicked in the turn that found it.
@@ -833,7 +840,10 @@ try {
  const createdSecret=await evaluate("document.querySelector('#one-time-client-secret').textContent");
  assert(!await evaluate(`location.href.includes(${JSON.stringify(createdSecret)}) || Object.values(localStorage).concat(Object.values(sessionStorage)).some(value=>value.includes(${JSON.stringify(createdSecret)}))`),'Secret must never reach browser storage or URL');
  await screenshots('application-created');
- await click('I saved the secret – Add people');await wait(`location.pathname==='${route}/people' && document.body.innerText.includes('Nobody added yet')`);
+ await leaveAndReturn();
+ assert(!await evaluate(`document.documentElement.innerHTML.includes(${JSON.stringify(createdSecret)})`),'Back from another site must not show the secret again');
+ assert.equal(await evaluate("document.querySelector('#created-client-id').textContent"),clientId,'The other values stay');
+ await click('Add people');await wait(`location.pathname==='${route}/people' && document.body.innerText.includes('Nobody added yet')`);
  await evaluate('history.back()');await wait("document.querySelector('#create-application')");
  assert(!await evaluate(`document.documentElement.innerHTML.includes(${JSON.stringify(createdSecret)})`),'Going back must not show the secret again');
  // Who can sign in: every change says what it does and is sent only after a confirmation.
@@ -1158,6 +1168,8 @@ try {
  await click('Create Secret');await click('Confirm Issuance');await wait("document.querySelector('#one-time-client-secret')");
  assert.equal(secrets.find(value=>value.expires_at).expires_at,retiringDeadline,'Recovery must preserve the original overlap deadline');
  const recoveredSecret=await evaluate("document.querySelector('#one-time-client-secret').textContent");
+ await leaveAndReturn();await wait("!document.querySelector('#client-secret-issue').open");
+ assert(!await evaluate(`document.documentElement.innerHTML.includes(${JSON.stringify(recoveredSecret)})`),'Back from another site must not show the secret again');
  await goto(`${route}/scopes`);await wait("document.body.innerText.includes('OAuth Scopes')");
  assert(!await evaluate(`document.body.innerText.includes(${JSON.stringify(recoveredSecret)})`),'Navigation must destroy plaintext disclosure');
  await goto(`${route}/clients/${clientId}`);await wait("document.body.innerText.includes('Client secrets')");

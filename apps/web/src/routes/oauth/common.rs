@@ -12,6 +12,7 @@ use crate::{
     },
 };
 use leptos::prelude::*;
+use leptos_dom::helpers::window_event_listener;
 use leptos_router::{components::A, hooks::use_location, params::Params};
 
 pub const CARD: &str =
@@ -103,6 +104,13 @@ where
         *value = S::Value::default();
         (false, ())
     });
+}
+
+/// Runs when somebody leaves the whole console, before the browser may keep the page to show it
+/// again as it was. A private value has to be gone by then, or the Back button brings it back.
+pub fn on_page_hidden(run: impl Fn() + 'static) {
+    let listener = window_event_listener(leptos::ev::pagehide, move |_| run());
+    on_cleanup(move || listener.remove());
 }
 
 /// Renders one labelled section link. The active look says nothing about authorization.

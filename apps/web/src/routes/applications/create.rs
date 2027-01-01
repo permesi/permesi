@@ -19,7 +19,9 @@ use crate::{
     },
     routes::{
         oauth::{
-            common::{CARD, FormError, INPUT, LABEL, SECONDARY, error_message, forget},
+            common::{
+                CARD, FormError, INPUT, LABEL, SECONDARY, error_message, forget, on_page_hidden,
+            },
             reauth::{ReauthenticateDialog, needs_reauthentication},
         },
         paths,
@@ -79,6 +81,20 @@ pub(crate) fn CreateApplicationPage() -> impl IntoView {
     let created = RwSignal::new(None::<CreatedApplication>);
     on_cleanup(move || {
         forget(&created);
+    });
+    // The browser can show this page again as it was. The other values may stay.
+    on_page_hidden(move || {
+        if created.with_untracked(|value| {
+            value
+                .as_ref()
+                .is_some_and(|value| value.credential.is_some())
+        }) {
+            created.update(|value| {
+                if let Some(value) = value {
+                    value.credential = None;
+                }
+            });
+        }
     });
     view! {
         <div class="min-w-0 space-y-6 text-gray-900 dark:text-white">
