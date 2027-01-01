@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 use super::{secret::MachineSecret, subject};
 use crate::oauth::{
+    client::AuthMethod,
     locking,
     oidc::{MAX_ACCESS_JWT_BYTES, OAuthState},
     scope::OAuthScope,
@@ -108,6 +109,7 @@ pub(crate) async fn prove(
                 coalesce(s.expires_at<=clock_timestamp(),FALSE) AS run_out,
                 m.disabled_at IS NOT NULL AS stopped,m.deleted_at IS NOT NULL AS deleted,
                 a.disabled_at IS NOT NULL OR a.deleted_at IS NOT NULL AS paused,
+                m.auth_method=$3 AS uses_secrets,
                 a.id AS application_id,a.audience
          FROM application_machines m
          JOIN applications a ON a.id=m.application_id
@@ -116,15 +118,19 @@ pub(crate) async fn prove(
     )
     .bind(machine)
     .bind(secret.id())
+    .bind(AuthMethod::ClientSecretBasic.as_str())
     .fetch_optional(pool)
     .await?;
     let Some(row) = row else {
         return Err(TokenError::InvalidClient);
     };
     let stored: Option<Vec<u8>> = row.try_get("secret_hash")?;
-    let right = stored.as_ref().is_some_and(|digest| secret.matches(digest));
+    // A newer version may have given it another method, and its old secret proves nothing then.
+    let uses_secrets: bool = row.try_get("uses_secrets")?;
+    let right = uses_secrets && stored.as_ref().is_some_and(|digest| secret.matches(digest));
     let revoked = row.try_get("revoked")?;
     let reasons = [
+        (!uses_secrets, "other_method"),
         (stored.is_none(), "unknown_secret"),
         (!right, "wrong_secret"),
         (row.try_get("deleted")?, "deleted"),
@@ -316,7 +322,7 @@ impl Signed {
              JOIN application_machine_secrets s ON s.machine_id=m.id AND s.revoked_at IS NULL
                  AND (s.expires_at IS NULL OR s.expires_at>clock_timestamp())
              WHERE m.id=$7 AND a.id=$8 AND s.id=$9 AND a.audience=$10
-                 AND m.disabled_at IS NULL AND m.deleted_at IS NULL",
+                 AND m.disabled_at IS NULL AND m.deleted_at IS NULL AND m.auth_method=$11",
         )
         .bind(self.jti)
         .bind(Sha256::digest(self.response.access_token.expose_secret().as_bytes()).to_vec())
@@ -328,6 +334,7 @@ impl Signed {
         .bind(proof.application)
         .bind(proof.secret)
         .bind(&proof.audience)
+        .bind(AuthMethod::ClientSecretBasic.as_str())
         .execute(&mut *tx)
         .await?
         .rows_affected();

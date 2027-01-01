@@ -996,6 +996,72 @@ async fn machine_token_signed_before_a_change_is_thrown_away() -> Result<()> {
     Ok(())
 }
 
+/// Gives a machine a method that only a newer version knows, as after a rollback.
+async fn use_newer_method(t: &TokenFixture, machine: &Machine) -> Result<()> {
+    sqlx::raw_sql(
+        "ALTER TABLE application_machines DROP CONSTRAINT application_machines_auth_method_check;
+         ALTER TABLE application_machines DISABLE TRIGGER protect_application_machine",
+    )
+    .execute(&t.f.pool)
+    .await?;
+    change(
+        t,
+        "UPDATE application_machines SET auth_method='private_key_jwt' WHERE id=$1",
+        machine.id,
+    )
+    .await
+}
+
+/// The secret is refused before it counts as a proof, so it takes nothing from the machine's budget.
+#[tokio::test]
+async fn machine_with_a_newer_method_is_refused_like_a_wrong_secret() -> Result<()> {
+    let t = TokenFixture::new().await?;
+    let machine = Machine::new(&t).await?;
+    let mut state = runtime_state(&t.f).await?;
+    let mut oauth = (*state.oauth).clone();
+    oauth.config.tokens.machine_attempts = 1;
+    state.oauth = Arc::new(oauth);
+    state.auth = counting(&t.f, &state.pool)?;
+    let service = router(&state);
+    let wrong = format!("pms.{}.{}", machine.secret, "A".repeat(43));
+    let wrong = refusal(&service, &basic(machine.id, &wrong)).await?;
+    use_newer_method(&t, &machine).await?;
+    for _ in 0..3 {
+        let refused = refusal(&service, &basic(machine.id, &machine.text)).await?;
+        assert_eq!(refused, wrong);
+    }
+    assert_eq!(machine.traces(&t).await?, (0, 0));
+    Ok(())
+}
+
+/// The method is read again when the receipt is written.
+#[tokio::test]
+async fn machine_token_signed_before_a_newer_method_is_thrown_away() -> Result<()> {
+    let t = TokenFixture::new().await?;
+    let machine = Machine::new(&t).await?;
+    let (service, stops) = stopping(
+        &t,
+        grant::Stops {
+            before_record: Some(tokio::sync::Barrier::new(2)),
+            while_locked: None,
+        },
+    );
+    let barrier = stops.before_record.as_ref().context("barrier")?;
+    let change = async {
+        barrier.wait().await;
+        let changed = use_newer_method(&t, &machine).await;
+        barrier.wait().await;
+        changed
+    };
+    let (answer, changed) = tokio::join!(machine.ask(&service), change);
+    changed?;
+    let (status, body) = answer?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["error"], "invalid_client");
+    assert_eq!(machine.traces(&t).await?, (0, 0));
+    Ok(())
+}
+
 /// A change that comes later waits for the commit, so its answer means that no more tokens come.
 #[tokio::test]
 async fn machine_change_waits_for_a_token_that_is_being_recorded() -> Result<()> {
