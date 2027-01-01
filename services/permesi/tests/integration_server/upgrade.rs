@@ -364,11 +364,117 @@ async fn upgrade_and_serve(release: Release) -> Result<()> {
         .execute(&mut admin)
         .await?;
     refused(&ctx.postgres, "is newer than this script").await?;
-    let bootstrap = ctx.postgres.bootstrap().await;
+    bootstrap_refused(&ctx.postgres, "schema revision 1000, newer than").await?;
+    let (status, messages) = ctx
+        .postgres
+        .run_script("02_permesi.sql", "permesi", OWNER, &owner_password)
+        .await?;
     ensure!(
-        bootstrap.is_err_and(|error| error.to_string().contains("02_permesi.sql")),
-        "an older schema file must not run over a newer database"
+        status == 3 && messages.contains("newer than this file"),
+        "{messages}"
     );
+    Ok(())
+}
+
+/// Requires that the bootstrap says no for this reason.
+async fn bootstrap_refused(postgres: &PostgresContainer, reason: &str) -> Result<()> {
+    let (status, messages) = postgres
+        .run_script(
+            "00_init.sql",
+            "postgres",
+            postgres.user(),
+            postgres.password(),
+        )
+        .await?;
+    ensure!(
+        status == 3 && messages.contains(reason),
+        "expected a refusal ({reason}), got {status}: {messages}"
+    );
+    Ok(())
+}
+
+/// The roles and databases of the server, which the bootstrap changes first.
+const CLUSTER: &str = "
+SELECT concat_ws(' ', rolname, rolsuper, rolcreaterole, rolcanlogin, rolpassword) FROM pg_authid
+UNION ALL SELECT concat_ws(' ', setdatabase, setrole::regrole, setconfig) FROM pg_db_role_setting
+UNION ALL SELECT concat_ws(' ', roleid::regrole, member::regrole, admin_option, inherit_option, set_option) FROM pg_auth_members
+UNION ALL SELECT concat_ws(' ', datname, datdba::regrole, datconnlimit, datacl) FROM pg_database ORDER BY 1";
+
+/// The bootstrap is not the upgrade. It stops before it changes roles or either database, and runs
+/// nothing that the owner of the tables could have left for an administrator.
+#[tokio::test]
+async fn bootstrap_refuses_an_older_database_and_names_the_upgrade() -> Result<()> {
+    let network = TestNetwork::new("permesi-older");
+    let postgres = used(
+        network.name(),
+        releases::oldest()?,
+        "https://issuer.example",
+    )
+    .await?;
+    let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db("permesi")).await?;
+    // Something that the bootstrap would set right.
+    sqlx::raw_sql(
+        "ALTER DATABASE permesi CONNECTION LIMIT 7; GRANT CONNECT ON DATABASE permesi TO PUBLIC",
+    )
+    .execute(&mut admin)
+    .await?;
+    let before = rows::Stored::now(&mut admin).await?;
+    let schema = definitions(&mut admin).await?;
+    let cluster: Vec<String> = sqlx::query_scalar(CLUSTER).fetch_all(&mut admin).await?;
+
+    bootstrap_refused(&postgres, "upgrade it with upgrade_permesi.sql").await?;
+
+    for (trap, undo) in [
+        (
+            "ALTER TABLE schema_revisions RENAME TO kept;
+             CREATE VIEW schema_revisions AS SELECT trap(3) AS revision",
+            "DROP VIEW schema_revisions; ALTER TABLE kept RENAME TO schema_revisions",
+        ),
+        (
+            "CREATE INDEX trapped ON schema_revisions (revision) WHERE trap(3) = 3",
+            "DROP INDEX trapped",
+        ),
+        (
+            "CREATE STATISTICS trapped ON (trap(3) + revision) FROM schema_revisions",
+            "DROP STATISTICS trapped",
+        ),
+    ] {
+        let trap = format!(
+            "CREATE FUNCTION trap(n INT) RETURNS INT IMMUTABLE LANGUAGE plpgsql AS 'BEGIN RETURN n; END';
+             {trap};
+             CREATE OR REPLACE FUNCTION trap(n INT) RETURNS INT IMMUTABLE LANGUAGE plpgsql
+                 AS 'BEGIN RAISE EXCEPTION ''the code of the owner ran''; END'"
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(trap))
+            .execute(&mut admin)
+            .await?;
+        bootstrap_refused(&postgres, "is not the one of Permesi").await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("{undo}; DROP FUNCTION trap")))
+            .execute(&mut admin)
+            .await?;
+    }
+    sqlx::raw_sql("ALTER TABLE schema_revisions RENAME TO kept")
+        .execute(&mut admin)
+        .await?;
+    bootstrap_refused(&postgres, "schema of this database is unknown").await?;
+    sqlx::raw_sql("ALTER TABLE kept RENAME TO schema_revisions")
+        .execute(&mut admin)
+        .await?;
+
+    let after: Vec<String> = sqlx::query_scalar(CLUSTER).fetch_all(&mut admin).await?;
+    assert_eq!(after, cluster, "a refusal changed roles or databases");
+    assert_eq!(definitions(&mut admin).await?, schema);
+    before.unchanged(&mut admin).await?;
+
+    // After the upgrade it runs again, as often as somebody likes.
+    let (status, messages) = postgres
+        .upgrade_permesi(OWNER, postgres.bootstrap_owner_passwords().0)
+        .await?;
+    ensure!(status == 0, "{messages}");
+    postgres.bootstrap().await?;
+    postgres.bootstrap().await?;
+    assert_eq!(definitions(&mut admin).await?, installed().await?.permesi);
+    before.unchanged(&mut admin).await?;
     Ok(())
 }
 

@@ -104,15 +104,18 @@ fn numbers(text: &str, before: &str, after: char) -> Vec<i32> {
 /// The revision is written down in several files, which have to agree.
 #[test]
 fn schema_revision_is_the_same_everywhere() -> Result<()> {
+    let bootstrap = include_str!("../../../../../db/sql/00_init.sql");
     let schema = include_str!("../../../../../db/sql/02_permesi.sql");
     let upgrade = include_str!("../../../../../db/sql/upgrade_permesi.sql");
     let service = include_str!("../../../src/api/mod.rs");
     let revision = numbers(service, "const SCHEMA_REVISION: i32 = ", ';');
     ensure!(revision.len() == 1, "the service names no revision");
-    assert_eq!(
-        numbers(upgrade, "target CONSTANT INTEGER := ", ';'),
-        revision
-    );
+    for script in [bootstrap, upgrade] {
+        assert_eq!(
+            numbers(script, "target CONSTANT INTEGER := ", ';'),
+            revision
+        );
+    }
     assert_eq!(numbers(schema, "WHERE revision > ", ')'), revision);
     assert_eq!(
         numbers(

@@ -29,8 +29,8 @@ BEGIN
 END $$;
 
 -- Which schema a database has. The first schema change after a release raises the revision here,
--- in upgrade_permesi.sql and in the service (SCHEMA_REVISION). 0.7.0 is revision 3, 0.7.1 is 4,
--- 0.7.2 is 5, 0.7.3 is 6, 0.7.4 is 7, 0.7.5 is 8, 0.7.6 is 9, 0.7.7 is 10, the version after it is 11.
+-- in 00_init.sql, in upgrade_permesi.sql and in the service (SCHEMA_REVISION).
+-- 0.7.0 is revision 3, 0.7.1 is 4, 0.7.2 is 5, 0.7.3 is 6, 0.7.4 is 7, 0.7.5 is 8, 0.7.6 is 9, 0.7.7 is 10, the version after it is 11.
 CREATE TABLE IF NOT EXISTS schema_revisions (
     revision INTEGER PRIMARY KEY CHECK (revision > 0),
     applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()

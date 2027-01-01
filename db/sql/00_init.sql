@@ -30,12 +30,47 @@ SELECT EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname=:'permesi_db') A
 \if :inspect_permesi
 \connect :permesi_db :bootstrap_admin
 SET search_path = pg_catalog, pg_temp;
-DO $$ BEGIN
-    -- 02_permesi.sql refuses this as well, but only after ownership and grants were changed.
+-- 02_permesi.sql refuses some of this as well, but only after ownership and grants were changed.
+BEGIN;
+SET LOCAL lock_timeout = '10s';
+DO $$
+DECLARE
+    -- The revision that 02_permesi.sql in this directory brings.
+    target CONSTANT INTEGER := 11;
+    revisions oid := to_regclass('public.schema_revisions');
+    found INTEGER;
+BEGIN
     IF to_regclass('public.users') IS NOT NULL AND to_regclass('public.application_users') IS NULL THEN
         RAISE EXCEPTION 'This database belongs to Permesi 0.6 or older: 0.7.0 starts with a new, empty database';
     END IF;
+    IF revisions IS NOT NULL THEN
+        -- The owner of the table could have code of its own run by whoever reads it: through a view,
+        -- or through the expression of an index or of statistics, which the planner evaluates. So
+        -- read only a plain table, and lock it first, so that none of that is added in between.
+        IF (SELECT relkind FROM pg_class WHERE oid = revisions) = 'r' THEN
+            LOCK TABLE ONLY public.schema_revisions IN SHARE ROW EXCLUSIVE MODE;
+            revisions := to_regclass('public.schema_revisions');
+        END IF;
+        IF NOT EXISTS (SELECT FROM pg_class AS c JOIN pg_attribute AS a ON a.attrelid = c.oid
+                WHERE c.oid = revisions AND c.relkind = 'r'
+                    AND NOT c.relrowsecurity AND NOT c.relhasrules AND NOT c.relhassubclass
+                    AND a.attname = 'revision' AND a.atttypid = 'int4'::regtype AND a.attgenerated = '')
+            OR EXISTS (SELECT FROM pg_index WHERE indrelid = revisions AND (indexprs IS NOT NULL OR indpred IS NOT NULL))
+            OR EXISTS (SELECT FROM pg_statistic_ext WHERE stxrelid = revisions) THEN
+            RAISE EXCEPTION 'The table schema_revisions of this database is not the one of Permesi';
+        END IF;
+        SELECT max(revision) INTO found FROM ONLY public.schema_revisions;
+    END IF;
+    IF found IS NULL AND to_regclass('public.users') IS NOT NULL THEN
+        RAISE EXCEPTION 'The schema of this database is unknown: it has the tables of Permesi but no revision';
+    END IF;
+    IF found < target THEN
+        RAISE EXCEPTION 'This database has schema revision %, older than %: stop Permesi and upgrade it with upgrade_permesi.sql, nothing was changed', found, target;
+    ELSIF found > target THEN
+        RAISE EXCEPTION 'This database has schema revision %, newer than %: use the SQL of the release that made it, nothing was changed', found, target;
+    END IF;
 END $$;
+COMMIT;
 \connect postgres :bootstrap_admin
 SET search_path = pg_catalog, pg_temp;
 SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtext('permesi-initdb')::bigint);

@@ -102,12 +102,15 @@ Reapplying the same bootstrap format is the supported boundary, and writers shou
 quiesced while it runs. Stop if ownership verification or the verifier fails. The bootstrap
 creates what is missing, never drops a database or role, and refuses an unsupported existing
 layout, such as an `email_outbox` that is not the current sealed-payload layout, instead of
-migrating it. Once OpenBao has rotated its root credentials it owns the owner passwords: do
+migrating it. An existing database with an older or newer schema revision is refused before
+anything changes, roles included; [the upgrade](../SETUP.md#upgrading-the-database) is a script of
+its own. Once OpenBao has rotated its root credentials it owns the owner passwords: do
 not change them with `ALTER ROLE`, and treat credential recovery on an existing cluster as a
 separate operator procedure that this document doesn't cover.
 
 The canonical bootstrap seeds no test client. Seeding is explicit and confined to
-disposable development or test databases. `just db-bootstrap` reapplies bootstrap and the
+disposable development or test databases. After a schema change run `just db-upgrade`.
+`just db-bootstrap` reapplies bootstrap and the
 transactional verifier with that stack's per-checkout owner passwords, then applies
 `seed_test_client.sql` as the Genesis owner. Production never applies that seed.
 

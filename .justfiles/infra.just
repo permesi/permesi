@@ -122,6 +122,18 @@ db-bootstrap:
   just postgres-wait
   podman exec postgres-permesi /docker-entrypoint-initdb.d/00-dev-db.sh bootstrap
 
+[doc("Upgrade both databases to the schema of this checkout; stop the services first")]
+db-upgrade:
+  #!/usr/bin/env zsh
+  set -euo pipefail
+  if [[ -z "$(podman ps -q --filter 'name=^postgres-permesi$' --filter 'label=io.permesi.dev-root={{root}}')" ]]; then
+    echo "No postgres-permesi running for this checkout. Run: just postgres" >&2
+    exit 1
+  fi
+  for service in permesi genesis; do
+    podman exec postgres-permesi psql -Xw -U "openbao_$service" -d "$service" -f "/db/sql/upgrade_$service.sql"
+  done
+
 jaeger: setup-network
   #!/usr/bin/env zsh
   set -euo pipefail

@@ -136,7 +136,8 @@ Bootstrap is available until the first platform operator is assigned. On later v
 | `just rustfs` / `just rustfs-reset` | Start local RustFS avatar object storage or wipe its `permesi-rustfs-data` volume |
 | `just signup-verify-url recipient` | Open the newest verification email for a synthetic development address (for example `person@example.test`) in the local, private Mailpit UI. It reads no outbox database and prints no verification link |
 | `just operator-token` | Mint a fresh OpenBao token with the `permesi-operators` policy |
-| `just db-bootstrap` / `just db-verify` | Reapply canonical SQL bootstrap and verify constraints |
+| `just db-bootstrap` / `just db-verify` | Reapply canonical SQL bootstrap, which refuses a database with an older schema, and verify constraints |
+| `just db-upgrade` | Upgrade both databases to the schema of this checkout; stop the services first |
 | `just dev-tls-certs` | Refresh 24-hour local OpenBao backend TLS certificates without restarting services |
 | `just openapi` / `just openapi-check` | Regenerate `docs/openapi/*.json` or verify byte-for-byte parity |
 | `just stop` / `just reset` | Stop the dev stack or wipe local OpenBao data, `db/data/19`, and the RustFS avatar volume |
