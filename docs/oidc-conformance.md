@@ -42,8 +42,8 @@ This second run is for finding problems and doesn't count as a conformance resul
 | UserInfo takes the access token only in the `Authorization` header | 1 warning | stays |
 | UserInfo returns only some of the profile claims | 1 warning | stays |
 
-OpenID Connect Core requires `prompt=login`, `max_age`, `acr_values` without an error, and `POST` at `/authorize`. Permesi refuses these
-instead of ignoring them, so no application believes that somebody has just signed in again when they haven't.
+OpenID Connect Core requires `prompt=login`, `max_age`, `acr_values` without an error, and `POST` at `/authorize`. Permesi refuses `prompt=login` and `max_age`
+instead of ignoring them, so no application believes that somebody has just signed in again when they haven't. `POST` is simply missing.
 
 The two tests that need a review send a redirect address that isn't registered. Permesi didn't redirect and answered
 with status 400, but its error page didn't say what was wrong.
