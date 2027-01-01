@@ -48,15 +48,19 @@ pub(super) fn MachineSetup(
     )
 }
 
+/// One text to copy, or what to do when this machine has no text that works.
 #[component]
 fn Ready(
     title: &'static str,
     label: &'static str,
-    value: String,
+    value: Result<String, &'static str>,
     note: &'static str,
 ) -> impl IntoView {
     view! { <details class="min-w-0 rounded-lg border border-gray-200 dark:border-gray-700">
         <summary class="cursor-pointer rounded-lg px-4 py-3 text-sm font-medium hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-blue-500 dark:hover:bg-gray-700">{title}</summary>
-        <div class="min-w-0 space-y-3 border-t border-gray-200 p-4 dark:border-gray-700"><p class="text-sm text-gray-600 dark:text-gray-300">{note}</p><CopyValue value label block=true /></div>
+        <div class="min-w-0 space-y-3 border-t border-gray-200 p-4 dark:border-gray-700">{match value {
+            Ok(value) => view! { <p class="text-sm text-gray-600 dark:text-gray-300">{note}</p><CopyValue value label block=true /> }.into_any(),
+            Err(advice) => view! { <p class="text-sm text-gray-600 dark:text-gray-300">{advice}</p> }.into_any(),
+        }}</div>
     </details> }
 }

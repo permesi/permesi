@@ -282,6 +282,18 @@ async function checkPermissions({goto, wait, click, fill, evaluate, requests, sc
   assert(texts[0].includes(`clientID=${agent.machine.id}\n`) && texts[2].includes('https://issuer.example.test/token'));
   await screenshots('machine-page-open');
 
+  // A text that would fail is not shown, only what to do instead.
+  const own = agent.machine.scopes;
+  agent.machine.scopes = [...own, 'rules:read;all'];
+  await goto(`${route}/machines/${agent.machine.id}`);
+  await wait(list('Networks'));
+  await evaluate("document.querySelectorAll('details').forEach(details=>{details.open=true;})");
+  await wait(says('let vmagent ask only for the other permissions that it needs.'));
+  assert.equal(await evaluate("document.querySelectorAll('pre').length"), 2);
+  agent.machine.scopes = own;
+  await goto(`${route}/machines/${agent.machine.id}`);
+  await wait(list('Networks'));
+
   await fill('machine-edit-name', 'Agent of server 13');
   await wait(says('Unsaved changes'));
   await click('Save name');

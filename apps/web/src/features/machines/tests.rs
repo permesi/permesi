@@ -139,13 +139,13 @@ fn setup(scopes: &[&str]) -> Setup {
 }
 
 #[test]
-fn machine_setup_has_the_real_values() {
+fn machine_setup_has_the_real_values() -> Result<(), &'static str> {
     let setup = setup(&["metrics:write", "metrics:read"]);
-    let vmagent = setup.vmagent();
+    let vmagent = setup.vmagent()?;
     assert!(vmagent.contains(&format!("-remoteWrite.oauth2.clientID={ID}\n")));
     assert!(vmagent.contains("\n-remoteWrite.oauth2.tokenUrl=https://auth.example.com/token\n"));
     assert!(vmagent.ends_with("'-remoteWrite.oauth2.scopes=\"metrics:write;metrics:read\"'"));
-    let envoy = setup.envoy();
+    let envoy = setup.envoy()?;
     for line in [
         r#"      issuer: "https://auth.example.com""#,
         r#"      audiences: ["https://auth.example.com/apps/app"]"#,
@@ -154,6 +154,43 @@ fn machine_setup_has_the_real_values() {
         r#"          claims: [{name: principal_kind, values: ["machine"]}]"#,
     ] {
         assert!(envoy.lines().any(|text| text == line), "{line}\n{envoy}");
+    }
+    Ok(())
+}
+
+/// The server, vmagent and Envoy Gateway each have a limit. A text beyond it would fail.
+#[test]
+fn machine_setup_shows_no_text_that_fails() {
+    let many = |count: usize, length: usize| {
+        let names: Vec<_> = (0..count).map(|n| format!("m:{n:0>length$}")).collect();
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        setup(&names)
+    };
+    let most = many(64, 3);
+    assert!(most.curl().is_ok() && most.vmagent().is_ok());
+    // 32 names of 127 and the 31 spaces between them have 4,095 bytes, one longer name 4,096.
+    let mut long = many(32, 125);
+    assert!(long.curl().is_ok());
+    long.scopes
+        .iter_mut()
+        .take(1)
+        .for_each(|name| name.push('x'));
+    assert!(long.curl().is_ok() && long.vmagent().is_ok());
+    long.scopes
+        .iter_mut()
+        .take(1)
+        .for_each(|name| name.push('x'));
+    for setup in [many(65, 3), long] {
+        assert_eq!(setup.curl(), Err(TOO_MANY_FOR_TOKEN));
+        assert_eq!(setup.vmagent(), Err(TOO_MANY_FOR_TOKEN));
+        assert_eq!(setup.envoy(), Err(TOO_MANY_FOR_ENVOY));
+    }
+    assert!(many(16, 3).envoy().is_ok());
+    assert_eq!(many(17, 3).envoy(), Err(TOO_MANY_FOR_ENVOY));
+    for name in ["a:b;c", "a:%{HOME}"] {
+        let setup = setup(&["metrics:write", name]);
+        assert_eq!(setup.vmagent(), Err(UNUSABLE_IN_VMAGENT));
+        assert!(setup.curl().is_ok() && setup.envoy().is_ok(), "{name}");
     }
 }
 
@@ -164,7 +201,7 @@ fn machine_setup_for_curl_is_safe_in_a_shell() -> Result<(), Box<dyn Error>> {
     let name = "a:$(echo>&2;id)`id`'|;*";
     let script = format!(
         "cat() {{ printf %s the-secret; }}\ncurl() {{ command cat; printf '<%s>' \"$@\"; }}\n{}",
-        setup(&["metrics:write", name]).curl()
+        setup(&["metrics:write", name]).curl()?
     );
     let output = Command::new("sh").arg("-c").arg(script).output()?;
     assert_eq!(

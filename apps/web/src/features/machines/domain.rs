@@ -11,6 +11,16 @@ use std::fmt::Write as _;
 const SECRET_RUN: usize = 43;
 const ID_LENGTH: usize = 36;
 
+/// What one request for a token may ask for; the server refuses more. A machine can have more.
+const MAX_TOKEN_SCOPES: usize = 64;
+const MAX_TOKEN_SCOPE_BYTES: usize = 4096;
+/// Envoy Gateway refuses a policy that names more.
+const MAX_ENVOY_SCOPES: usize = 16;
+
+const TOO_MANY_FOR_TOKEN: &str = "This machine has more permissions than one token can have, which is 64 with names of 4,096 characters together, so let the program ask only for those that it needs.";
+const UNUSABLE_IN_VMAGENT: &str = "This machine has a permission with ; or %{ in its name, which vmagent reads as something else, so let vmagent ask only for the other permissions that it needs.";
+const TOO_MANY_FOR_ENVOY: &str = "This machine has more than the 16 permissions that a policy can name, so name only those that your route needs.";
+
 /// Which machines the list shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Shown {
@@ -212,7 +222,7 @@ pub fn holds_secret(text: &str) -> bool {
 }
 
 /// The values that a program and a gateway need. There is no field for the secret, so none of the
-/// texts can have it.
+/// texts can have it. A text that would not work is an error that says what to do instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Setup {
     pub issuer: String,
@@ -222,22 +232,44 @@ pub struct Setup {
 }
 
 impl Setup {
-    /// A request for a token. The secret comes from a file and reaches curl through its input,
-    /// because other people on the computer can read the arguments of a program.
-    #[must_use]
-    pub fn curl(&self) -> String {
-        format!(
-            "printf 'user = \"%s:%s\"\\n' {} \"$(cat permesi-secret)\" |\n  curl --config - \\\n  --data grant_type=client_credentials \\\n  --data-urlencode {} \\\n  {}",
-            self.machine,
-            quoted(&format!("scope={}", self.scopes.join(" "))),
-            quoted(&format!("{}/token", self.issuer)),
-        )
+    /// All permissions as the `scope` of one request for a token.
+    fn token_scope(&self) -> Result<String, &'static str> {
+        let scope = self.scopes.join(" ");
+        if self.scopes.len() > MAX_TOKEN_SCOPES || scope.len() > MAX_TOKEN_SCOPE_BYTES {
+            return Err(TOO_MANY_FOR_TOKEN);
+        }
+        Ok(scope)
     }
 
-    /// The settings of vmagent.
-    #[must_use]
-    pub fn vmagent(&self) -> String {
-        [
+    /// A request for a token. The secret comes from a file and reaches curl through its input,
+    /// because other people on the computer can read the arguments of a program.
+    ///
+    /// # Errors
+    /// One token can't have all permissions.
+    pub fn curl(&self) -> Result<String, &'static str> {
+        let scope = self.token_scope()?;
+        Ok(format!(
+            "printf 'user = \"%s:%s\"\\n' {} \"$(cat permesi-secret)\" |\n  curl --config - \\\n  --data grant_type=client_credentials \\\n  --data-urlencode {} \\\n  {}",
+            self.machine,
+            quoted(&format!("scope={scope}")),
+            quoted(&format!("{}/token", self.issuer)),
+        ))
+    }
+
+    /// The settings of vmagent. It cuts the list at each `;` and puts a variable in place of `%{…}`.
+    ///
+    /// # Errors
+    /// One token can't have all permissions, or vmagent can't ask for one of them.
+    pub fn vmagent(&self) -> Result<String, &'static str> {
+        self.token_scope()?;
+        if self
+            .scopes
+            .iter()
+            .any(|scope| scope.contains(';') || scope.contains("%{"))
+        {
+            return Err(UNUSABLE_IN_VMAGENT);
+        }
+        Ok([
             "-remoteWrite.url=https://write.example.com/api/v1/write".to_owned(),
             format!("-remoteWrite.oauth2.clientID={}", self.machine),
             "-remoteWrite.oauth2.clientSecretFile=/etc/vmagent/permesi-secret".to_owned(),
@@ -251,12 +283,17 @@ impl Setup {
                 self.scopes.join(";")
             )),
         ]
-        .join("\n")
+        .join("\n"))
     }
 
     /// The policy of Envoy Gateway that lets only machines with these permissions in.
-    #[must_use]
-    pub fn envoy(&self) -> String {
+    ///
+    /// # Errors
+    /// A policy can't name all permissions.
+    pub fn envoy(&self) -> Result<String, &'static str> {
+        if self.scopes.len() > MAX_ENVOY_SCOPES {
+            return Err(TOO_MANY_FOR_ENVOY);
+        }
         let mut text = format!(
             r#"apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy
@@ -297,7 +334,7 @@ spec:
             );
         }
         text.push_str("]\n          claims: [{name: principal_kind, values: [\"machine\"]}]");
-        text
+        Ok(text)
     }
 }
 
