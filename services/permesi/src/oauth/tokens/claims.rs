@@ -96,7 +96,10 @@ struct IdClaims<'a> {
     aud: Uuid,
     iat: i64,
     exp: i64,
-    auth_time: i64,
+    /// Left out when nobody knows when the person last proved who they are, so it never says more than
+    /// Permesi knows. A demand of the application was met, and then it is there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auth_time: Option<i64>,
     /// Left out when the client sent none, never null or empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     nonce: Option<&'a str>,
@@ -169,7 +172,7 @@ pub(super) async fn issue(
                         aud: code.client_id,
                         iat: issued_at.to_jiff().as_second(),
                         exp: expires.as_second(),
-                        auth_time: code.auth_time.to_jiff().as_second(),
+                        auth_time: code.proved_at.map(|at| at.to_jiff().as_second()),
                         nonce: code.nonce.as_deref(),
                         at_hash: URL_SAFE_NO_PAD
                             .encode(digest.get(..16).ok_or(TokenError::Unavailable)?),

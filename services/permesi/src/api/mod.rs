@@ -686,6 +686,8 @@ fn is_protocol_route(path: &str) -> bool {
             | "/authorize/resume"
             | "/authorize/consent"
             | "/v1/auth/authorization-provider"
+            | "/v1/auth/authorization"
+            | "/v1/auth/authorization/decline"
     )
 }
 
@@ -695,6 +697,8 @@ fn is_sign_in_route(path: &str) -> bool {
         path,
         "/v1/auth/settings"
             | "/v1/auth/authorization-provider"
+            | "/v1/auth/authorization"
+            | "/v1/auth/authorization/decline"
             | "/v1/auth/session"
             | "/v1/auth/logout"
             | "/v1/auth/opaque/login/start"

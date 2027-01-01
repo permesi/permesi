@@ -334,7 +334,14 @@ async fn every_provider_connects_and_signs_in() -> Result<()> {
         );
         let landing = case.round_trip(&lab, &case.login(), "4711").await?;
         assert_eq!(landing.location, "https://permesi.dev/login?provider=done");
-        assert!(landing.session.is_some(), "{id}");
+        let session = landing.session.context("session")?;
+        let proved: bool = sqlx::query_scalar(
+            "SELECT proved_at IS NOT NULL FROM user_sessions WHERE session_hash=$1",
+        )
+        .bind(hash_session_token(&session))
+        .fetch_one(lab.pool())
+        .await?;
+        assert!(!proved, "{id} says who it is, not that they signed in now");
         case.exchanged_correctly(&lab).await?;
         let landing = case.round_trip(&lab, &case.login(), "4712").await?;
         landing.refused("/login", "no_new_people");

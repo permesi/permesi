@@ -42,7 +42,9 @@ pub struct RedeemedCode {
     pub nonce: Option<String>,
     pub issuer: String,
     pub audience: String,
-    pub auth_time: Timestamp,
+    /// When the person proved who they are. Missing if they came in with a provider only, or with a
+    /// session of unknown age.
+    pub proved_at: Option<Timestamp>,
 }
 
 /// Value-free failure. It names no reason why a code is refused.
@@ -152,6 +154,6 @@ async fn redeem(
         nonce,
         issuer: row.try_get("issuer")?,
         audience: row.try_get("audience")?,
-        auth_time: row.try_get("auth_time")?,
+        proved_at: row.try_get("proved_at")?,
     })
 }

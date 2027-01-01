@@ -4,8 +4,8 @@
 use crate::error::Safe;
 
 use super::{
-    Api, Context, Failure, Fixture, Method, Request, Result, StatusCode, Url, Uuid, Value, begin,
-    callback, check, issue, json, snapshot,
+    Api, Context, Digest as _, Failure, Fixture, Method, Request, Result, Sha256, StatusCode, Url,
+    Uuid, Value, begin, callback, check, issue, json, snapshot,
 };
 use secrecy::ExposeSecret as _;
 
@@ -33,6 +33,53 @@ pub(super) async fn login_resume(context: &mut Context<'_>, fixture: &Fixture) -
         &context.api.origin,
     )?;
     snapshot(context, fixture, &request, &code).await
+}
+
+/// A person who is signed in signs in again because the application demands it. The real Web page has to
+/// show its form instead of going on with the old session, and another replica finishes the request.
+pub(super) async fn fresh_sign_in(context: &mut Context<'_>, fixture: &Fixture) -> Result<()> {
+    context.browser.call(json!({"action":"new","actor":"fresh","origin":context.api.origin,"callback":context.gateway.callback})).await?;
+    for (prompt, max_age) in [
+        ("login consent", None),
+        ("login consent", None),
+        ("consent", Some("0")),
+    ] {
+        let mut request = Request::new(context, fixture)?;
+        request.url = request.changed("prompt", Some(prompt));
+        if let Some(seconds) = max_age {
+            request.url = request.changed("max_age", Some(seconds));
+        }
+        let page = begin(context, &request, "fresh").await?;
+        crate::browser::expect_stage(
+            &page,
+            "login",
+            "A demanded sign-in was skipped for an old session.",
+        )?;
+        context.gateway.replica_b();
+        let login = context.browser.call(json!({"action":"login","actor":"fresh","navigate":false,"email":context.owner.email,"password":context.owner.password.expose_secret()})).await?;
+        let _ = context.api.authenticated(&login).await?;
+        let result = context
+            .browser
+            .call(json!({"action":"decision","actor":"fresh","decision":"allow"}))
+            .await?;
+        let code = callback(
+            &result,
+            &context.gateway.callback,
+            &request.state,
+            "code",
+            &context.api.origin,
+        )?;
+        let fresh: bool = sqlx::query_scalar(
+            "SELECT c.proved_at>=r.min_proved_at FROM oauth_authorization_codes c
+             JOIN oauth_authorization_requests r ON r.id=c.request_id WHERE c.code_hash=$1",
+        )
+        .bind(Sha256::digest(code.as_bytes()).to_vec())
+        .fetch_one(context.pool)
+        .await
+        .safe("Cannot inspect the demanded sign-in.")?;
+        check(fresh, "A code belongs to an older sign-in than demanded.")?;
+    }
+    Ok(())
 }
 
 /// Cancellation issues no code; saved consent covers only the exact request and prompt=consent is honored.

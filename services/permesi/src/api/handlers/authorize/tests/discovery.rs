@@ -131,6 +131,10 @@ async fn discovery_contains_required_members_and_only_implemented_capabilities()
         ])
     );
     assert_eq!(metadata["backchannel_logout_supported"], true);
+    assert_eq!(
+        metadata["prompt_values_supported"],
+        json!(["none", "login", "consent"])
+    );
     assert_eq!(metadata["backchannel_logout_session_supported"], false);
     // Public clients cannot ask about tokens.
     assert_eq!(
@@ -146,6 +150,7 @@ async fn discovery_contains_required_members_and_only_implemented_capabilities()
         "device_authorization_endpoint",
         "pushed_authorization_request_endpoint",
         "check_session_iframe",
+        "acr_values_supported",
     ] {
         assert!(metadata.get(unimplemented).is_none(), "{unimplemented}");
     }

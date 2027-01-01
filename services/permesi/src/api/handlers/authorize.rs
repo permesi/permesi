@@ -2,12 +2,13 @@
 //!
 //! Flow Overview: GET validates and stores the request, then resumes with the existing
 //! session or hands an opaque handle to the Web login route. Resume serves minimal
-//! consent or issues a code using saved consent. POST requires browser binding, the
+//! consent or issues a code using saved consent. An application can demand a new sign-in, which comes first. POST requires browser binding, the
 //! bound full session, and a one-use CSRF capability; form input cannot carry scopes.
 //! Redirects use the exact registered string plus encoded protocol parameters only.
 //! No submitted URL, code, cookie, nonce, SQL error, or authorization context is logged.
 
 pub(crate) mod provider_hint;
+pub(crate) mod sign_in;
 
 use super::auth::{
     AuthConfig, AuthState, Client, RateLimitAction, SessionKind, extract_client_ip,
@@ -19,12 +20,13 @@ use crate::oauth::{
         AuthorizationService, Decision, Error, Outcome, ProtocolError, SessionBinding,
         crypto::SecretValue,
         request::{AuthorizationInput, RequestedScope},
+        storage::Started,
     },
     oidc::{Discovery, OAuthState, TokenSecurityMetadata},
     redirect_uri::RedirectUri,
 };
 use axum::{
-    Extension, Form, Json,
+    Form, Json,
     extract::{
         Query, State,
         rejection::{FormRejection, QueryRejection},
@@ -113,6 +115,7 @@ fn issuer_metadata(oauth: &OAuthState) -> Response {
                 introspection_auth_methods: vec!["client_secret_basic"],
                 authorization_response_iss_parameter_supported: true,
             },
+            prompt_values_supported: vec!["none", "login", "consent"],
             request_parameter_supported: false,
             request_uri_parameter_supported: false,
             claims_parameter_supported: false,
@@ -195,11 +198,11 @@ pub(crate) async fn authorize(
     if auth.providers().is_none() {
         input.provider = None;
     }
-    let id = match service.start(input, &browser).await {
-        Ok(id) => id,
+    let started = match service.start(input, &browser).await {
+        Ok(started) => started,
         Err(error) => return error_response(error, &oauth.config.issuer),
     };
-    let mut response = advance(&service, id, &browser, &headers, Decision::Resume, &auth).await;
+    let mut response = first_advance(&service, &started, &browser, &headers, &auth).await;
     let cookie = format!(
         "{BROWSER_COOKIE}={}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={}",
         browser.expose(),
@@ -341,9 +344,40 @@ async fn session_binding(
         }))
 }
 
-/// Adapts domain outcomes with a shared budget bound to request and browser digest.
-/// A foreign browser cannot exhaust the authentic browser's budget by learning the locator.
-/// PostgreSQL remains responsible for verifying every browser/session/consent binding.
+/// Advances a new request and counts what became of a demanded sign-in when it arrived.
+async fn first_advance(
+    service: &AuthorizationService<'_>,
+    started: &Started,
+    browser: &SecretValue,
+    headers: &HeaderMap,
+    auth: &AuthState,
+) -> Response {
+    let result = outcome(
+        service,
+        started.id,
+        browser,
+        headers,
+        Decision::Resume,
+        auth,
+    )
+    .await;
+    if let Some(demand) = started.demand {
+        let became = match &result {
+            Ok(Ok(Outcome::Login { .. } | Outcome::StillUnmet { .. })) => Some("asked"),
+            Ok(Ok(_)) => Some("met_at_once"),
+            Ok(Err(error)) if matches!(error.protocol, ProtocolError::LoginRequired) => {
+                Some("refused_silent")
+            }
+            _ => None,
+        };
+        if let Some(became) = became {
+            demand.record(became, started.client_id);
+        }
+    }
+    answer(service, auth, result)
+}
+
+/// Adapts domain outcomes of a request that is under way.
 async fn advance(
     service: &AuthorizationService<'_>,
     id: Uuid,
@@ -352,28 +386,63 @@ async fn advance(
     decision: Decision,
     auth: &AuthState,
 ) -> Response {
-    let issuer = &service.config.issuer;
+    let result = outcome(service, id, browser, headers, decision, auth).await;
+    answer(service, auth, result)
+}
+
+/// Advances with a shared budget bound to request and browser digest.
+/// A foreign browser cannot exhaust the authentic browser's budget by learning the locator.
+/// PostgreSQL remains responsible for verifying every browser/session/consent binding.
+async fn outcome(
+    service: &AuthorizationService<'_>,
+    id: Uuid,
+    browser: &SecretValue,
+    headers: &HeaderMap,
+    decision: Decision,
+    auth: &AuthState,
+) -> Result<Result<Outcome, Error>, StatusCode> {
     if let Some(status) = request_rate_limited(auth, id, browser).await {
-        return secured(status.into_response());
+        return Err(status);
     }
-    let session = match session_binding(headers, service.pool).await {
-        Ok(session) => session,
+    let session = session_binding(headers, service.pool).await?;
+    Ok(service
+        .advance(id, browser, session.as_ref(), decision)
+        .await)
+}
+
+fn answer(
+    service: &AuthorizationService<'_>,
+    auth: &AuthState,
+    result: Result<Result<Outcome, Error>, StatusCode>,
+) -> Response {
+    let issuer = &service.config.issuer;
+    let result = match result {
+        Ok(result) => result,
         Err(status) => return secured(status.into_response()),
     };
-    match service
-        .advance(id, browser, session.as_ref(), decision)
-        .await
-    {
+    match result {
         Ok(Outcome::Login {
             request_id,
             expires_at,
             provider_flow,
-        }) => login_redirect(
+            sign_in,
+        }) => redirect_response(&login_location(
             auth.config(),
             request_id,
             expires_at.to_jiff().as_millisecond(),
             provider_flow,
-        ),
+            sign_in,
+        )),
+        Ok(Outcome::StillUnmet {
+            request_id,
+            expires_at,
+        }) => still_unmet_page(&login_location(
+            auth.config(),
+            request_id,
+            expires_at.to_jiff().as_millisecond(),
+            false,
+            true,
+        )),
         Ok(Outcome::Consent {
             request_id,
             csrf,
@@ -459,22 +528,25 @@ fn error_response(error: Error, issuer: &str) -> Response {
     }
 }
 
-/// Send the pending authorization to the configured frontend origin, never the mail path.
-fn login_redirect(
+/// Send the pending authorization to the configured frontend origin, never the mail path. The marks
+/// only tell the page what to ask the server for.
+fn login_location(
     auth: &AuthConfig,
     request_id: Uuid,
     expires_ms: i64,
     provider_flow: bool,
-) -> Response {
-    let hint = if provider_flow {
+    sign_in: bool,
+) -> String {
+    let provider = if provider_flow {
         "&oauth_provider=1"
     } else {
         ""
     };
-    redirect_response(&format!(
-        "{}/login?oauth_request={request_id}&oauth_expires={expires_ms}{hint}",
+    let sign_in = if sign_in { "&oauth_sign_in=1" } else { "" };
+    format!(
+        "{}/login?oauth_request={request_id}&oauth_expires={expires_ms}{provider}{sign_in}",
         auth.frontend_origin()
-    ))
+    )
 }
 
 /// Builds response parameters without parsing/reserializing the original redirect URI.
@@ -485,6 +557,16 @@ fn protocol_redirect(
     state: Option<&str>,
     issuer: &str,
 ) -> Response {
+    redirect_response(&protocol_location(redirect, result, state, issuer))
+}
+
+/// The address of [`protocol_redirect`], for a page that leaves by itself.
+fn protocol_location(
+    redirect: &RedirectUri,
+    result: &[Option<(&str, &str)>],
+    state: Option<&str>,
+    issuer: &str,
+) -> String {
     let mut query = url::form_urlencoded::Serializer::new(String::new());
     query.extend_pairs(result.iter().flatten());
     query.append_pair("iss", issuer);
@@ -496,11 +578,7 @@ fn protocol_redirect(
     } else {
         '?'
     };
-    redirect_response(&format!(
-        "{}{separator}{}",
-        redirect.as_str(),
-        query.finish()
-    ))
+    format!("{}{separator}{}", redirect.as_str(), query.finish())
 }
 
 /// Emits a redirect without ever logging the Location header or response body.
@@ -598,10 +676,37 @@ fn request_refused() -> Response {
     )
 }
 
+/// Ends a circle: this browser keeps coming back with the same session, which is too old for the
+/// application. An outdated copy of the sign-in page does that by itself.
+fn still_unmet_page(login: &str) -> Response {
+    let advice = format!(
+        "Load the sign-in page again, or sign out of Permesi first. <a href=\"{}\">Open the sign-in page</a>",
+        escape_html(login)
+    );
+    message_page(
+        StatusCode::OK,
+        "Sign in again",
+        "The application asks you to sign in again, and that hasn't happened yet.",
+        &advice,
+    )
+}
+
 /// Renders fixed text only: nothing that was submitted may appear on the page. The mark keeps the
 /// router from turning it into the JSON of other errors.
 fn error_page(title: &'static str, reason: &'static str, advice: &'static str) -> Response {
-    secured((StatusCode::BAD_REQUEST, Extension(ErrorPage), Html(format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title} · Permesi</title><style>body{{font:18px system-ui;max-width:38rem;margin:4rem auto;padding:1rem;color:#0f172a;background:#fff}}.brand{{display:inline-flex;align-items:center;gap:.5rem;font-weight:600;margin-bottom:1.5rem}}@media(prefers-color-scheme:dark){{body{{color:#f8fafc;background:#0f172a}}}}</style></head><body><div class=\"brand\">{BRAND_MARK_SVG}<span>Permesi</span></div><h1>{title}</h1><p>{reason}</p><p>{advice}</p></body></html>"))).into_response())
+    let mut page = message_page(StatusCode::BAD_REQUEST, title, reason, advice);
+    page.extensions_mut().insert(ErrorPage);
+    page
+}
+
+/// Renders fixed text, and in `advice` HTML that the caller made safe.
+fn message_page(
+    status: StatusCode,
+    title: &'static str,
+    reason: &'static str,
+    advice: &str,
+) -> Response {
+    secured((status, Html(format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title} · Permesi</title><style>body{{font:18px system-ui;max-width:38rem;margin:4rem auto;padding:1rem;color:#0f172a;background:#fff}}.brand{{display:inline-flex;align-items:center;gap:.5rem;font-weight:600;margin-bottom:1.5rem}}a{{color:#1d4ed8;cursor:pointer}}a:hover{{text-decoration-thickness:3px}}a:focus-visible{{outline:3px solid #345}}@media(prefers-color-scheme:dark){{body{{color:#f8fafc;background:#0f172a}}a{{color:#93c5fd}}}}</style></head><body><div class=\"brand\">{BRAND_MARK_SVG}<span>Permesi</span></div><h1>{title}</h1><p>{reason}</p><p>{advice}</p></body></html>"))).into_response())
 }
 
 /// Applies shared IP protection before OAuth transactions or OpenBao/cache work.
@@ -651,7 +756,7 @@ mod frontend_tests {
     fn authorize_frontend_login_location_ignores_mail_prefix() {
         let auth = AuthConfig::new("https://frontend.test:8443/console".to_owned());
         let request_id = Uuid::nil();
-        let response = login_redirect(&auth, request_id, 100, false);
+        let response = redirect_response(&login_location(&auth, request_id, 100, false, false));
 
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         assert_eq!(

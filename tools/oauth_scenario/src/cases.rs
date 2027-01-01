@@ -28,7 +28,7 @@ mod foundation;
 use foundation::foundation;
 
 mod authorization;
-use authorization::{application_access, cancel_saved, login_resume, validation};
+use authorization::{application_access, cancel_saved, fresh_sign_in, login_resume, validation};
 
 mod redemption;
 use redemption::{bindings, expiration_race};
@@ -184,6 +184,7 @@ pub async fn execute(id: &str, context: &mut Context<'_>, fixture: &Fixture) -> 
             snapshot(context, fixture, &request, &code).await
         }
         "authorization.login_resume" => login_resume(context, fixture).await,
+        "authorization.fresh_sign_in" => fresh_sign_in(context, fixture).await,
         "authorization.cancel_saved" => cancel_saved(context, fixture).await,
         "authorization.validation" => validation(context, fixture).await,
         "authorization.application_access" => application_access(context, fixture).await,

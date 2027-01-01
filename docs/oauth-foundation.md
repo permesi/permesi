@@ -303,8 +303,11 @@ a generic, friendly 400 page instructing the user to restart from the applicatio
 without reissuing a code or reflecting a callback URL.
 `prompt=consent` requires a new explicit decision. `prompt=none` uses saved consent
 only and returns `login_required` or `consent_required` when interaction is needed.
+`prompt=login`, also together with `consent`, and `max_age` demand a new sign-in: a session that proved nothing since the
+demanded time leads to the sign-in page, or to `login_required` with `prompt=none`. [Ask for a new sign-in](step-up.md)
+says what counts and what the application has to check.
 Other prompt values, response modes, Request Objects/URIs, resource/
-audience overrides, max_age, ID-token hints and ACR selection are rejected in this phase.
+audience overrides, ID-token hints and ACR selection are rejected in this phase.
 Unknown extensions and the `claims` parameter are ignored, but known duplicate parameters fail without redirect.
 
 Saved `oauth_grants` belong to one application. An active grant can skip consent only when
@@ -448,7 +451,8 @@ The document advertises only implemented behavior:
   scope names but release no claims, so they are not advertised.
 - UserInfo needs a token with `openid`. Another valid token gets 403 `insufficient_scope`, and a
   request without a token gets a plain `Bearer` challenge.
-- Claims: `sub`, `iss`, `aud`, `exp`, `iat`, `auth_time`, `nonce` if the client sent one, `at_hash`, `name`,
+- `prompt`: `none`, `login` and `consent`.
+- Claims: `sub`, `iss`, `aud`, `exp`, `iat`, `auth_time` if it is known, `nonce` if the client sent one, `at_hash`, `name`,
   `profile`, `picture`, `website`, `email` and `email_verified`.
 - `request`, `request_uri` and `claims` parameters are explicitly unsupported; the first two are
   refused with `request_not_supported` and `request_uri_not_supported`, and `claims` is ignored. There is

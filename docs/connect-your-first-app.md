@@ -96,6 +96,8 @@ Your API still accepts the token for up to five minutes after somebody was suspe
 Before a payment, a deletion or a change of rights, ask Permesi whether the token still counts:
 [Ending access](ending-access.md). There you also find how Permesi can tell your app to end its own session.
 
+To make sure that the person is there right now, for example before changing a bank account, [ask for a new sign-in](step-up.md).
+
 ## If it doesn't work
 
 | What you see | Usual cause |

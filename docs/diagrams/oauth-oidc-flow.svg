@@ -68,7 +68,7 @@
   <text x="30" y="284" class="phase-label">2. LOGIN / MFA RESUME, CONSENT &amp; CODE ISSUANCE</text>
   <line x1="95" y1="308" x2="500" y2="308" stroke="#1d4ed8" stroke-width="1.6" marker-end="url(#arrow-blue)"/>
   <rect x="29.2" y="289" width="536.6" height="15" rx="3" fill="#ffffff" fill-opacity="0.94"/>
-  <text x="297.5" y="300" text-anchor="middle" class="seq-msg" fill="#1d4ed8">Authenticate if needed (/authorize/resume) -&gt; POST /authorize/consent (or saved grant)</text>
+  <text x="297.5" y="300" text-anchor="middle" class="seq-msg" fill="#1d4ed8">Authenticate if needed or demanded (/authorize/resume) -&gt; POST /authorize/consent (or saved grant)</text>
   <line x1="500" y1="344" x2="725" y2="344" stroke="#047857" stroke-width="1.6" marker-end="url(#arrow-emerald)"/>
   <rect x="411.3" y="325" width="402.4" height="15" rx="3" fill="#ffffff" fill-opacity="0.94"/>
   <text x="612.5" y="336" text-anchor="middle" class="seq-msg" fill="#047857">Lock application, check access; save oauth_grants + SHA-256 code</text>

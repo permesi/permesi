@@ -273,14 +273,14 @@ pub(super) async fn claims(
         "OIDC claims or token binding incorrect.",
     )?;
     let hash = Sha256::digest(code.as_bytes()).to_vec();
-    let auth_time: jiff_sqlx::Timestamp =
-        sqlx::query_scalar("SELECT auth_time FROM oauth_authorization_codes WHERE code_hash=$1")
+    let proved_at: jiff_sqlx::Timestamp =
+        sqlx::query_scalar("SELECT proved_at FROM oauth_authorization_codes WHERE code_hash=$1")
             .bind(&hash)
             .fetch_one(context.pool)
             .await
-            .safe("Cannot inspect auth time.")?;
+            .safe("Cannot inspect the time of the sign-in.")?;
     check(
-        value(&identity, "auth_time") == auth_time.to_jiff().as_second(),
+        value(&identity, "auth_time") == proved_at.to_jiff().as_second(),
         "OIDC auth time changed.",
     )?;
     let receipt:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM oauth_token_issuances WHERE code_hash=$1 AND access_token_hash=$2 AND id_token_hash=$3 AND access_jti=$4 AND application_id=$5 AND user_id=$6)")

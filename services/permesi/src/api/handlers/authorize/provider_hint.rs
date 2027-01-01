@@ -209,14 +209,14 @@ async fn choice_session(headers: &HeaderMap, pool: &PgPool) -> Result<ChoiceSess
 }
 
 /// Charge the existing shared IP budget for reading or deciding a preference.
-async fn ip_budget(auth: &AuthState, headers: &HeaderMap) -> Result<(), StatusCode> {
+pub(super) async fn ip_budget(auth: &AuthState, headers: &HeaderMap) -> Result<(), StatusCode> {
     oauth_rate_limited(auth, headers, RateLimitAction::Authorize)
         .await
         .map_or(Ok(()), Err)
 }
 
 /// Extract the `HttpOnly` browser binding before charging the request budget.
-async fn browser_and_budget(
+pub(super) async fn browser_and_budget(
     auth: &AuthState,
     headers: &HeaderMap,
     id: Uuid,

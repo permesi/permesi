@@ -336,7 +336,10 @@ fn document_session_cookie(openapi: &mut utoipa::openapi::OpenApi) {
         let requirement = match path.as_str() {
             // Resuming without a session leads to sign-in. Consent needs both cookies and
             // answers 400, not 401, without them.
-            "/authorize/resume" | "/v1/auth/authorization-provider" => browser.clone(),
+            "/authorize/resume"
+            | "/v1/auth/authorization-provider"
+            | "/v1/auth/authorization"
+            | "/v1/auth/authorization/decline" => browser.clone(),
             "/authorize/consent" => session.clone().add(BROWSER_SCHEME, Vec::<String>::new()),
             path if path.starts_with("/v1/") && !SESSION_FREE.contains(&path) => session.clone(),
             _ => continue,
@@ -390,6 +393,8 @@ fn oauth_router() -> OpenApiRouter<AppState> {
             authorize::provider_hint::get_choice,
             authorize::provider_hint::post_choice
         ))
+        .routes(routes!(authorize::sign_in::get_pending))
+        .routes(routes!(authorize::sign_in::post_decline))
 }
 
 fn cargo_openapi() -> utoipa::openapi::OpenApi {

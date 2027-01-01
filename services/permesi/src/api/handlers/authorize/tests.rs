@@ -33,6 +33,7 @@ use crate::{
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 mod access;
 mod discovery;
+mod fresh_sign_in;
 mod grants;
 mod lifecycle;
 mod token;
@@ -576,14 +577,22 @@ async fn authorize_errors_name_the_refused_parameter_without_its_value() -> Resu
         ),
         ("resource", Some("marker"), "resource is not supported"),
         ("audience", Some("marker"), "audience is not supported"),
-        ("max_age", Some("marker"), "max_age is not supported"),
+        (
+            "max_age",
+            Some("marker"),
+            "max_age must be a number of seconds with at most 10 digits",
+        ),
         (
             "id_token_hint",
             Some("marker"),
             "id_token_hint is not supported",
         ),
         ("acr_values", Some("marker"), "acr_values is not supported"),
-        ("prompt", Some("marker"), "prompt must be none or consent"),
+        (
+            "prompt",
+            Some("marker"),
+            "prompt must be none, or login, consent or both",
+        ),
         (
             "code_challenge",
             None,

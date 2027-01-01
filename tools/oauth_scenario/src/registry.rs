@@ -112,6 +112,11 @@ pub const CASES: &[Case] = &[
         group: "smoke",
     },
     Case {
+        id: "authorization.fresh_sign_in",
+        description: "A signed-in person signs in again for prompt=login and max_age=0, and the code belongs to the new sign-in",
+        group: "security",
+    },
+    Case {
         id: "authorization.cancel_saved",
         description: "Cancellation, saved consent and explicit consent policy",
         group: "security",

@@ -18,6 +18,7 @@ use super::{
     crypto::SecretValue,
     provider_hint::{self, RequestHint},
     request::{AuthorizationInput, RequestedScope, ValidatedRequest, lacks_required_nonce},
+    sign_in::{self, Demand, StoredDemand},
 };
 use crate::api::handlers::auth::activity;
 use crate::oauth::{
@@ -29,6 +30,8 @@ use crate::oauth::{
 /// Active client and application resolved from PostgreSQL, never a browser-selected resource.
 pub(crate) struct ClientContext {
     pub id: Uuid,
+    /// What the client calls itself in a request.
+    pub public_id: Uuid,
     pub application_id: Uuid,
     /// Audience of every access token for this application.
     pub audience: String,
@@ -60,6 +63,13 @@ pub(crate) enum Outcome {
         request_id: Uuid,
         expires_at: Timestamp,
         provider_flow: bool,
+        /// The application demands a new sign-in, which the sign-in page explains.
+        sign_in: bool,
+    },
+    /// The same session keeps coming back without meeting the demand, so no redirect follows.
+    StillUnmet {
+        request_id: Uuid,
+        expires_at: Timestamp,
     },
     Consent {
         request_id: Uuid,
@@ -106,6 +116,22 @@ pub(super) struct RequestRecord {
     pub csrf_hash: Option<Vec<u8>>,
     pub expires_at: Timestamp,
     pub(super) hint: RequestHint,
+    pub(super) demand: StoredDemand,
+}
+
+/// A stored request and what it demands, for the metric.
+pub(crate) struct Started {
+    pub id: Uuid,
+    pub client_id: Uuid,
+    pub demand: Option<Demand>,
+}
+
+/// What a locked full session says about its person.
+pub(super) struct LockedSession {
+    pub auth_time: Timestamp,
+    /// See `user_sessions.proved_at`. Missing if nothing was proved here or nobody knows when.
+    pub proved_at: Option<Timestamp>,
+    pub email: String,
 }
 
 impl RequestRecord {
@@ -129,6 +155,7 @@ impl RequestRecord {
             csrf_hash: row.try_get("csrf_hash")?,
             expires_at: row.try_get("expires_at")?,
             hint: RequestHint::decode(row)?,
+            demand: StoredDemand::decode(row)?,
         })
     }
 }
@@ -140,16 +167,27 @@ impl AuthorizationService<'_> {
         &self,
         input: AuthorizationInput,
         browser: &SecretValue,
-    ) -> Result<Uuid, Error> {
+    ) -> Result<Started, Error> {
         let mut tx = service_utils::database::begin(self.pool).await?;
         set_lock_timeout(&mut tx, self.config).await?;
         let request = input.validate(&mut tx).await?;
         let id = self.persist_request(&mut tx, &request, browser).await?;
         tx.commit().await?;
-        Ok(id)
+        Ok(Started {
+            id,
+            client_id: request.context.public_id,
+            demand: request.max_age.map(|seconds| {
+                if seconds == 0 {
+                    Demand::Login
+                } else {
+                    Demand::MaxAge
+                }
+            }),
+        })
     }
 
-    /// Persists only validated redirect/scope/PKCE inputs with configured TTL.
+    /// Persists only validated redirect/scope/PKCE inputs with configured TTL. A demanded age becomes
+    /// a point in time by the clock that also dates every proof.
     async fn persist_request(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -159,11 +197,12 @@ impl AuthorizationService<'_> {
         let ids: Vec<_> = request.scopes.iter().map(|s| s.id).collect();
         let names: Vec<_> = request.scopes.iter().map(|s| s.name.as_str()).collect();
         let provider = provider_hint::enabled(tx, request.provider).await?;
-        Ok(sqlx::query_scalar("INSERT INTO oauth_authorization_requests (client_id,application_id,redirect_uri,scope_ids,scope_names,code_challenge,state,nonce,prompt,issuer,audience,browser_hash,expires_at,provider_hint) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,statement_timestamp()+($13::bigint * INTERVAL '1 second'),$14) RETURNING id")
+        Ok(sqlx::query_scalar("INSERT INTO oauth_authorization_requests (client_id,application_id,redirect_uri,scope_ids,scope_names,code_challenge,state,nonce,prompt,issuer,audience,browser_hash,expires_at,provider_hint,min_proved_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,statement_timestamp()+($13::bigint * INTERVAL '1 second'),$14,statement_timestamp()-($15::bigint * INTERVAL '1 second')) RETURNING id")
             .bind(request.context.id).bind(request.context.application_id).bind(request.redirect.as_str())
-            .bind(ids).bind(names).bind(request.challenge.as_str()).bind(&request.state).bind(&request.nonce).bind(&request.prompt)
+            .bind(ids).bind(names).bind(request.challenge.as_str()).bind(&request.state).bind(&request.nonce).bind(request.prompt)
             .bind(&self.config.issuer).bind(&request.context.audience).bind(browser.hash()).bind(self.config.request_ttl)
             .bind(provider.as_ref().map(crate::api::handlers::auth::providers::Provider::id))
+            .bind(request.max_age)
             .fetch_one(&mut **tx).await?)
     }
 
@@ -273,10 +312,11 @@ impl AuthorizationService<'_> {
                     request_id: request.id,
                     expires_at: request.expires_at,
                     provider_flow: false,
+                    sign_in: request.demand.kind().is_some(),
                 })
             };
         };
-        let (auth_time, account) = lock_session(tx, session).await?;
+        let locked = lock_session(tx, session).await?;
         if request.user_id.is_some_and(|id| id != session.user_id)
             || request
                 .session_hash
@@ -284,6 +324,11 @@ impl AuthorizationService<'_> {
                 .is_some_and(|hash| !bool::from(hash.ct_eq(&session.hash)))
         {
             return Err(Error::protocol(ProtocolError::AccessDenied));
+        }
+        // Before the access rule: the next person may have access where this one doesn't. Whoever
+        // cancels needs no new sign-in for that.
+        if !request.demand.is_met(&locked) && !matches!(decision, Decision::Cancel(_)) {
+            return ask_again(tx, request, session, &decision).await;
         }
         if !access_allowed(tx, context.application_id, session.user_id).await? {
             return Err(Error::protocol(ProtocolError::AccessDenied));
@@ -327,7 +372,7 @@ impl AuthorizationService<'_> {
                 csrf,
                 client: context.client_name.clone(),
                 application: context.application_name.clone(),
-                account,
+                account: locked.email,
                 callback_origin: url::Url::parse(redirect.as_str())
                     .map_err(|_| Error::protocol(ProtocolError::InvalidRequest))?
                     .origin()
@@ -340,7 +385,7 @@ impl AuthorizationService<'_> {
         } else {
             grant.ok_or_else(|| Error::protocol(ProtocolError::ConsentRequired))?
         };
-        self.issue_code(tx, request, session, grant_id, auth_time, redirect)
+        self.issue_code(tx, request, session, grant_id, &locked, redirect)
             .await
     }
 
@@ -352,20 +397,20 @@ impl AuthorizationService<'_> {
         request: &RequestRecord,
         session: &SessionBinding,
         grant_id: Uuid,
-        auth_time: Timestamp,
+        locked: &LockedSession,
         redirect: &RedirectUri,
     ) -> Result<Outcome, Error> {
         let user_id = session.user_id;
         let code = SecretValue::generate()?;
-        sqlx::query("INSERT INTO oauth_authorization_codes (code_hash,request_id,grant_id,client_id,application_id,user_id,redirect_uri,scope_ids,scope_names,code_challenge,nonce,issuer,audience,auth_time,expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,statement_timestamp()+($15::bigint * INTERVAL '1 second'))")
-            .bind(code.hash()).bind(request.id).bind(grant_id).bind(request.client_id).bind(request.application_id).bind(user_id).bind(&request.redirect).bind(&request.scope_ids).bind(&request.scope_names).bind(&request.challenge).bind(&request.nonce).bind(&self.config.issuer).bind(&request.audience).bind(auth_time).bind(self.config.code_ttl)
-            .execute(&mut **tx).await?;
+        sqlx::query("INSERT INTO oauth_authorization_codes (code_hash,request_id,grant_id,client_id,application_id,user_id,redirect_uri,scope_ids,scope_names,code_challenge,nonce,issuer,audience,auth_time,expires_at,proved_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,statement_timestamp()+($15::bigint * INTERVAL '1 second'),$16)")
+            .bind(code.hash()).bind(request.id).bind(grant_id).bind(request.client_id).bind(request.application_id).bind(user_id).bind(&request.redirect).bind(&request.scope_ids).bind(&request.scope_names).bind(&request.challenge).bind(&request.nonce).bind(&self.config.issuer).bind(&request.audience).bind(locked.auth_time).bind(self.config.code_ttl).bind(locked.proved_at)
+            .execute(&mut **tx).await.map_err(refused_code)?;
         activity::app_signed_in(
             tx,
             user_id,
             request.application_id,
             request.id,
-            auth_time,
+            locked.auth_time,
             &session.client,
         )
         .await?;
@@ -376,6 +421,49 @@ impl AuthorizationService<'_> {
             state: request.state.clone(),
         })
     }
+}
+
+/// Leads to a new sign-in without binding the session that is too old. A request that is bound already,
+/// by a version that didn't know the demand, can't get another session any more.
+async fn ask_again(
+    tx: &mut Transaction<'_, Postgres>,
+    request: &RequestRecord,
+    session: &SessionBinding,
+    decision: &Decision,
+) -> Result<Outcome, Error> {
+    if request.prompt == "none" || request.user_id.is_some() {
+        return Err(Error::protocol(ProtocolError::LoginRequired));
+    }
+    if !matches!(decision, Decision::Resume) {
+        return Err(Error::protocol(ProtocolError::AccessDenied));
+    }
+    Ok(if sign_in::may_ask_again(tx, request.id, session).await? {
+        Outcome::Login {
+            request_id: request.id,
+            expires_at: request.expires_at,
+            provider_flow: false,
+            sign_in: true,
+        }
+    } else {
+        Outcome::StillUnmet {
+            request_id: request.id,
+            expires_at: request.expires_at,
+        }
+    })
+}
+
+/// The database refused a code because its session proves no sign-in that is recent enough. That is an
+/// answer for the application and no failure.
+fn refused_code(error: sqlx::Error) -> Error {
+    let unproved = error
+        .as_database_error()
+        .and_then(sqlx::error::DatabaseError::constraint)
+        == Some("oauth_code_proved_at");
+    if unproved {
+        tracing::error!("The database refused a code for a session without a recent sign-in");
+        return Error::protocol(ProtocolError::LoginRequired);
+    }
+    error.into()
 }
 
 /// Locks an active application, then its active client, against management changes. Each lock is
@@ -418,6 +506,7 @@ pub(crate) async fn lock_client(
     };
     Ok(ClientContext {
         id,
+        public_id,
         application_id,
         audience,
         client_type,
@@ -490,13 +579,18 @@ pub(crate) async fn current_scopes(
 pub(super) async fn lock_session(
     tx: &mut Transaction<'_, Postgres>,
     session: &SessionBinding,
-) -> Result<(Timestamp, String), Error> {
+) -> Result<LockedSession, Error> {
     sqlx::query("SELECT FROM users WHERE id=$1 FOR SHARE")
         .bind(session.user_id)
         .execute(&mut **tx)
         .await?;
-    sqlx::query_as("SELECT s.auth_time,u.email::text FROM user_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_hash=$1 AND s.user_id=$2 AND s.expires_at>clock_timestamp() AND u.status='active' AND session_allowed(u.id) FOR SHARE OF s,u")
-        .bind(&session.hash).bind(session.user_id).fetch_optional(&mut **tx).await?.ok_or_else(|| Error::protocol(ProtocolError::AccessDenied))
+    let (auth_time, proved_at, email) = sqlx::query_as("SELECT s.auth_time,s.proved_at,u.email::text FROM user_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_hash=$1 AND s.user_id=$2 AND s.expires_at>clock_timestamp() AND u.status='active' AND session_allowed(u.id) FOR SHARE OF s,u")
+        .bind(&session.hash).bind(session.user_id).fetch_optional(&mut **tx).await?.ok_or_else(|| Error::protocol(ProtocolError::AccessDenied))?;
+    Ok(LockedSession {
+        auth_time,
+        proved_at,
+        email,
+    })
 }
 
 /// Locks current consent in the exact user/client/application/audience context.
@@ -562,7 +656,10 @@ pub(super) async fn set_lock_timeout(
 }
 
 /// Irreversibly completes one unexpired request while its row lock is held.
-async fn complete_request(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<(), Error> {
+pub(super) async fn complete_request(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+) -> Result<(), Error> {
     let updated = sqlx::query("UPDATE oauth_authorization_requests SET completed_at=clock_timestamp() WHERE id=$1 AND completed_at IS NULL AND expires_at>clock_timestamp()")
         .bind(id).execute(&mut **tx).await?;
     if updated.rows_affected() != 1 {

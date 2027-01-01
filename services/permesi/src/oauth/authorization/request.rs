@@ -15,7 +15,12 @@ use std::collections::HashMap;
 use utoipa::IntoParams;
 use uuid::Uuid;
 
-use super::{Error, ProtocolError, crypto::PkceChallenge, storage::ClientContext};
+use super::{
+    Error, ProtocolError,
+    crypto::PkceChallenge,
+    sign_in::{Prompt, parse_max_age},
+    storage::ClientContext,
+};
 use crate::{
     api::handlers::auth::providers::Provider,
     oauth::{client::ClientType, redirect_uri::RedirectUri, scope::OAuthScope},
@@ -43,6 +48,7 @@ pub(crate) struct AuthorizationInput {
     /// Returned in the ID token. Public clients have to send it with `openid`. For confidential clients
     /// it is recommended. Refused when empty, longer than 2048 bytes or sent without `openid`.
     pub nonce: Option<String>,
+    /// `none`, or a list of `login` (sign in again) and `consent`, separated by a space.
     pub prompt: Option<String>,
     /// Optional sign-in provider from the instance catalog. Ignored for prompt=none.
     pub provider: Option<String>,
@@ -51,6 +57,8 @@ pub(crate) struct AuthorizationInput {
     pub request_uri: Option<String>,
     pub resource: Option<String>,
     pub audience: Option<String>,
+    /// How many seconds ago the person may have signed in, at most. Digits only; 0 is the same as
+    /// `prompt=login`, and more than 30 days count as 30 days. The ID token then has `auth_time`.
     pub max_age: Option<String>,
     pub id_token_hint: Option<String>,
     pub acr_values: Option<String>,
@@ -64,7 +72,9 @@ pub(super) struct ValidatedRequest {
     pub state: Option<String>,
     pub challenge: PkceChallenge,
     pub nonce: Option<String>,
-    pub prompt: String,
+    pub prompt: &'static str,
+    /// How many seconds before the request the person may have proved who they are, at most.
+    pub max_age: Option<i64>,
     pub provider: Option<Provider>,
 }
 
@@ -165,11 +175,6 @@ impl AuthorizationInput {
                 "audience is not supported",
             ),
             (
-                &self.max_age,
-                ProtocolError::InvalidRequest,
-                "max_age is not supported",
-            ),
-            (
                 &self.id_token_hint,
                 ProtocolError::InvalidRequest,
                 "id_token_hint is not supported",
@@ -213,18 +218,11 @@ impl AuthorizationInput {
         redirect: RedirectUri,
     ) -> Result<ValidatedRequest, Error> {
         self.refuse_unsupported()?;
-        let prompt = match self.prompt.as_deref() {
-            None => "default",
-            Some("none") => "none",
-            Some("consent") => "consent",
-            _ => {
-                return Err(Error::refused(
-                    ProtocolError::InvalidRequest,
-                    "prompt must be none or consent",
-                ));
-            }
-        }
-        .to_owned();
+        let Prompt {
+            stored: prompt,
+            login,
+        } = Prompt::parse(self.prompt.as_deref())?;
+        let max_age = parse_max_age(self.max_age.as_deref())?;
         let challenge = self.challenge()?;
         let names = self
             .scope
@@ -272,6 +270,7 @@ impl AuthorizationInput {
             challenge,
             nonce: self.nonce.clone(),
             prompt,
+            max_age: if login { Some(0) } else { max_age },
             provider,
         })
     }

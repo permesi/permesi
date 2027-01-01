@@ -18,6 +18,7 @@ use super::{
     },
 };
 use crate::oauth::{
+    authorization::sign_in::{self, Demand, SIGN_IN_DEMANDS},
     machines::grant::{MACHINE_TOKENS, RESULTS},
     tokens::request::SECRETS_IN_FORM,
 };
@@ -104,6 +105,11 @@ impl<'a> Listener<'a> {
         for result in RESULTS {
             MACHINE_TOKENS.expect([result]);
         }
+        for demand in Demand::ALL {
+            for result in sign_in::RESULTS {
+                SIGN_IN_DEMANDS.expect([demand.as_str(), result]);
+            }
+        }
         for result in ["started", "success", "second_factor_required"] {
             SIGN_INS.expect(["password", result]);
         }
@@ -141,6 +147,7 @@ impl<'a> Listener<'a> {
             BANNED_REQUESTS.render(out, "permesi")?;
             SECRETS_IN_FORM.render(out, "permesi")?;
             MACHINE_TOKENS.render(out, "permesi")?;
+            SIGN_IN_DEMANDS.render(out, "permesi")?;
             email.render(out)
         })
     }

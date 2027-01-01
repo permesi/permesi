@@ -1,0 +1,43 @@
+# What happens to an authorization request with prompt=login or max_age.
+# Render with: d2 --pad 20 fresh-sign-in.d2 fresh-sign-in.svg
+
+direction: down
+
+request: "/authorize with prompt=login or max_age\nThe database clock fixes the demanded time" {
+  style: {fill: "#dbeafe"; stroke: "#1d4ed8"; border-radius: 6}
+}
+check: "Is the time of the session known\nand not before the demanded time?" {
+  shape: diamond
+  style: {fill: "#fef3c7"; stroke: "#d97706"}
+}
+silent: "prompt=none:\nlogin_required" {
+  style: {fill: "#fee2e2"; stroke: "#b91c1c"; border-radius: 6}
+}
+page: "Sign-in page\nNames the application and the reason" {
+  style: {fill: "#ffffff"; stroke: "#2563eb"; border-radius: 6}
+}
+own: "The third time with the same session:\na page without a redirect" {
+  style: {fill: "#ffffff"; stroke: "#64748b"; border-radius: 6}
+}
+back: "Back to the application:\nlogin_required" {
+  style: {fill: "#fee2e2"; stroke: "#b91c1c"; border-radius: 6}
+}
+new: "New session with the time of its first own proof\nThe old session of this browser ends" {
+  style: {fill: "#eef2ff"; stroke: "#4f46e5"; border-radius: 6}
+}
+consent: "Access rule and consent\nThe session is bound to the request" {
+  style: {fill: "#d1fae5"; stroke: "#047857"; border-radius: 6}
+}
+code: "Code\nThe database compares the times once more" {
+  style: {fill: "#d1fae5"; stroke: "#047857"; border-radius: 6}
+}
+
+request -> check
+check -> consent: yes
+check -> page: no
+check -> silent: no
+check -> own: no
+page -> new: signs in
+page -> back: goes back
+new -> check: resumes
+consent -> code: allowed

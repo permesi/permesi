@@ -638,8 +638,8 @@ async fn provider_hint_preserves_fallback_protocol_rules_and_application_access(
     assert!(duplicate.headers().get(LOCATION).is_none());
     for (key, value, expected) in [
         ("prompt", "none", "login_required"),
-        ("prompt", "login", "invalid_request"),
-        ("max_age", "0", "invalid_request"),
+        ("prompt", "select_account", "invalid_request"),
+        ("max_age", "-1", "invalid_request"),
         ("code_challenge_method", "plain", "invalid_request"),
     ] {
         let response = app
@@ -839,5 +839,54 @@ async fn provider_hint_needs_a_nonce_only_from_public_clients() -> Result<()> {
             .fetch_all(lab.pool())
             .await?;
     assert_eq!(stored, vec![None]);
+    Ok(())
+}
+
+/// A provider and a new sign-in together. Somebody without a session is offered the provider. A session
+/// that is too old can't be continued with, neither on the page that is open already nor on a new one,
+/// so the ordinary sign-in page takes over and nothing is bound.
+#[tokio::test]
+async fn provider_hint_never_continues_with_a_session_that_is_too_old() -> Result<()> {
+    let lab = Lab::new().await?;
+    let app = App::new(&lab).await?;
+    let wish = [("provider", "google"), ("max_age", "600")];
+    let full = &lab.f.token;
+    sqlx::query("UPDATE user_sessions SET auth_time=NOW(), proved_at=NOW(), local_auth_at=NOW()")
+        .execute(lab.pool())
+        .await?;
+    let opened = async || -> Result<Browser> {
+        let response = app.authorize(&wish, None).await?;
+        let login = location(&response)?;
+        assert_eq!(parameter(login, "oauth_provider")?, "1");
+        assert_eq!(parameter(login, "oauth_sign_in")?, "1");
+        Ok(Browser {
+            request: parameter(login, "oauth_request")?,
+            binding: cookie(response.headers(), BROWSER_COOKIE).context("browser")?,
+        })
+    };
+    let (shown, later) = (opened().await?, opened().await?);
+    // Recent enough: the person is asked as usual.
+    let choice = shown.get(&app.router, Some(full)).await?;
+    let proof = proof(&choice)?;
+
+    sqlx::query("UPDATE user_sessions SET proved_at=NULL")
+        .execute(lab.pool())
+        .await?;
+    let refused = shown
+        .decide(&app.router, proof, "continue", Some(full), FRONTEND)
+        .await?;
+    assert_eq!(refused, StatusCode::CONFLICT);
+    let choice = later.get(&app.router, Some(full)).await?;
+    assert_eq!(choice.get("state"), Some(&json!("normal")), "{choice}");
+    for response in [
+        later.resume(&app.router, Some(full)).await?,
+        app.authorize(&wish, Some(full)).await?,
+    ] {
+        let login = location(&response)?;
+        assert_eq!(parameter(login, "oauth_sign_in")?, "1");
+        assert!(parameter(login, "oauth_provider").is_err(), "{login}");
+    }
+    let bound = "SELECT count(*) FROM oauth_authorization_requests WHERE session_hash IS NOT NULL";
+    assert_eq!(lab.count(bound).await?, 0);
     Ok(())
 }

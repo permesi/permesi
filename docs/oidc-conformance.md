@@ -32,8 +32,8 @@ This second run is for finding problems and doesn't count as a conformance resul
 
 | Difference | Effect in the second run | Plan |
 | --- | --- | --- |
-| `prompt=login` is refused | 1 failed | open |
-| `max_age` is refused | 2 failed | [#114](https://github.com/permesi/permesi/issues/114) |
+| `prompt=login` was refused | 1 failed | changed: [now supported](#changed-after-the-run) |
+| `max_age` was refused | 2 failed | changed: [now supported](#changed-after-the-run) |
 | `acr_values` is refused | 1 failed | [#114](https://github.com/permesi/permesi/issues/114) |
 | `id_token_hint` is refused | 1 failed | open |
 | The `claims` parameter was refused | 1 failed | changed: [now ignored](#changed-after-the-run) |
@@ -42,8 +42,8 @@ This second run is for finding problems and doesn't count as a conformance resul
 | UserInfo takes the access token only in the `Authorization` header | 1 warning | stays |
 | UserInfo returns only some of the profile claims | 1 warning | stays |
 
-OpenID Connect Core requires `prompt=login`, `max_age`, `acr_values` without an error, and `POST` at `/authorize`. Permesi refuses `prompt=login` and `max_age`
-instead of ignoring them, so no application believes that somebody has just signed in again when they haven't. `POST` is simply missing.
+OpenID Connect Core requires `acr_values` without an error, and `POST` at `/authorize`. Permesi refuses `acr_values`
+instead of ignoring it, so no application believes that somebody signed in more strongly than they did. `POST` is simply missing.
 
 The two tests that need a review send a redirect address that isn't registered. Permesi didn't redirect and answered
 with status 400, but its error page didn't say what was wrong.
@@ -52,6 +52,7 @@ The skipped tests are for the scopes `address` and `phone` and for request objec
 
 ## Changed after the run
 
+- **`prompt=login` and `max_age` work.** See [Ask for a new sign-in](step-up.md). We haven't run the suite again yet.
 - **`claims` is ignored.** The metadata always said that Permesi doesn't support it. An application that sends it gets the claims of
   its scopes. We expect a warning instead of the failure, because the test asks for `name` without the scope `profile`.
 - **Errors say more.** If Permesi can't send an error back to the application, the person sees a page that names the possible reasons:

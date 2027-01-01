@@ -16,7 +16,7 @@ permesi -> client: "Issuer metadata & RS256 public keys (cached)"
 
 browser -> permesi: "GET /authorize (response_type=code, S256 PKCE, exact redirect_uri, nonce with openid)"
 permesi -> postgres: "Validate active client, application, redirect & scope allow-list; save request + __Host cookie"
-permesi -> browser: "Login / MFA via Web Console if needed -> /authorize/resume"
+permesi -> browser: "Login / MFA via Web Console if needed (also for prompt=login or max_age) -> /authorize/resume"
 
 # Phase 2: Consent per Application & Code Issuance
 browser -> permesi: "POST /authorize/consent (Allow + CSRF) or saved grant"

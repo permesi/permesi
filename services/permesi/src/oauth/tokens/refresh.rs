@@ -259,7 +259,8 @@ async fn current_authority(
         nonce: None,
         issuer: row.try_get("issuer")?,
         audience: row.try_get("audience")?,
-        auth_time: row.try_get("auth_time")?,
+        // A refresh gives no ID token, and no other token says it yet.
+        proved_at: None,
     }))
 }
 

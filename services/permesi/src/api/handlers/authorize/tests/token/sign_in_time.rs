@@ -1,4 +1,4 @@
-//! `auth_time`: no access token claims one yet, and one that does must agree with its receipt.
+//! `auth_time`: what the ID token says about the sign-in, and that no access token claims one yet.
 
 use super::*;
 use crate::oauth::{oidc::AccessClaims, userinfo::check_receipt};
@@ -34,6 +34,38 @@ async fn issued(t: &TokenFixture, age: Option<i64>, wish: &[(&str, &str)]) -> Re
         .fetch_one(&f.pool)
         .await?;
     Ok((body, now))
+}
+
+/// It is the time of the proof, never the later time of the session, and it is left out if nobody
+/// knows it. A demand that was met always leads to one.
+#[tokio::test]
+async fn id_token_says_when_the_person_proved_who_they_are() -> Result<()> {
+    let t = TokenFixture::new().await?;
+    let keys = serde_json::to_value(t.f.state.oauth.jwks().await?)?;
+    for (age, wish) in [
+        (Some(3600), &[][..]),
+        (Some(3600), &[("max_age", "4000")][..]),
+        (None, &[][..]),
+    ] {
+        let (body, now) = issued(&t, age, wish).await?;
+        let id = verify(body["id_token"].as_str().context("ID")?, &keys, "JWT")?;
+        match age {
+            Some(age) => {
+                let said = id["auth_time"].as_i64().context("auth_time")?;
+                assert!((now - age - 30..=now - age).contains(&said), "{said}");
+            }
+            None => assert!(id.get("auth_time").is_none()),
+        }
+        let access = verify(
+            body["access_token"].as_str().context("access")?,
+            &keys,
+            "at+jwt",
+        )?;
+        for claim in ["auth_time", "acr", "amr"] {
+            assert!(access.get(claim).is_none(), "{claim}");
+        }
+    }
+    Ok(())
 }
 
 /// Introspection doesn't invent a time. A token of a later version, whose receipt has one, counts only
@@ -90,5 +122,54 @@ async fn access_token_and_receipt_must_agree_about_the_sign_in() -> Result<()> {
             "{receipt:?} {claims}"
         );
     }
+    Ok(())
+}
+
+/// The running service has fewer rights in the database than the owner that the other tests use.
+#[tokio::test]
+async fn demanded_sign_in_works_with_the_rights_of_the_service() -> Result<()> {
+    let t = TokenFixture::new().await?;
+    let f = &t.f;
+    let service = runtime_router(f).await?;
+    let call = async |method: &str, url: &str, form: Option<&str>| {
+        f.call(
+            &service,
+            method,
+            url,
+            Some(&f.token),
+            Some(&f.browser),
+            form,
+        )
+        .await
+    };
+    sqlx::query("UPDATE user_sessions SET proved_at=NULL")
+        .execute(&f.pool)
+        .await?;
+    let wish = [("prompt", Some("login".to_owned()))];
+    let reply = call("GET", &f.url(&wish), None).await?;
+    let login = reply.location.as_deref().context("sign-in page")?;
+    let request = parameter(login, "oauth_request")?;
+    let pending = format!("/v1/auth/authorization?request_id={request}");
+    let reply = call("GET", &pending, None).await?;
+    assert_eq!(reply.status, StatusCode::OK);
+    let pending: Value = serde_json::from_str(&reply.body)?;
+    assert_eq!(pending["state"], "sign_in");
+    let resume = format!("/authorize/resume?request_id={request}");
+    assert_eq!(
+        call("GET", &resume, None).await?.status,
+        StatusCode::SEE_OTHER
+    );
+    // A new sign-in, as far as this request can tell.
+    sqlx::query("UPDATE user_sessions SET auth_time=NOW(),proved_at=NOW()")
+        .execute(&f.pool)
+        .await?;
+    let page = call("GET", &resume, None).await?;
+    assert_eq!(page.status, StatusCode::OK);
+    let form = format!(
+        "request_id={request}&csrf={}&decision=allow",
+        hidden(&page.body, "csrf")?
+    );
+    let reply = call("POST", "/authorize/consent", Some(&form)).await?;
+    parameter(reply.location.as_deref().context("redirect")?, "code")?;
     Ok(())
 }

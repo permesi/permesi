@@ -1,7 +1,8 @@
 //! PostgreSQL-backed Authorization Code + S256 PKCE state machine.
 //!
 //! Flow Overview: validate registration/redirect/protocol, persist a browser-bound
-//! request, reuse the existing full session after login/MFA, verify access to the application,
+//! request, reuse the existing full session after login/MFA if it is as new as the application demands,
+//! verify access to the application,
 //! obtain exact consent, and atomically complete the request while inserting a hashed
 //! short-lived code. Every resume and redemption reloads current authority under locks.
 //! No process-local request/code storage, sticky routing, or token issuance is used.
@@ -13,6 +14,7 @@ pub(crate) mod crypto;
 pub(crate) mod provider_hint;
 pub mod redemption;
 pub(crate) mod request;
+pub(crate) mod sign_in;
 pub(crate) mod storage;
 
 use crate::oauth::redirect_uri::RedirectUri;

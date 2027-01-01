@@ -375,6 +375,10 @@ check, they complete it on Permesi and then resume the same application request.
 
 See [Add a provider button](connect-your-first-app.md#add-a-provider-button).
 
+A provider says who somebody is and not that they signed in just now. An application that asks for
+[a new sign-in](step-up.md) therefore gets one only with a passkey, password or second factor of the account here. A wanted
+provider can't change that.
+
 ## How it works
 
 1. The page asks the server to start. The server stores one row in `provider_exchanges`, sets a cookie for this

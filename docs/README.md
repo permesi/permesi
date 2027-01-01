@@ -44,6 +44,7 @@ This directory holds the engineering, security, protocol, and operational docume
 
 - [OAuth/OIDC Foundation](oauth-foundation.md) — Client registrations, exact redirect and `<resource>:<action>` scope policies, Authorization Code + S256 PKCE, OIDC discovery/JWKS, confidential-client credentials, and implemented vs. planned scope.
 - [Authorization-Code Token Exchange](oauth-token-exchange.md) — Transactional `POST /token`, RS256 access (`at+jwt`) and ID tokens, `GET`/`POST /userinfo`, OpenBao signing and JWKS refresh, and token rate-limit configuration.
+- [Ask for a New Sign-in](step-up.md) — For application developers: `prompt=login` and `max_age`, what counts as a sign-in, and what the application has to check.
 - [Machines](machine-identities.md) — A program that writes to your API through a gateway without a person: agent, Envoy Gateway, tenants and how fast access ends.
 - [OpenID Connect Conformance](oidc-conformance.md) — Results of the OpenID Foundation's suite, why Permesi doesn't pass the Basic profile, and what is missing.
 - [Permesi and RFC 9700](rfc9700.md) — The requirements of the OAuth 2.0 security best practice one by one, whether Permesi meets them, and the tests that show it.
@@ -57,7 +58,7 @@ This directory holds the engineering, security, protocol, and operational docume
 
 ## Testing, Scenarios & CI
 
-- [Isolated OAuth & HA Scenarios](oauth-scenarios.md) — Disposable multi-replica (`3`–`5`) integration runner (`permesi-oauth-scenario`), 40-case coverage matrix, rolling restarts, replica outages, interoperability fixtures (`openidconnect-rs` and Better Auth), and process recovery.
+- [Isolated OAuth & HA Scenarios](oauth-scenarios.md) — Disposable multi-replica (`3`–`5`) integration runner (`permesi-oauth-scenario`), 41-case coverage matrix, rolling restarts, replica outages, interoperability fixtures (`openidconnect-rs` and Better Auth), and process recovery.
 - [CI, Module Boundaries & Build Provenance](ci-and-testing.md) — Frontend/test module organization, CI job/matrix/cache structure, fixture phase profiling (`just test-fixture-profile`), cached build identity (`just test-build-identity`), and hosted timing reports (`just ci-timings`).
 
 ## Component Guides & API Contracts

@@ -855,6 +855,11 @@ async fn opaque_login_replaces_the_session_of_its_browser() -> Result<()> {
         .await?;
     assert_eq!(left.len(), 2);
     assert!(!left.contains(&old) && left.contains(&hash_session_token(&f.second)));
+    let proved: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM user_sessions WHERE proved_at=auth_time")
+            .fetch_one(&f.db.pool)
+            .await?;
+    assert_eq!(proved, 1, "the new one, proved just now");
     Ok(())
 }
 

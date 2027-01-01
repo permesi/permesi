@@ -909,7 +909,7 @@ async fn webauthn_http_login_commits_authority_and_rejects_replay_or_disabled_us
         tokio::time::timeout(Duration::from_secs(5), router.clone().oneshot(request()?)).await??;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     let (sessions, replaced): (i64, bool) = sqlx::query_as(
-        "SELECT count(*), bool_and(session_hash<>$2) FROM user_sessions WHERE user_id=$1",
+        "SELECT count(*), bool_and(session_hash<>$2 AND proved_at=auth_time) FROM user_sessions WHERE user_id=$1",
     )
     .bind(user)
     .bind(super::hash_session_token(&old))
@@ -917,7 +917,7 @@ async fn webauthn_http_login_commits_authority_and_rejects_replay_or_disabled_us
     .await?;
     assert!(
         sessions == 1 && replaced,
-        "the old session of this browser ends"
+        "one new session, proved just now"
     );
     let recorded: jiff_sqlx::Timestamp =
         sqlx::query_scalar("SELECT last_login_at FROM users WHERE id=$1")

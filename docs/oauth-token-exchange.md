@@ -68,11 +68,13 @@ signature, fixed algorithm/type, exact issuer/resource audience, `principal_kind
 context and required delegated scopes. These JWTs never authenticate internal Permesi
 management APIs. They contain pseudonymous identifiers, not profile/email attributes.
 
-ID tokens use `typ=JWT`, the public client ID as audience, bound user/issuer, original
-session `auth_time`, issued/expiration times, the exact nonce if the client sent one, and the RS256 `at_hash` of the
+ID tokens use `typ=JWT`, the public client ID as audience, bound user/issuer, issued/expiration
+times, `auth_time`, the exact nonce if the client sent one, and the RS256 `at_hash` of the
 returned access token, following [OIDC Core](https://openid.net/specs/openid-connect-core-1_0.html).
-Permesi accepts an access token with `auth_time` or `acr` only if its receipt says the same, so that a
-later version can add them while both run.
+`auth_time` says when the person first proved something to Permesi in this sign-in. **It can be missing**: for people who came in with a
+provider only, and for sessions from before the upgrade that brought it. With a `max_age` that was met it is always there; see
+[Ask for a new sign-in](step-up.md). Access tokens don't have it. Permesi accepts an access token with `auth_time` or `acr` only if
+its receipt says the same, so that a later version can add them while both run.
 
 ID tokens are absent when `openid` was not granted. `GET` or `POST /userinfo` accepts a
 header-carried access token whose exact SHA-256 hash matches a committed issuance

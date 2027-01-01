@@ -7,6 +7,9 @@
 //! Dismiss retires the preference, and a provider start retires it in the same
 //! transaction as its exchange. Normal authorization independently checks access,
 //! consent and the session after sign-in and MFA.
+//!
+//! An application can want a provider and a new sign-in at once. A session that doesn't meet the demand
+//! can't be continued with, so the preference is dropped and the sign-in page offers every way.
 
 use super::{
     AuthorizationService, Decision, Error, Outcome, ProtocolError, SessionBinding,
@@ -151,6 +154,15 @@ pub(super) async fn before_advance(
     session: Option<&SessionBinding>,
     decision: &Decision,
 ) -> Result<Option<Outcome>, Error> {
+    if !request.hint.used
+        && request.hint.provider.is_some()
+        && request.demand.kind().is_some()
+        && let Some(session) = session
+        && !request.demand.is_met(&lock_session(tx, session).await?)
+    {
+        retire(tx, request.id, None).await?;
+        return Ok(None);
+    }
     let pause = match (request.hint.used, request.hint.provider) {
         (true, _) => request.hint.awaits_sign_in(session),
         (false, None) => false,
@@ -172,6 +184,7 @@ pub(super) async fn before_advance(
         request_id: request.id,
         expires_at: request.expires_at,
         provider_flow: true,
+        sign_in: request.demand.kind().is_some(),
     }))
 }
 
@@ -219,6 +232,13 @@ impl AuthorizationService<'_> {
         let previous = match decision {
             ChoiceDecision::Continue => {
                 let full = full.ok_or(ChoiceError::Conflict)?;
+                let locked = lock_session(&mut tx, full)
+                    .await
+                    .map_err(|error| session_error(&error))?;
+                // Binding is for good, so a session that is too old must not get there.
+                if !request.demand.is_met(&locked) {
+                    return Err(ChoiceError::Conflict);
+                }
                 bind_session(&mut tx, id, full).await?;
                 None
             }
@@ -264,12 +284,14 @@ async fn pending_choice(
 ) -> Result<ProviderChoice, ChoiceError> {
     let full = session.full();
     let account = if let Some(full) = full {
-        Some(
-            lock_session(tx, full)
-                .await
-                .map_err(|error| session_error(&error))?
-                .1,
-        )
+        let locked = lock_session(tx, full)
+            .await
+            .map_err(|error| session_error(&error))?;
+        if !request.demand.is_met(&locked) {
+            retire(tx, request.id, None).await?;
+            return Ok(ProviderChoice::Normal);
+        }
+        Some(locked.email)
     } else {
         None
     };

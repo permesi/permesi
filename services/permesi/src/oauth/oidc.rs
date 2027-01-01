@@ -186,6 +186,8 @@ pub(crate) struct Discovery {
     pub token_security: TokenSecurityMetadata,
     #[serde(flatten)]
     pub logout: LogoutMetadata,
+    /// Values of `prompt`. The member comes from the specification for `prompt=create`.
+    pub prompt_values_supported: Vec<&'static str>,
     pub request_parameter_supported: bool,
     pub request_uri_parameter_supported: bool,
     pub claims_parameter_supported: bool,

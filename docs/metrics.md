@@ -59,6 +59,7 @@ The names start with `permesi_` or `genesis_`.
 | `permesi_provider_key_refreshes_total` | `result` | Requests for the signing keys of added servers: `ok` or `failed` |
 | `permesi_banned_requests_total` | | Requests refused because their network is banned |
 | `permesi_machine_tokens_total` | `result` | Token requests of [machines](applications.md#machines): `issued`; `invalid_client`, for everything that is no working secret, but not for a secret in the form, which only the next counter has; `revoked_secret`, for the right secret of a machine after it was ended; `wrong_method`, for a client of people; `invalid_scope`; `limited`; `unavailable` |
+| `permesi_oauth_sign_in_demands_total` | `demand`, `result` | Requests of applications for [a new sign-in](step-up.md). `demand` is `login` (also for `max_age=0`) or `max_age`. `met_at_once`: the session was recent enough; `asked`: the sign-in page was shown; `refused_silent`: `prompt=none`, so the application got an error; `declined`: people who went back later, who are in `asked`, too. The log names the client |
 | `permesi_client_secrets_in_form_total` | | Secrets that programs sent in the form of `/token`, `/revoke` or `/introspect` instead of the `Authorization` header. They are refused whatever they are |
 | `permesi_task_last_success_timestamp_seconds` | `task` | When each background task last worked, or when it started if it has not worked yet |
 

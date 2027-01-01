@@ -165,6 +165,7 @@ repetitions and parallel isolation with
 | `ha.rolling_restart` | Replace every configured process with SIGTERM and a clean exit; preserve pending code/reauthentication, session identity and cross-incarnation OPAQUE/code replay rejection |
 | `ha.replica_outage` | Abruptly stop the last backend; issuer returns 503 and direct exchange fails without consuming a code; surviving code/refresh races commit once and recovered replicas reject replay |
 | `authorization.login_resume` | Anonymous durable request on A, actual Web login, resume/consent on B |
+| `authorization.fresh_sign_in` | A signed-in person gets the real sign-in form again for `prompt=login` and `max_age=0`, signs in, and the code belongs to the new sign-in |
 | `authorization.cancel_saved` | Cancellation without code, fresh saved-consent code/nonce/bindings, exact saved scopes, forced consent and added browser scope-field rejection |
 | `authorization.validation` | Unknown/disabled/deleted clients; modified/prefix/foreign redirects; response type; unknown/disallowed/duplicate/internal scopes; missing/malformed/plain PKCE and missing nonce of a public client |
 | `authorization.application_access` | Management refused without operator rights, also for unknown applications; `assigned` refuses everyone, the operator included, until a person is allowed, and refuses again after a block |
@@ -209,7 +210,7 @@ the five HTTP issuance cases and four refresh cases; `refresh` selects only thos
 refresh cases. `interop` selects seven standard-client/resource cases and the two
 Better Auth cases, including cross-replica `UserInfo` disclosure and rejection. `ha` selects
 eight provisioning, OPAQUE, account-containment, code/refresh race, restart, outage and failover cases.
-`full` selects all 40 cases. Every case restores explicitly stopped slots afterward,
+`full` selects all 41 cases. Every case restores explicitly stopped slots afterward,
 including after assertion failure. Unexpected exits remain failures; recovery failure
 blocks the remaining selection instead of silently testing a smaller topology.
 Repeated `--case` flags select exact IDs independently of suite; unknown IDs fail.

@@ -1,7 +1,7 @@
 # Refresh-token families
 
 `POST /token` supports `grant_type=refresh_token` alongside authorization-code
-exchange. Initial issuance requires `openid offline_access` and `prompt=consent` at `/authorize`, for a
+exchange. Initial issuance requires `openid offline_access` and `prompt=consent` (or `login consent`) at `/authorize`, for a
 public client also a nonce, plus the ordinary client allow-list, access rule
 and explicit saved-grant checks. The consent page explains continued offline access.
 Even previously saved consent cannot bypass this explicit prompt. Other code exchanges
@@ -15,6 +15,7 @@ A body identifier must agree with Basic authentication. Session cookies confer n
 client authority. Mixed code/redirect/verifier inputs, body secrets, duplicate values
 and browser-supplied overrides fail closed. S256 remains mandatory for the initial code
 exchange; a refresh token is a separate single-use proof, never a PKCE downgrade.
+A refresh is no sign-in and returns no ID token, so it says nothing about when the person was there.
 
 ## Storage and transaction boundary
 
