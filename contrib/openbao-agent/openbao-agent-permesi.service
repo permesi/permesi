@@ -3,18 +3,21 @@ Description=OpenBao Agent (Permesi)
 Wants=network-online.target
 # OpenBao on the same server starts first. Elsewhere, or while it is sealed, the Agent keeps trying.
 After=network-online.target openbao.service
-StartLimitIntervalSec=0
+# A running Agent waits for OpenBao by itself. One that ends again and again has a wrong file: after
+# five times the unit has failed, where monitoring sees it.
+StartLimitIntervalSec=2min
+StartLimitBurst=5
 
 [Service]
 # A user for this Agent alone. Neither the other Agent nor an OpenBao server here can read its key,
 # and it cannot read theirs. The package creates it.
 User=openbao-agent-permesi
 Group=permesi
+# Finish a renewal of the certificate that was interrupted, if this server renews it.
+ExecStartPre=-/bin/sh -c 'test ! -x /usr/local/sbin/openbao-bootstrap-renew || exec /usr/local/sbin/openbao-bootstrap-renew repair permesi'
 ExecStart=/usr/bin/bao agent -config=/etc/openbao/permesi.hcl
 Restart=always
 RestartSec=2s
-# Finish a renewal of the certificate that was interrupted, if this server renews it.
-ExecStartPre=-/bin/sh -c 'test ! -x /usr/local/sbin/openbao-bootstrap-renew || exec /usr/local/sbin/openbao-bootstrap-renew repair permesi'
 RuntimeDirectory=permesi
 RuntimeDirectoryMode=0750
 
@@ -25,10 +28,10 @@ CapabilityBoundingSet=
 PrivateTmp=true
 PrivateDevices=true
 ProtectSystem=strict
+ReadWritePaths=-/etc/permesi/bootstrap
 # Empty instead of closed: bao looks for a file in its home directory and stops if it may not.
 ProtectHome=tmpfs
 ProtectClock=true
-ReadWritePaths=-/etc/permesi/bootstrap
 ProtectControlGroups=true
 ProtectHostname=true
 ProtectKernelLogs=true

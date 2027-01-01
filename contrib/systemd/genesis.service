@@ -23,15 +23,22 @@ EnvironmentFile=/etc/genesis/genesis.env
 Environment=GENESIS_OPENBAO_URL=unix:///run/genesis/agent.sock
 Environment=GENESIS_TLS_PEM_BUNDLE=/run/genesis/tls.bundle.pem
 
-# Wait until the Agent has rendered the TLS bundle and listens on the socket. That takes as long as
-# OpenBao is down or sealed. When the start times out, systemd begins again and never gives up.
-ExecStartPre=/bin/sh -c 'ready() { test -s /run/genesis/tls.bundle.pem && test -S /run/genesis/agent.sock; }; ready || echo "Waiting for the files of openbao-agent-genesis.service"; until ready; do sleep 0.5; done'
+# Wait until the Agent has written the TLS bundle and opened its socket, at the paths of the settings
+# above. That takes as long as OpenBao is down or sealed. When the start times out, systemd begins again
+# and never gives up. Settings in the arguments of ExecStart are not seen here: see SETUP.md.
+ExecStartPre=/bin/sh -c 'bundle=$$GENESIS_TLS_PEM_BUNDLE; socket=$$GENESIS_OPENBAO_URL; socket=$${socket#unix://}; \
+  missing() { test -z "$$bundle" || test -s "$$bundle" || { echo "$$bundle"; return; }; \
+    case "$$socket" in /*) test -S "$$socket" || echo "$$socket" ;; esac; }; \
+  told=; while file=$$(missing); test -n "$$file"; do \
+    test "$$file" = "$$told" || echo "Waiting for $$file of the OpenBao Agent"; told=$$file; sleep 0.5; done'
 
 ExecStart=/usr/bin/genesis
 
-# Restart policy
+# It starts again until the database and OpenBao are there. Only a wrong setting ends with status 2;
+# the unit has then failed, and waits for somebody to correct it.
 Restart=always
 RestartSec=2s
+RestartPreventExitStatus=2
 
 # Hardening
 UMask=0077

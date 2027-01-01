@@ -988,9 +988,26 @@ and a short list of system calls.
   under `[Service]`.
 - **Files** such as the CA of the database belong in `/etc/permesi` and `/etc/genesis`. The units see neither
   `/home` nor `/root`, and write only to their runtime directory. For another one add `ReadWritePaths=` in a drop-in.
-- **Start.** A service waits until its Agent has written the TLS bundle and opened the socket. Its journal says
-  `Waiting for the files of openbao-agent-permesi.service` meanwhile, and `systemctl start` does not return. If OpenBao stays
-  sealed, systemd begins again after 90 seconds, for as long as it takes.
+- **Start.** A service waits until its Agent has written the TLS bundle and opened the socket. It looks at the paths in
+  `PERMESI_TLS_PEM_BUNDLE` and `PERMESI_OPENBAO_URL`, or the same settings of Genesis, so other paths in
+  `/etc/permesi/permesi.env` work too. Its journal says `Waiting for /run/permesi/tls.bundle.pem of the OpenBao Agent` meanwhile,
+  and `systemctl start` does not return. If OpenBao stays sealed, systemd begins again after 90 seconds, for as long as it
+  takes.
+- **Paths in a drop-in.** A drop-in that gives the paths as arguments of `ExecStart` is not seen by this wait. Move them
+  into the file with the settings, or name them for the wait as well, here in `systemctl edit permesi.service`:
+
+  ```ini
+  [Service]
+  Environment=PERMESI_TLS_PEM_BUNDLE=/run/other/bundle.pem
+  Environment=PERMESI_OPENBAO_URL=unix:///run/other/agent.sock
+  ```
+
+  An empty `ExecStartPre=` instead turns the wait off. The service then ends and starts again until the files are there.
+- **Failures.** A service starts again after every end, also for hours while the database is away. After a wrong setting
+  it ends with the status 2, and the unit stays failed until you correct it and start it. That includes a file with the
+  CA of the mail server or of a sign-in server that is missing, so keep those in `/etc/permesi`. An Agent waits for
+  OpenBao by itself, and has failed after five ends within two minutes. Let your
+  [monitoring watch the units](openbao/contrib/opentofu/README.md#renew-the-bootstrap-certificate).
 
 ### Log format
 
