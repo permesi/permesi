@@ -300,7 +300,8 @@ With Envoy alone, without Envoy Gateway, allow TLS 1.3 for the address of the ke
 (`tls_maximum_protocol_version: TLSv1_3`), as Envoy Gateway does. Otherwise Envoy can't read them from a server with an
 ECDSA certificate and refuses every token with "Jwks remote fetch is failed".
 
-Your API gets the token as well. Don't log it.
+Your API gets the token as well. Don't log it. Leave the debug log of Envoy off in production, because its JWT filter
+(`jwt_authn`) writes the whole token there.
 
 ## Whose data is it?
 
