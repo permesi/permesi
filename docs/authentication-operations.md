@@ -363,9 +363,10 @@ type is left out, because it happens once per connection and not per request.
 Every one of them wrote: the session lookup was followed by an `UPDATE` of
 `user_sessions.last_seen_at`, which committed on its own. For every read above it was the
 only write. Now a request within the same minute skips it, which is one checkout and one
-statement less than shown. The third statement loads the operator flag and the role. The pool also checks
-each connection with a ping when it is checked out (`test_before_acquire`), so every
-checkout costs one more round trip than the statements shown.
+statement less than shown. The third statement loads the operator flag and the role. The pool also asks
+on each connection, when it is checked out, whether the server takes changes, so every
+checkout costs one more round trip than the statements shown. This question took the place of a
+ping and adds about 0.006 ms, measured on the same machine.
 
 The cost of that write was measured with 8 clients repeating `GET /v1/me` for 4 seconds,
 twice, against PostgreSQL in a container on the same machine with `fsync` and

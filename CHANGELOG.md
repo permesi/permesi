@@ -2,6 +2,14 @@
 
 Releases before 0.7.0 are described on the [releases page](https://github.com/permesi/permesi/releases).
 
+## Unreleased
+
+- **Permesi and Genesis leave a PostgreSQL server that only reads.** After a cluster changed its leader, they could keep
+  connections to the old one, and every change failed until somebody restarted them. Now they close such a connection
+  and connect again until they reach a server that takes changes. Meanwhile `/ready` answers `503`, and the log says
+  `PostgreSQL takes no changes`. Neither service starts on a standby anymore.
+  [PostgreSQL with Patroni](docs/patroni.md#what-ready-shows) has the details.
+
 ## [0.7.8] - 2027-01-01
 
 **Apply the SQL before starting the new Permesi.** Stop every replica and run `db/sql/upgrade_permesi.sql` as

@@ -73,7 +73,8 @@ listen postgres
 ```
 
 Keep `on-marked-down shutdown-sessions` and the quick checks. Until HAProxy notices a change, connections go to the old leader, which is a standby
-now, and every change fails with `read-only transaction`. `/ready` does not show this. Set `maxconn` above the sum of all connections: 10 for
+now. Permesi and Genesis don't use such a connection: they close it and connect again until they reach the new leader. Until then requests wait
+up to `--db-acquire-timeout-ms` and fail, [`/ready` answers `503`](#what-ready-shows), and the log says `PostgreSQL takes no changes`. Set `maxconn` above the sum of all connections: 10 for
 each replica of a service by default, and those of OpenBao. A single HAProxy is a weak point; run two with a shared address.
 
 Everything uses this address: both services, OpenBao (`DB_HOST` for the OpenTofu module) and the upgrade. With the Helm charts, put it into
@@ -104,6 +105,15 @@ is no leader in the minute of a job, it is left out. Neither is repeated; the ne
   a standby with `patronictl failover`, then end all sign-ins with [`after_restore.sql`](backup-recovery.md#restoring).
 - Turn on Patroni's [watchdog](https://patroni.readthedocs.io/en/latest/watchdog.html). If Patroni hangs, the old leader can otherwise still be changed,
   and its `pg_cron` goes on, until Patroni answers again.
+
+### What `/ready` shows
+
+`/ready` answers `503` within about 10 seconds when the database takes no changes, and `200` within about 10 seconds after it does
+again. `/live` stays `200`, so nothing restarts a service because of it. Use `/live`, never `/ready` or `/health`, to decide about a restart.
+
+All replicas use the same database, so all of them become unready together. Give the check some patience, so that a short change of the
+leader doesn't take every replica away at once. The Helm charts do: a replica gets no more requests after six failed checks, about a
+minute. A planned change or a lost server is over before that.
 
 ## Upgrade and restore
 

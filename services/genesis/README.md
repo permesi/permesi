@@ -49,7 +49,7 @@ Implemented routes (see `services/genesis/src/api/mod.rs` and `services/genesis/
 | `GET` | `/token?client_id=<uuid>&purpose=<step>` | Mints an Admission Token and stores `jti` + metadata in Postgres. The required `purpose` (`signup`, `login`, `reset`, `account` or `limit`) is signed into the token, and Permesi accepts it only for those steps; a missing or other value gets `400` |
 | `GET` | `/paserk.json` | PASERK keyset derived from the configured signing key |
 | `GET` | `/live` | Liveness probe (process-only) |
-| `GET` | `/ready` | Readiness probe: whether this replica reaches Postgres and can sign |
+| `GET` | `/ready` | Readiness probe: whether this replica reaches a Postgres that takes changes, and can sign |
 | `GET` | `/health` | Returns version, build commit and coarse status from cached SQL and signing observations |
 | `OPTIONS` | `/health` | Health preflight |
 
@@ -59,7 +59,7 @@ Each replica checks Postgres every five seconds. The signature of a real token a
 signs, for one minute; without one, the replica asks for a signature of a fixed message, which is no
 token. An idle replica therefore asks about 1,440 times a day, and a busy one never. After a failed
 signature it asks every five seconds until it works again, so `/ready` recovers within 10 seconds.
-`/ready` turns to `503` within about 15 seconds after Postgres stops answering, or after a token could not
+`/ready` turns to `503` within about 15 seconds after Postgres stops answering or takes no more changes, or after a token could not
 be signed and the next check can't sign either. Without traffic it can take about 75 seconds to notice
 that OpenBao no longer signs; a token requested before that fails at once.
 
