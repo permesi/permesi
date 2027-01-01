@@ -101,7 +101,7 @@ Before a payment, a deletion or a change of rights, ask Permesi whether the toke
 | What you see | Usual cause |
 | --- | --- |
 | An error page of Permesi instead of the sign-in | Wrong client ID, a return address that differs in one character, or a disabled client or paused application |
-| Your app reports `invalid_request` | No PKCE with `S256`, or no nonce from a client without a secret |
+| Your app reports `invalid_request` | No PKCE with `S256`, or no nonce from a client without a secret. `error_description` names the parameter |
 | Your app reports `access_denied` | The person declined, or is not allowed to sign in to this application |
 | Your app reports `invalid_scope` | It asks for a scope that the client is not allowed to use |
 | Your app reports `invalid_client` | Wrong secret, or your app doesn't authenticate the way it is registered: `client_secret_basic` with a secret, `none` without one. The log of Permesi names both methods, except for a secret in the form, which is always refused |

@@ -169,7 +169,7 @@ fn requests_jwks_refresh(headers: &HeaderMap) -> bool {
         })
 }
 
-#[utoipa::path(get,path="/authorize",description="Every client needs PKCE with S256. With openid, a public client must also send a nonce; for a confidential client it is recommended. The registered client type decides.",params(AuthorizationInput),responses((status=200,description="Minimal consent page",body=String,content_type="text/html"),(status=303,description="Validated client redirect or existing Web login",headers(("Location"=String,description="Exact registered redirect with code/state or protocol error, or configured login"))),(status=400,description="Invalid request without a trusted redirect"),(status=429,description="Shared authorization request rate limit exceeded"),(status=503,description="The database did not answer in time")),tag="oauth")]
+#[utoipa::path(get,path="/authorize",description="Every client needs PKCE with S256. With openid, a public client must also send a nonce; for a confidential client it is recommended. The registered client type decides.",params(AuthorizationInput),responses((status=200,description="Minimal consent page",body=String,content_type="text/html"),(status=303,description="Validated client redirect or existing Web login",headers(("Location"=String,description="Exact registered redirect with code/state or protocol error, or configured login. A refused parameter is named in error_description, never its value"))),(status=400,description="Page that explains an invalid request without a trusted redirect",body=String,content_type="text/html"),(status=429,description="Shared authorization request rate limit exceeded"),(status=503,description="The database did not answer in time")),tag="oauth")]
 /// Persists validated requests before login; raw code plaintext exists only in a client redirect.
 pub(crate) async fn authorize(
     State(pool): State<PgPool>,
@@ -182,7 +182,7 @@ pub(crate) async fn authorize(
         return secured(status.into_response());
     }
     let Ok(Query(mut input)) = input else {
-        return direct_invalid();
+        return request_refused();
     };
     let Ok(browser) = browser_token(&headers).map_or_else(SecretValue::generate, Ok) else {
         return secured(StatusCode::INTERNAL_SERVER_ERROR.into_response());
@@ -394,11 +394,15 @@ async fn advance(
             redirect,
             code,
             state,
-        }) => protocol_redirect(&redirect, "code", code.expose(), state.as_deref(), issuer),
+        }) => protocol_redirect(
+            &redirect,
+            &[Some(("code", code.expose()))],
+            state.as_deref(),
+            issuer,
+        ),
         Ok(Outcome::Denied { redirect, state }) => protocol_redirect(
             &redirect,
-            "error",
-            "access_denied",
+            &[Some(("error", "access_denied"))],
             state.as_deref(),
             issuer,
         ),
@@ -435,7 +439,7 @@ fn browser_token(headers: &HeaderMap) -> Option<SecretValue> {
     SecretValue::parse(value).ok()
 }
 
-/// Returns errors directly unless a validated exact redirect was explicitly attached.
+/// Shows errors directly unless a validated exact redirect was explicitly attached.
 fn error_response(error: Error, issuer: &str) -> Response {
     if error.database {
         return secured(StatusCode::SERVICE_UNAVAILABLE.into_response());
@@ -443,12 +447,14 @@ fn error_response(error: Error, issuer: &str) -> Response {
     match error.redirect {
         Some(redirect) => protocol_redirect(
             &redirect,
-            "error",
-            error.protocol.as_str(),
+            &[
+                Some(("error", error.protocol.as_str())),
+                error.description.map(|text| ("error_description", text)),
+            ],
             error.state.as_deref(),
             issuer,
         ),
-        None => direct_invalid(),
+        None => request_refused(),
     }
 }
 
@@ -471,16 +477,15 @@ fn login_redirect(
 }
 
 /// Builds response parameters without parsing/reserializing the original redirect URI.
-/// Original path/query bytes remain exact; code/error, unchanged state and RFC 9207 iss are added.
+/// Original path/query bytes remain exact; the result, unchanged state and RFC 9207 iss are added.
 fn protocol_redirect(
     redirect: &RedirectUri,
-    key: &str,
-    value: &str,
+    result: &[Option<(&str, &str)>],
     state: Option<&str>,
     issuer: &str,
 ) -> Response {
     let mut query = url::form_urlencoded::Serializer::new(String::new());
-    query.append_pair(key, value);
+    query.extend_pairs(result.iter().flatten());
     query.append_pair("iss", issuer);
     if let Some(state) = state {
         query.append_pair("state", state);
@@ -575,7 +580,26 @@ fn direct_invalid() -> Response {
 /// Explains an unavailable browser request without reconstructing OAuth authority
 /// from a stale locator or sending the user to an unverified application URL.
 fn authorization_unavailable() -> Response {
-    secured((StatusCode::BAD_REQUEST, Html(format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Authorization unavailable · Permesi</title><style>body{{font:18px system-ui;max-width:38rem;margin:4rem auto;padding:1rem;color:#0f172a;background:#fff}}.brand{{display:inline-flex;align-items:center;gap:.5rem;font-weight:600;margin-bottom:1.5rem}}@media(prefers-color-scheme:dark){{body{{color:#f8fafc;background:#0f172a}}}}</style></head><body><div class=\"brand\">{BRAND_MARK_SVG}<span>Permesi</span></div><h1>Authorization unavailable</h1><p>This authorization request has expired or is no longer available.</p><p>Open the application that requested access and start sign-in again. Do not reuse this page.</p></body></html>"))).into_response())
+    error_page(
+        "Authorization unavailable",
+        "This authorization request has expired or is no longer available.",
+        "Open the application that requested access and start sign-in again. Do not reuse this page.",
+    )
+}
+
+/// Explains a request that may not be sent back to an application. It has one sentence for every
+/// reason, so nobody learns whether a client exists.
+fn request_refused() -> Response {
+    error_page(
+        "Sign-in can't start",
+        "Permesi doesn't know the application that sent you here, the address it wants you to return to isn't registered, or its request is malformed.",
+        "Tell the people who run the application. They have to compare its client ID and its redirect address with the registered ones, character by character.",
+    )
+}
+
+/// Renders fixed text only: nothing that was submitted may appear on the page.
+fn error_page(title: &'static str, reason: &'static str, advice: &'static str) -> Response {
+    secured((StatusCode::BAD_REQUEST, Html(format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title} · Permesi</title><style>body{{font:18px system-ui;max-width:38rem;margin:4rem auto;padding:1rem;color:#0f172a;background:#fff}}.brand{{display:inline-flex;align-items:center;gap:.5rem;font-weight:600;margin-bottom:1.5rem}}@media(prefers-color-scheme:dark){{body{{color:#f8fafc;background:#0f172a}}}}</style></head><body><div class=\"brand\">{BRAND_MARK_SVG}<span>Permesi</span></div><h1>{title}</h1><p>{reason}</p><p>{advice}</p></body></html>"))).into_response())
 }
 
 /// Applies shared IP protection before OAuth transactions or OpenBao/cache work.

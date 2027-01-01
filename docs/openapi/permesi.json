@@ -403,14 +403,6 @@
             }
           },
           {
-            "name": "claims",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
             "name": "resource",
             "in": "query",
             "required": false,
@@ -469,16 +461,16 @@
                 "schema": {
                   "type": "string"
                 },
-                "description": "Exact registered redirect with code/state or protocol error, or configured login"
+                "description": "Exact registered redirect with code/state or protocol error, or configured login. A refused parameter is named in error_description, never its value"
               }
             }
           },
           "400": {
-            "description": "Invalid request without a trusted redirect",
+            "description": "Page that explains an invalid request without a trusted redirect",
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
+                  "type": "string"
                 }
               }
             }

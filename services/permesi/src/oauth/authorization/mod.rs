@@ -32,7 +32,7 @@ pub(crate) enum ProtocolError {
 }
 
 impl ProtocolError {
-    /// Returns only registered protocol error tokens; descriptions are intentionally omitted.
+    /// Returns only registered protocol error tokens.
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::InvalidRequest => "invalid_request",
@@ -51,6 +51,8 @@ impl ProtocolError {
 /// Value-free errors; redirect presence proves the exact allow-list boundary was crossed.
 pub(crate) struct Error {
     pub protocol: ProtocolError,
+    /// Names the refused parameter for a developer, never its value.
+    pub description: Option<&'static str>,
     pub redirect: Option<RedirectUri>,
     pub state: Option<String>,
     pub database: bool,
@@ -61,9 +63,18 @@ impl Error {
     pub(crate) fn protocol(protocol: ProtocolError) -> Self {
         Self {
             protocol,
+            description: None,
             redirect: None,
             state: None,
             database: false,
+        }
+    }
+    /// A refused parameter. The sentence is fixed, so it can't repeat what was sent, and it may not
+    /// contain `"` or `\`, which RFC 6749 excludes from `error_description`.
+    pub(crate) fn refused(protocol: ProtocolError, description: &'static str) -> Self {
+        Self {
+            description: Some(description),
+            ..Self::protocol(protocol)
         }
     }
     /// Attaches a redirect only after an exact active-registration comparison succeeds.

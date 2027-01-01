@@ -367,6 +367,18 @@ fn direct_rejection(reply: &Reply) {
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     assert!(reply.location.is_none());
 }
+/// The person sees a page, the same for every reason and without anything that was submitted.
+fn refusal_page(reply: &Reply) {
+    direct_rejection(reply);
+    assert_eq!(
+        reply.headers.get(CONTENT_TYPE),
+        Some(&HeaderValue::from_static("text/html; charset=utf-8"))
+    );
+    assert!(reply.body.contains("<h1>Sign-in can't start</h1>"));
+    for submitted in ["client.test", "callback", "evil", "opaque"] {
+        assert!(!reply.body.contains(submitted), "{submitted}");
+    }
+}
 /// Checks a trusted protocol error without depending on implementation detail messages.
 fn protocol_error(reply: &Reply, error: &str) -> Result<()> {
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
@@ -398,12 +410,12 @@ async fn authorize_accepts_the_advertised_query_response_mode() -> Result<()> {
 #[tokio::test]
 async fn authorize_rejects_invalid_clients_and_paused_applications() -> Result<()> {
     let f = Fixture::new().await?;
-    direct_rejection(
+    refusal_page(
         &f.start(&[("client_id", Some(Uuid::new_v4().to_string()))])
             .await?,
     );
     for value in [None, Some("invalid".into())] {
-        direct_rejection(&f.start(&[("client_id", value)]).await?);
+        refusal_page(&f.start(&[("client_id", value)]).await?);
     }
     let mut tx = f.pool.begin().await?;
     sqlx::query("UPDATE oauth_clients SET disabled_at=clock_timestamp() WHERE id=$1")
@@ -411,12 +423,12 @@ async fn authorize_rejects_invalid_clients_and_paused_applications() -> Result<(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    direct_rejection(&f.start(&[]).await?);
+    refusal_page(&f.start(&[]).await?);
     sqlx::query("UPDATE oauth_clients SET deleted_at=clock_timestamp() WHERE id=$1")
         .bind(f.client_internal)
         .execute(&f.pool)
         .await?;
-    direct_rejection(&f.start(&[]).await?);
+    refusal_page(&f.start(&[]).await?);
     sqlx::query("UPDATE oauth_clients SET deleted_at=NULL,disabled_at=NULL WHERE id=$1")
         .bind(f.client_internal)
         .execute(&f.pool)
@@ -425,7 +437,7 @@ async fn authorize_rejects_invalid_clients_and_paused_applications() -> Result<(
         .bind(f.application)
         .execute(&f.pool)
         .await?;
-    direct_rejection(&f.start(&[]).await?);
+    refusal_page(&f.start(&[]).await?);
     sqlx::query("UPDATE applications SET disabled_at=NULL WHERE id=$1")
         .bind(f.application)
         .execute(&f.pool)
@@ -449,7 +461,7 @@ async fn authorize_redirects_match_exactly_and_untrusted_errors_never_redirect()
         "https://user@client.test/callback",
         "http://client.test/callback",
     ] {
-        direct_rejection(
+        refusal_page(
             &f.start(&[
                 ("redirect_uri", Some(redirect.into())),
                 ("response_type", Some("token".into())),
@@ -457,7 +469,7 @@ async fn authorize_redirects_match_exactly_and_untrusted_errors_never_redirect()
             .await?,
         );
     }
-    direct_rejection(&f.start(&[("redirect_uri", None)]).await?);
+    refusal_page(&f.start(&[("redirect_uri", None)]).await?);
     let bad = f.start(&[("response_type", Some("token".into()))]).await?;
     protocol_error(&bad, "unsupported_response_type")?;
     assert_eq!(
@@ -468,6 +480,153 @@ async fn authorize_redirects_match_exactly_and_untrusted_errors_never_redirect()
         &f.start(&[("response_type", None)]).await?,
         "invalid_request",
     )?;
+    Ok(())
+}
+
+/// The metadata says that `claims` isn't supported, and a program that sends it nevertheless can
+/// sign somebody in. It gets what it would get without it.
+#[tokio::test]
+async fn authorize_ignores_the_claims_parameter() -> Result<()> {
+    let f = Fixture::new().await?;
+    let metadata = f
+        .call(
+            &f.router,
+            "GET",
+            "/.well-known/openid-configuration",
+            None,
+            None,
+            None,
+        )
+        .await?;
+    let metadata: Value = serde_json::from_str(&metadata.body)?;
+    assert_eq!(metadata["claims_parameter_supported"], json!(false));
+    let scope = ("scope", Some("openid".to_owned()));
+    let nonce = ("nonce", Some("nonce".to_owned()));
+    for claims in [
+        r#"{"userinfo":{"name":{"essential":true}},"id_token":{"email":null}}"#,
+        "not JSON",
+        "",
+    ] {
+        let claims = ("claims", Some(claims.to_owned()));
+        let page = f.start(&[scope.clone(), nonce.clone(), claims]).await?;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        assert!(page.body.contains("Sign in and identify your account"));
+        assert!(!page.body.contains("Read your"), "no more than the scope");
+    }
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM oauth_authorization_requests WHERE scope_names<>ARRAY['openid']",
+    )
+    .fetch_one(&f.pool)
+    .await?;
+    assert_eq!(stored, 0);
+    Ok(())
+}
+
+/// A developer reads which parameter was refused. The value never comes back, and the characters are
+/// those that RFC 6749 allows there.
+#[tokio::test]
+async fn authorize_errors_name_the_refused_parameter_without_its_value() -> Result<()> {
+    let f = Fixture::new().await?;
+    for (parameter_name, value, named) in [
+        ("response_type", None, "response_type is missing"),
+        (
+            "response_type",
+            Some("marker"),
+            "response_type must be code",
+        ),
+        (
+            "response_mode",
+            Some("marker"),
+            "response_mode must be query",
+        ),
+        ("request", Some("marker"), "request is not supported"),
+        (
+            "request_uri",
+            Some("marker"),
+            "request_uri is not supported",
+        ),
+        ("resource", Some("marker"), "resource is not supported"),
+        ("audience", Some("marker"), "audience is not supported"),
+        ("max_age", Some("marker"), "max_age is not supported"),
+        (
+            "id_token_hint",
+            Some("marker"),
+            "id_token_hint is not supported",
+        ),
+        ("acr_values", Some("marker"), "acr_values is not supported"),
+        ("prompt", Some("marker"), "prompt must be none or consent"),
+        (
+            "code_challenge",
+            None,
+            "code_challenge is missing, PKCE with S256 is required",
+        ),
+        (
+            "code_challenge",
+            Some("marker"),
+            "code_challenge is not a valid S256 challenge",
+        ),
+        (
+            "code_challenge_method",
+            None,
+            "code_challenge_method must be S256",
+        ),
+        (
+            "code_challenge_method",
+            Some("marker"),
+            "code_challenge_method must be S256",
+        ),
+        ("scope", None, "scope is missing"),
+        (
+            "scope",
+            Some("marker:read"),
+            "scope has a value that is unknown, repeated or not allowed for this client",
+        ),
+        (
+            "scope",
+            Some("jobs:read jobs:read"),
+            "scope has a value that is unknown, repeated or not allowed for this client",
+        ),
+        (
+            "scope",
+            Some("profile"),
+            "profile, email, address and phone need openid",
+        ),
+        (
+            "scope",
+            Some("openid offline_access"),
+            "offline_access needs openid and prompt=consent",
+        ),
+        (
+            "scope",
+            Some("openid"),
+            "nonce is missing, this client needs one with openid",
+        ),
+        (
+            "nonce",
+            Some("marker"),
+            "nonce is empty, too long or sent without openid",
+        ),
+    ] {
+        let reply = f
+            .start(&[(parameter_name, value.map(str::to_owned))])
+            .await?;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER, "{parameter_name}");
+        let location = reply.location.as_deref().context("redirect")?;
+        let description = parameter(location, "error_description")?;
+        assert_eq!(description, named);
+        assert!(!location.contains("marker"), "{location}");
+        assert!(
+            description
+                .bytes()
+                .all(|byte| matches!(byte, 0x20..=0x7e) && !matches!(byte, b'"' | b'\\'))
+        );
+        assert_eq!(parameter(location, "state")?, "opaque + / & = % ü");
+    }
+    // What is no fault of a parameter stays without one.
+    let silent = f.start(&[("prompt", Some("none".into()))]).await?;
+    let location = silent.location.as_deref().context("redirect")?;
+    assert_eq!(parameter(location, "error")?, "consent_required");
+    assert!(!location.contains("error_description"));
     Ok(())
 }
 
@@ -522,7 +681,6 @@ async fn authorize_scope_pkce_and_oidc_policy_fail_closed() -> Result<()> {
         "resource",
         "audience",
         "max_age",
-        "claims",
         "acr_values",
         "id_token_hint",
     ] {

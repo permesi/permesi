@@ -290,7 +290,8 @@ async fn consent_callback(context: &mut Context<'_>, request: &Request) -> Resul
     Ok(result)
 }
 
-/// Verifies exact callback destination and only protocol-required parameters; state is compared unchanged.
+/// Verifies exact callback destination and only protocol parameters; state is compared unchanged.
+/// An error may also describe itself, once.
 fn callback(
     result: &Value,
     registered: &str,
@@ -307,8 +308,13 @@ fn callback(
         "Authorization escaped the exact callback.",
     )?;
     let pairs = url.query_pairs().collect::<Vec<_>>();
+    let described = pairs
+        .iter()
+        .filter(|(key, _)| field == "error" && key == "error_description")
+        .count();
     check(
-        pairs.len() == 3
+        described <= 1
+            && pairs.len() == 3 + described
             && pairs
                 .iter()
                 .filter(|(key, value)| key == "iss" && value == issuer)
@@ -484,5 +490,23 @@ mod tests {
                 .is_err()
             );
         }
+    }
+    #[test]
+    fn callback_allows_one_description_of_an_error_only() {
+        let answer = |query: &str, field: &str| {
+            callback(
+                &json!({"url":format!("http://127.0.0.1:99/callback?iss=https://issuer.test&state=expected&{query}")}),
+                "http://127.0.0.1:99/callback",
+                "expected",
+                field,
+                "https://issuer.test",
+            )
+        };
+        let described = "error=invalid_request&error_description=x";
+        assert!(answer(described, "error").is_ok());
+        assert!(answer(&format!("{described}&error_description=y"), "error").is_err());
+        let code = format!("code={}", "A".repeat(43));
+        assert!(answer(&code, "code").is_ok());
+        assert!(answer(&format!("{code}&error_description=x"), "code").is_err());
     }
 }

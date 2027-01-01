@@ -303,9 +303,9 @@ a generic, friendly 400 page instructing the user to restart from the applicatio
 without reissuing a code or reflecting a callback URL.
 `prompt=consent` requires a new explicit decision. `prompt=none` uses saved consent
 only and returns `login_required` or `consent_required` when interaction is needed.
-Other prompt values, response modes, Request Objects/URIs, claims requests, resource/
+Other prompt values, response modes, Request Objects/URIs, resource/
 audience overrides, max_age, ID-token hints and ACR selection are rejected in this phase.
-Unknown extensions are ignored, but known duplicate parameters fail without redirect.
+Unknown extensions and the `claims` parameter are ignored, but known duplicate parameters fail without redirect.
 
 Saved `oauth_grants` belong to one application. An active grant can skip consent only when
 it covers all requested registry IDs. Explicit Allow adds exactly those IDs to saved
@@ -354,9 +354,11 @@ Race-safe grant insertion and row locks serialize consent only for the relevant 
 configured transaction-local lock and statement timeouts bound PostgreSQL waits. The
 token HTTP adapter applies independent shared IP/client throttling before hashing or redemption.
 
-Unknown/inactive clients and unregistered redirects receive direct errors with no Location.
+Unknown/inactive clients, unregistered redirects and malformed requests get a page with status 400 and no Location. Its text is
+the same for all of them and repeats nothing that was sent.
 After redirect trust is established, supported protocol errors return through that exact
-registered URI with `error`, unchanged `state` and configured `iss`. Successful redirects add `code`,
+registered URI with `error`, unchanged `state` and configured `iss`. If a parameter was refused, `error_description` names it in a
+fixed sentence, without its value. Successful redirects add `code`,
 unchanged `state` and RFC 9207 `iss`, preserving the original URI/query bytes. No scopes, user IDs,
 nonce or raw metadata are returned. SQL failures return generic direct
 500 responses. Diagnostics log only SQLSTATE class under the existing request route/span,
@@ -449,7 +451,7 @@ The document advertises only implemented behavior:
 - Claims: `sub`, `iss`, `aud`, `exp`, `iat`, `auth_time`, `nonce` if the client sent one, `at_hash`, `name`,
   `profile`, `picture`, `website`, `email` and `email_verified`.
 - `request`, `request_uri` and `claims` parameters are explicitly unsupported; the first two are
-  refused with `request_not_supported` and `request_uri_not_supported`. There is
+  refused with `request_not_supported` and `request_uri_not_supported`, and `claims` is ignored. There is
   no end-session, registration, device or PAR endpoint.
 
 OIDC conformance and additional claim disclosure remain separately tracked; protocol

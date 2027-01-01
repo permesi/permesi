@@ -22,7 +22,8 @@ use crate::{
 };
 
 /// Decoded authorization parameters. Duplicate known parameters fail in Axum's parser;
-/// unrecognized extensions are ignored, while unsupported authority inputs fail closed.
+/// unrecognized extensions are ignored, while unsupported authority inputs fail closed. `claims` is
+/// one of the ignored ones, as the metadata announces with `claims_parameter_supported: false`.
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub(crate) struct AuthorizationInput {
@@ -48,7 +49,6 @@ pub(crate) struct AuthorizationInput {
     pub response_mode: Option<String>,
     pub request: Option<String>,
     pub request_uri: Option<String>,
-    pub claims: Option<String>,
     pub resource: Option<String>,
     pub audience: Option<String>,
     pub max_age: Option<String>,
@@ -121,20 +121,19 @@ impl AuthorizationInput {
         result.map_err(|error| error.with_redirect(redirect, self.state.clone()))
     }
 
-    /// Checks protocol semantics and client allow-list. Access and
-    /// consent are independently required later under row locks, never inferred here.
-    async fn validate_protocol(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        context: ClientContext,
-        redirect: RedirectUri,
-    ) -> Result<ValidatedRequest, Error> {
-        if self.response_type.as_deref() != Some("code") {
-            return Err(Error::protocol(if self.response_type.is_some() {
-                ProtocolError::UnsupportedResponseType
-            } else {
-                ProtocolError::InvalidRequest
-            }));
+    /// Refuses what this server doesn't support. Ignoring such a parameter could let an application
+    /// believe that, for example, somebody has just signed in again.
+    fn refuse_unsupported(&self) -> Result<(), Error> {
+        let refused = |error, description| Err(Error::refused(error, description));
+        match self.response_type.as_deref() {
+            Some("code") => {}
+            Some(_) => {
+                return refused(
+                    ProtocolError::UnsupportedResponseType,
+                    "response_type must be code",
+                );
+            }
+            None => return refused(ProtocolError::InvalidRequest, "response_type is missing"),
         }
         // Discovery advertises only the default `query` mode; naming it explicitly
         // is valid, any other mode is not.
@@ -143,49 +142,104 @@ impl AuthorizationInput {
             .as_deref()
             .is_some_and(|mode| mode != "query")
         {
-            return Err(Error::protocol(ProtocolError::InvalidRequest));
+            return refused(ProtocolError::InvalidRequest, "response_mode must be query");
         }
-        if self.request.is_some() {
-            return Err(Error::protocol(ProtocolError::RequestNotSupported));
+        for (parameter, error, description) in [
+            (
+                &self.request,
+                ProtocolError::RequestNotSupported,
+                "request is not supported",
+            ),
+            (
+                &self.request_uri,
+                ProtocolError::RequestUriNotSupported,
+                "request_uri is not supported",
+            ),
+            (
+                &self.resource,
+                ProtocolError::InvalidRequest,
+                "resource is not supported",
+            ),
+            (
+                &self.audience,
+                ProtocolError::InvalidRequest,
+                "audience is not supported",
+            ),
+            (
+                &self.max_age,
+                ProtocolError::InvalidRequest,
+                "max_age is not supported",
+            ),
+            (
+                &self.id_token_hint,
+                ProtocolError::InvalidRequest,
+                "id_token_hint is not supported",
+            ),
+            (
+                &self.acr_values,
+                ProtocolError::InvalidRequest,
+                "acr_values is not supported",
+            ),
+        ] {
+            if parameter.is_some() {
+                return refused(error, description);
+            }
         }
-        if self.request_uri.is_some() {
-            return Err(Error::protocol(ProtocolError::RequestUriNotSupported));
-        }
-        if [
-            self.claims.as_ref(),
-            self.resource.as_ref(),
-            self.audience.as_ref(),
-            self.max_age.as_ref(),
-            self.id_token_hint.as_ref(),
-            self.acr_values.as_ref(),
-        ]
-        .iter()
-        .any(Option::is_some)
-        {
-            return Err(Error::protocol(ProtocolError::InvalidRequest));
-        }
+        Ok(())
+    }
+
+    /// Every client has to send an S256 challenge.
+    fn challenge(&self) -> Result<PkceChallenge, Error> {
+        let method = self.code_challenge_method.as_deref().unwrap_or_default();
+        PkceChallenge::parse(self.code_challenge.as_deref().unwrap_or_default(), method).map_err(
+            |_| {
+                let description = if self.code_challenge.is_none() {
+                    "code_challenge is missing, PKCE with S256 is required"
+                } else if method != "S256" {
+                    "code_challenge_method must be S256"
+                } else {
+                    "code_challenge is not a valid S256 challenge"
+                };
+                Error::refused(ProtocolError::InvalidRequest, description)
+            },
+        )
+    }
+
+    /// Checks protocol semantics and client allow-list. Access and
+    /// consent are independently required later under row locks, never inferred here.
+    async fn validate_protocol(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: ClientContext,
+        redirect: RedirectUri,
+    ) -> Result<ValidatedRequest, Error> {
+        self.refuse_unsupported()?;
         let prompt = match self.prompt.as_deref() {
             None => "default",
             Some("none") => "none",
             Some("consent") => "consent",
-            _ => return Err(Error::protocol(ProtocolError::InvalidRequest)),
+            _ => {
+                return Err(Error::refused(
+                    ProtocolError::InvalidRequest,
+                    "prompt must be none or consent",
+                ));
+            }
         }
         .to_owned();
-        let challenge = PkceChallenge::parse(
-            self.code_challenge.as_deref().unwrap_or_default(),
-            self.code_challenge_method.as_deref().unwrap_or_default(),
-        )
-        .map_err(|_| Error::protocol(ProtocolError::InvalidRequest))?;
+        let challenge = self.challenge()?;
         let names = self
             .scope
             .as_deref()
-            .ok_or_else(|| Error::protocol(ProtocolError::InvalidScope))?;
+            .ok_or_else(|| Error::refused(ProtocolError::InvalidScope, "scope is missing"))?;
         let scopes = requested_scopes(tx, &context, names).await?;
         let openid = scopes.iter().any(|scope| scope.name == "openid");
         if scopes.iter().any(|scope| scope.name == "offline_access")
             && (!openid || prompt != "consent")
         {
-            return Err(Error::protocol(ProtocolError::InvalidScope));
+            return Err(Error::refused(
+                ProtocolError::InvalidScope,
+                "offline_access needs openid and prompt=consent",
+            ));
         }
         let nonce_valid = match self.nonce.as_deref() {
             Some(nonce) => {
@@ -197,7 +251,14 @@ impl AuthorizationInput {
             None => !lacks_required_nonce(context.client_type, openid, None),
         };
         if !nonce_valid {
-            return Err(Error::protocol(ProtocolError::InvalidRequest));
+            return Err(Error::refused(
+                ProtocolError::InvalidRequest,
+                if self.nonce.is_none() {
+                    "nonce is missing, this client needs one with openid"
+                } else {
+                    "nonce is empty, too long or sent without openid"
+                },
+            ));
         }
         let provider = if prompt == "none" {
             None
@@ -224,13 +285,20 @@ async fn requested_scopes(
     context: &ClientContext,
     names: &str,
 ) -> Result<Vec<RequestedScope>, Error> {
+    // One sentence for all, so nobody learns which scopes exist.
+    let refused = || {
+        Error::refused(
+            ProtocolError::InvalidScope,
+            "scope has a value that is unknown, repeated or not allowed for this client",
+        )
+    };
     if names.len() > crate::oauth::scope::MAX_SCOPE_TEXT_BYTES {
-        return Err(Error::protocol(ProtocolError::InvalidScope));
+        return Err(refused());
     }
     let scopes = OAuthScope::validate_list(names.split(' ').map(str::to_owned).collect())
-        .map_err(|_| Error::protocol(ProtocolError::InvalidScope))?;
+        .map_err(|_| refused())?;
     if scopes.len() > 64 {
-        return Err(Error::protocol(ProtocolError::InvalidScope));
+        return Err(refused());
     }
     let openid = scopes.iter().any(|s| s.as_str() == "openid");
     if !openid
@@ -238,7 +306,10 @@ async fn requested_scopes(
             .iter()
             .any(|s| matches!(s.as_str(), "profile" | "email" | "address" | "phone"))
     {
-        return Err(Error::protocol(ProtocolError::InvalidScope));
+        return Err(Error::refused(
+            ProtocolError::InvalidScope,
+            "profile, email, address and phone need openid",
+        ));
     }
     let names: Vec<String> = scopes.iter().map(|s| s.as_str().to_owned()).collect();
     let rows = sqlx::query("SELECT s.id, s.name, s.description FROM oauth_scopes s JOIN oauth_client_scopes cs ON cs.scope_id=s.id AND cs.application_id=s.application_id WHERE cs.client_id=$1 AND s.application_id=$2 AND s.name=ANY($3) ORDER BY s.id FOR SHARE OF s, cs")
@@ -258,10 +329,6 @@ async fn requested_scopes(
     // Consent and the code keep the order the client asked for.
     names
         .iter()
-        .map(|name| {
-            found
-                .remove(name)
-                .ok_or_else(|| Error::protocol(ProtocolError::InvalidScope))
-        })
+        .map(|name| found.remove(name).ok_or_else(refused))
         .collect()
 }
