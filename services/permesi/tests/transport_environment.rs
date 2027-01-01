@@ -195,16 +195,20 @@ fn json_log_format_covers_startup_and_the_final_error() -> anyhow::Result<()> {
 /// when setting up trace export fails before anything can be logged.
 #[test]
 fn json_log_format_always_reports_the_final_error() -> anyhow::Result<()> {
-    let mut environments = vec![vec![("RUST_LOG", "off")]];
+    let mut environments = vec![(1, vec![("RUST_LOG", "off")])];
     if cfg!(feature = "telemetry") {
-        environments.push(vec![
-            ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1"),
-            ("OTEL_EXPORTER_OTLP_HEADERS", "sample-bin=not-base64!"),
-        ]);
+        // A wrong setting, unlike an OpenBao that cannot be reached.
+        environments.push((
+            2,
+            vec![
+                ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1"),
+                ("OTEL_EXPORTER_OTLP_HEADERS", "sample-bin=not-base64!"),
+            ],
+        ));
     }
-    for environment in environments {
+    for (status, environment) in environments {
         let output = refused_run(Some("json"), &environment)?;
-        assert_eq!(output.status.code(), Some(1), "{environment:?}");
+        assert_eq!(output.status.code(), Some(status), "{environment:?}");
         let printed = String::from_utf8(output.stdout)?;
         assert_eq!(printed.lines().count(), 1, "{environment:?}: {printed}");
         let event: serde_json::Value = serde_json::from_str(&printed)?;
@@ -214,6 +218,23 @@ fn json_log_format_always_reports_the_final_error() -> anyhow::Result<()> {
             "{printed}"
         );
         assert!(event.pointer("/fields/error").is_some(), "{printed}");
+    }
+    Ok(())
+}
+
+/// A supervisor stops after a wrong setting and tries again after everything else. The command line
+/// refuses the first value, the check behind it the second. `OpenBao` cannot be found in the last run.
+#[test]
+fn wrong_settings_have_an_exit_status_of_their_own() -> anyhow::Result<()> {
+    for format in [None, Some("json")] {
+        for refused in ["localhost", "224.0.0.1"] {
+            let run = refused_run(format, &[("PERMESI_LISTEN_ADDR", refused)])?;
+            let printed = [run.stdout, run.stderr].concat();
+            let printed = String::from_utf8(printed)?;
+            assert_eq!(run.status.code(), Some(2), "{printed}");
+            assert!(printed.contains("--listen-addr"), "{printed}");
+        }
+        assert_eq!(refused_run(format, &[])?.status.code(), Some(1));
     }
     Ok(())
 }

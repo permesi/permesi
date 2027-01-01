@@ -118,6 +118,28 @@ pub fn exit_code(result: anyhow::Result<()>) -> anyhow::Result<ExitCode> {
     }
 }
 
+/// The exit status of a service that did not start because of a wrong setting. The command
+/// line parser ends with the same number, so a supervisor can tell both from a server that
+/// is away for a while, and not try again.
+pub const WRONG_SETTINGS: u8 = 2;
+
+/// Report a setting that was refused before the service did anything, in the format of
+/// [`exit_code`], and return [`WRONG_SETTINGS`].
+///
+/// # Errors
+/// Returns the refusal itself when it cannot be written.
+pub fn wrong_settings(err: anyhow::Error) -> anyhow::Result<ExitCode> {
+    let written = if INSTALLED.get() == Some(&LogFormat::Json) {
+        writeln!(io::stdout(), "{}", final_event(&err))
+    } else {
+        writeln!(io::stderr(), "Error: {err:?}")
+    };
+    match written {
+        Ok(()) => Ok(ExitCode::from(WRONG_SETTINGS)),
+        Err(_) => Err(err),
+    }
+}
+
 const PLANNED_RESTART: &str = "service stopped for a planned restart";
 
 fn is_planned_restart(err: &anyhow::Error) -> bool {
