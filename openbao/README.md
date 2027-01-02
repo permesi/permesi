@@ -118,7 +118,7 @@ tofu plan
 ## Transit key retention (optional)
 
 OpenBao lists every version it keeps when a service reads a key. Permesi and Genesis refuse an answer above 4 MiB, which is
-about 7,000 versions of an RSA key. Then nothing can be signed until old versions are removed.
+about 7,000 versions of an RSA key. Then nothing can be signed until you remove old versions as shown here.
 
 To keep only the latest two versions of a signing key (for example, the genesis signing key),
 run the pruning script on a schedule (cron/systemd timer):

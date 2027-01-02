@@ -250,7 +250,8 @@ installation and refuses an older database.
 
 To upgrade:
 
-1. If user images are on, write that down and turn them off in the console.
+1. User images can stay on. Turn them off only if you may go back to the backup: it holds no image files, so
+   images that people change after it would then be missing.
 2. Pause everything that could use the databases or start the services again: the daily cleanup, a
    supervisor, an autoscaler, and tools such as Flux or Argo CD. Write down what was active; only that is
    started again later. For `pg_cron`, as the administrator in the database `postgres`, with the names of
@@ -297,8 +298,8 @@ To upgrade:
    with `apt install ./*.deb` or `dnf install ./*.rpm`. That doesn't start stopped services, so run
    `systemctl start genesis.service permesi.service` afterwards.
 7. Sign in yourself while visitors are still kept out. If that works, let them in, start again what you
-   wrote down in step 2, except the script for old keys. For `pg_cron`, use the numbers from there. Turn user
-   images on only if they were on before.
+   wrote down in step 2, except the script for old keys. For `pg_cron`, use the numbers from there. If you
+   turned user images off, turn them on once you are sure that you don't go back.
 
    ```sql
    SELECT cron.alter_job(jobid, active := true) FROM cron.job WHERE jobid IN (<numbers>);
