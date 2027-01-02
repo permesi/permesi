@@ -46,10 +46,16 @@ def wait_for(probe, what):
     raise AssertionError(f"{what} did not become ready")
 
 
+HELD = []
+
+
 def port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+    """Reserve a port until the end. A server can listen on it, but the system gives it to nobody else."""
+    sock = socket.socket()
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", 0))
+    HELD.append(sock)
+    return sock.getsockname()[1]
 
 
 def certificate(work):

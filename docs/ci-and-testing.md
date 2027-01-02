@@ -41,7 +41,7 @@ Mail delivery is qualified against owned fixtures only: a private Mailpit captur
 
 - `just test-email-mailpit signup|resend|reset|all`: real signup, resend and reset against an owned Mailpit.
 - `just test-email-dev-stack [dev|reset|oidc-prefixed]`: the development startup in an isolated snapshot, with the captured link clicked in the original browser.
-- `just test-email-reliability`: outage, restart, replica and recovery cases. During an outage the fixture holds a bound loopback socket, so connections get a real refusal and parallel suites cannot take the port. Recovery enables the listener on that socket.
+- `just test-email-reliability`: outage, restart, replica and recovery cases. During an outage the fixture holds a bound loopback socket, so connections get a real refusal and parallel suites cannot take the port. Recovery adds a listener next to that socket.
 - `just test-email-fresh-deploy`: fresh-schema restart and invalid-input cases. The restart case
   observes a live outbox lease before enabling the silent relay's accept loop. It waits for the
   relay connection and a still-live lease before reapplying SQL.
@@ -149,6 +149,11 @@ A test that holds a lock and looks for the request that waits for it must not de
 
 - Transactions in tests get the longest deadline the product accepts, ten seconds (`PATIENT_TIMEOUT_MS`), not its default of one. A test about a deadline sets its own and checks it with `test_support::deadline`, which reads the length of the wait from PostgreSQL.
 - Looking for the waiting request may take 30 seconds (`OBSERVED_WITHIN`). It ends as soon as the request is there, and a loop without a limit would hang the job.
+
+A test must not look for a free port, release it and use it later, and a service that stops must not leave its port to others. Connections and containers get their ports from the same range and take it meanwhile.
+
+- A listener inside the test process that comes and goes uses `test_support::relay::OfflineRelay`.
+- A process or container that listens itself, or an address where nobody may answer, uses `test_support::port::Held` for as long as the port matters. PostgreSQL and OpenBao containers do this on their own, so they return on the same port after a stop.
 
 ## Cached Build Identity and Commit Verification
 

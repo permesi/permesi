@@ -24,7 +24,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use test_support::{
-    TestNetwork, genesis as genesis_support, openbao::OpenBaoContainer, port,
+    TestNetwork, genesis as genesis_support, openbao::OpenBaoContainer, port::Held,
     postgres::PostgresContainer, runtime,
 };
 use tokio::time::sleep;
@@ -43,8 +43,8 @@ struct TestConfig {
     role_id: String,
     wrapped_token: String,
     client_id: String,
-    port: u16,
-    metrics_port: u16,
+    port: Held,
+    metrics_port: Held,
 }
 
 struct TestContext {
@@ -103,8 +103,8 @@ impl TestContext {
             role_id: openbao_config.role_id,
             wrapped_token: openbao_config.wrapped_secret_id,
             client_id: DEFAULT_CLIENT_ID.to_string(),
-            port: port::free()?,
-            metrics_port: port::free()?,
+            port: Held::reserve()?,
+            metrics_port: Held::reserve()?,
         };
 
         Ok(Self {
@@ -152,12 +152,12 @@ fn genesis_command(config: &TestConfig, tls: &TestTlsPaths) -> Command {
     command.env_remove("GENESIS_TRUSTED_PROXIES");
     command.env(
         "GENESIS_METRICS_ADDR",
-        format!("127.0.0.1:{}", config.metrics_port),
+        format!("127.0.0.1:{}", config.metrics_port.number()),
     );
 
     command.args([
         "--port",
-        &config.port.to_string(),
+        &config.port.number().to_string(),
         "--admission-issuer=https://genesis.permesi.dev",
         "--dsn",
         &config.dsn,
@@ -366,7 +366,7 @@ async fn token_endpoint_mints_and_persists() -> Result<()> {
 
     let context = TestContext::new(tls).await?;
     let config = &context.config;
-    let base = format!("https://genesis.permesi.localhost:{}", config.port);
+    let base = format!("https://genesis.permesi.localhost:{}", config.port.number());
 
     let admin_dsn = context.postgres.admin_dsn();
     let pool = PgPoolOptions::new()
@@ -377,7 +377,11 @@ async fn token_endpoint_mints_and_persists() -> Result<()> {
 
     let _child = spawn_genesis(config, &context.tls)?;
 
-    let client = test_https_client(&context.tls.ca, "genesis.permesi.localhost", config.port)?;
+    let client = test_https_client(
+        &context.tls.ca,
+        "genesis.permesi.localhost",
+        config.port.number(),
+    )?;
     wait_for_ready(&client, &base).await?;
 
     let token = request_token(&client, &base, &config.client_id).await?;
@@ -415,7 +419,7 @@ async fn token_endpoint_mints_and_persists() -> Result<()> {
     let after: i64 = sqlx::query_scalar(receipts).fetch_one(&pool).await?;
     ensure!(before == after, "a refused client left a receipt");
 
-    let address = format!("http://127.0.0.1:{}/metrics", config.metrics_port);
+    let address = format!("http://127.0.0.1:{}/metrics", config.metrics_port.number());
     test_support::metrics::expect(
         &address,
         &[
@@ -519,7 +523,7 @@ async fn revoked_db_lease_forces_health_shutdown() -> Result<()> {
 
     let context = TestContext::new(tls).await?;
     let config = &context.config;
-    let base = format!("https://genesis.permesi.localhost:{}", config.port);
+    let base = format!("https://genesis.permesi.localhost:{}", config.port.number());
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_genesis"));
     command.env("GENESIS_LOG_LEVEL", "error");
@@ -530,7 +534,7 @@ async fn revoked_db_lease_forces_health_shutdown() -> Result<()> {
         command
             .args([
                 "--port",
-                &config.port.to_string(),
+                &config.port.number().to_string(),
                 "--admission-issuer=https://genesis.permesi.dev",
                 "--dsn",
                 &config.dsn,
@@ -549,7 +553,11 @@ async fn revoked_db_lease_forces_health_shutdown() -> Result<()> {
             .context("Failed to spawn genesis binary")?,
     );
 
-    let client = test_https_client(&context.tls.ca, "genesis.permesi.localhost", config.port)?;
+    let client = test_https_client(
+        &context.tls.ca,
+        "genesis.permesi.localhost",
+        config.port.number(),
+    )?;
     wait_for_ready(&client, &base).await?;
     wait_for_healthy(&client, &base).await?;
 

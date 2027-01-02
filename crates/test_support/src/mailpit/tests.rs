@@ -7,7 +7,7 @@ use std::{collections::BTreeSet, process::Command, time::Instant as StdInstant};
 use testcontainers::{Image, bollard::models::HostConfig, core::ImageSelection};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
 };
 
 /// Value of a top-level `name := "value"` assignment in the repository's `.justfile`.
@@ -133,11 +133,11 @@ fn mailpit_selectors_reject_unsafe_input() -> Result<()> {
 
 #[tokio::test]
 async fn mailpit_wait_until_ready_gives_up_at_the_deadline() -> Result<()> {
-    let port = TcpListener::bind("127.0.0.1:0").await?.local_addr()?.port();
+    let closed = crate::port::Held::reserve()?;
     let started = StdInstant::now();
     let outcome = wait_until_ready(
         &reqwest::Client::new(),
-        &format!("http://127.0.0.1:{port}"),
+        &format!("http://127.0.0.1:{}", closed.number()),
         Duration::from_millis(600),
     )
     .await;

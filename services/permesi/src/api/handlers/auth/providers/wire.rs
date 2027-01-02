@@ -580,9 +580,8 @@ mod tests {
             let refused = listed.document(address, 10).await.err();
             assert_eq!(refused, Some(FetchError::PrivateAddress), "{address}");
         }
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let gone = format!("https://localhost:{}/", closed.local_addr()?.port());
-        drop(closed);
+        let closed = test_support::port::Held::reserve()?;
+        let gone = format!("https://localhost:{}/", closed.number());
         let refused = usual.document(&gone, 10).await.err();
         assert_eq!(refused, Some(FetchError::Unreachable));
         Ok(())

@@ -36,6 +36,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use test_support::port::Held;
 use tokio::time::sleep;
 use uuid::Uuid;
 
@@ -253,6 +254,8 @@ struct Stack {
     secret: PathBuf,
     seen: Arc<Mutex<Seen>>,
     server: tokio::task::JoinHandle<std::io::Result<()>>,
+    /// Ports of the three containers, which use the network of the host.
+    _ports: [Held; 3],
 }
 
 impl Drop for Stack {
@@ -279,7 +282,8 @@ impl Stack {
             .timeout(Duration::from_secs(10))
             .build()
             .safe("Cannot configure the gateway client.")?;
-        let (envoy, vmagent, store) = (port()?, port()?, port()?);
+        let ports = [port()?, port()?, port()?];
+        let [envoy, vmagent, store] = [&ports[0], &ports[1], &ports[2]].map(Held::number);
         let seen = Arc::new(Mutex::new(Seen::default()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -304,6 +308,7 @@ impl Stack {
             secret,
             seen,
             server,
+            _ports: ports,
         };
         let config = envoy::config(&envoy::Gateway {
             port: envoy,
@@ -521,13 +526,9 @@ fn address(port: u16) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-/// Finds a free port for a container, which binds it a moment later.
-fn port() -> Result<u16> {
-    let listener = crate::tls::listener()?;
-    Ok(listener
-        .local_addr()
-        .safe("Cannot read a listener port.")?
-        .port())
+/// Reserves a port for a container until the value is dropped.
+fn port() -> Result<Held> {
+    Held::reserve().safe("Cannot reserve a port for a container.")
 }
 
 /// Starts one container on the network of the host, because Permesi listens on loopback only.

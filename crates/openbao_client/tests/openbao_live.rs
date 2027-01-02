@@ -14,11 +14,8 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use http::{Method, StatusCode};
 use openbao_client::{OpenBaoTarget, OpenBaoTransport, approle_login, approle_login_url, unwrap};
 use serde_json::{Value, json};
-use std::{
-    net::TcpListener,
-    time::{Duration, Instant},
-};
-use test_support::{openbao::OpenBaoContainer, runtime};
+use std::time::{Duration, Instant};
+use test_support::{openbao::OpenBaoContainer, port::Held, runtime};
 
 const USER_AGENT: &str = "openbao-client-live-test";
 const TRANSIT_MOUNT: &str = "transit/live";
@@ -344,9 +341,8 @@ async fn transit_signatures_verify_offline_across_rotation() -> Result<()> {
 
 #[tokio::test]
 async fn unreachable_server_fails_fast_instead_of_hanging() -> Result<()> {
-    // Reserve a port and release it so nothing is listening there.
-    let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
-    let base_url = format!("http://127.0.0.1:{port}");
+    let closed = Held::reserve()?;
+    let base_url = format!("http://127.0.0.1:{}", closed.number());
     let transport = OpenBaoTransport::from_target(USER_AGENT, OpenBaoTarget::parse(&base_url)?)?;
 
     let started = Instant::now();

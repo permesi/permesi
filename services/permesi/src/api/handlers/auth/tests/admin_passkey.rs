@@ -476,12 +476,10 @@ async fn operator_link_browser_real_postgres_and_passkey() -> Result<()> {
     let session = storage::insert_session(pool, id, 3600).await?;
     link(pool, id, CODE).await?;
     // The passkey belongs to the page's address, so its port must be known before the server starts.
-    let web = std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port();
+    let web = test_support::port::Held::reserve()?;
     let (admission, key, kid) = test_admission_context()?;
     let token = issue_zero_token(&key, &kid, AdmissionPurpose::Account)?;
-    let app = f.served_at(&format!("http://localhost:{web}"), admission)?;
+    let app = f.served_at(&format!("http://localhost:{}", web.number()), admission)?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let api = format!("http://{}", listener.local_addr()?);
     let stop = tokio_util::sync::CancellationToken::new();
@@ -496,7 +494,7 @@ async fn operator_link_browser_real_postgres_and_passkey() -> Result<()> {
     let output = tokio::process::Command::new("node")
         .arg(root.join("apps/web/tests/operator_link.mjs"))
         .env("PERMESI_OPERATOR_TEST_API", api)
-        .env("PERMESI_OPERATOR_TEST_PORT", web.to_string())
+        .env("PERMESI_OPERATOR_TEST_PORT", web.number().to_string())
         .env("PERMESI_OPERATOR_TEST_SESSION", session)
         .env("PERMESI_OPERATOR_TEST_CODE", CODE)
         .env("PERMESI_OPERATOR_TEST_ADMISSION", token)

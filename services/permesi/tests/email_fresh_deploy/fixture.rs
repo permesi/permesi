@@ -30,7 +30,7 @@ mod launch;
 #[path = "served.rs"]
 mod served;
 pub(super) use launch::{Launch, Tweak};
-pub(super) use served::{BINARY, Refusal, Served, loopback_address};
+pub(super) use served::{BINARY, Refusal, Served};
 
 pub(super) const ADMISSION_ISSUER: &str = "https://admission.permesi.test";
 pub(super) const FRONTEND: &str = "https://permesi.localhost";

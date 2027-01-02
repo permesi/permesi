@@ -5,16 +5,19 @@
 //! SMTP with the candidate and nothing is simulated. Holding accepts but never greets, to
 //! keep an original job under a live lease. The caller can bind the hold listener
 //! before enabling acceptance to exercise that ordering. Stopping drops the listener
-//! and every connection it accepted, which is the outage.
+//! and every connection it accepted, which is the outage. The `OfflineRelay` of the case
+//! keeps the port meanwhile, so nothing else can take it before the relay returns.
 
 use anyhow::{Context, Result, ensure};
 use std::{
+    io::ErrorKind,
     net::{Ipv4Addr, SocketAddr},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
 };
+use test_support::relay::OfflineRelay;
 use tokio::{
     io::copy_bidirectional,
     net::{TcpListener, TcpStream},
@@ -29,9 +32,9 @@ pub(super) struct Relay {
 
 impl Relay {
     /// Relays each accepted connection to the Mailpit SMTP port.
-    pub(super) async fn forward(address: SocketAddr, mailpit: u16) -> Result<Self> {
-        let listener = TcpListener::bind(address)
-            .await
+    pub(super) fn forward(endpoint: &OfflineRelay, mailpit: u16) -> Result<Self> {
+        let listener = endpoint
+            .listen()
             .context("Cannot restore the original relay address")?;
         Self::serve(listener, Some(mailpit))
     }
@@ -79,13 +82,19 @@ impl Relay {
         self.accepted.load(Ordering::SeqCst)
     }
 
-    /// Removes the endpoint and requires a refused connection afterwards.
+    /// Removes the endpoint. Afterwards connections are refused and the port is still taken.
     pub(super) async fn stop(mut self) -> Result<()> {
         self.accept.abort();
         let _ = (&mut self.accept).await;
         ensure!(
             TcpStream::connect(self.address).await.is_err(),
             "Relay endpoint still accepted a connection after it was stopped"
+        );
+        ensure!(
+            TcpListener::bind(self.address)
+                .await
+                .is_err_and(|error| error.kind() == ErrorKind::AddrInUse),
+            "The port of the stopped relay was free for others"
         );
         Ok(())
     }

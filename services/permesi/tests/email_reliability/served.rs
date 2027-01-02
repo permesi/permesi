@@ -7,12 +7,13 @@ use reqwest::{Client, StatusCode};
 use serde_json::Value;
 use std::{
     fs,
-    net::{Ipv4Addr, SocketAddr, TcpListener},
+    net::{Ipv4Addr, SocketAddr},
     os::unix::{fs::DirBuilderExt as _, process::ExitStatusExt as _},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
 };
+use test_support::port::Held;
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader},
     process::{Child, ChildStdout, Command},
@@ -29,8 +30,8 @@ pub(in super::super) struct Served {
     process: Child,
     _tls: Scratch,
     browser_ca: Option<PathBuf>,
-    port: u16,
-    metrics_addr: Option<SocketAddr>,
+    port: Held,
+    metrics: Option<Held>,
     pool_wait: Option<PoolWaitCapture>,
     pub(in super::super) client: Client,
     pub(in super::super) origin: String,
@@ -46,12 +47,11 @@ impl Served {
         ensure!(relay.ip().is_loopback(), "SMTP fixture must be loopback");
         let tls = TlsFiles::new(Mode::from_env()?)?;
         let port = match options.https_port {
-            Some(port) => port,
-            None => loopback_address()?.port(),
+            Some(port) => port.clone(),
+            None => Held::reserve()?,
         };
-        ensure!(port != 0, "Explicit candidate HTTPS port must be nonzero");
-        let origin = format!("https://{API_HOST}:{port}");
-        let client = candidate_client(tls.certificate, port)?;
+        let origin = format!("https://{API_HOST}:{}", port.number());
+        let client = candidate_client(tls.certificate, port.number())?;
         let secret = fixture
             .bao
             .create_secret_id("approle", "permesi")
@@ -59,13 +59,9 @@ impl Served {
             .map_err(|_| anyhow::anyhow!("Cannot issue owned AppRole secret"))?;
         let mut command = Command::new(env!("CARGO_BIN_EXE_permesi"));
         options.configure(&mut command, relay);
-        let metrics = options
-            .email_metrics
-            .then(|| reserve_metrics(port, relay.port()))
-            .transpose()?;
-        let metrics_addr = metrics.as_ref().map(TcpListener::local_addr).transpose()?;
-        if let Some(addr) = metrics_addr {
-            command.args(["--metrics-addr", &addr.to_string()]);
+        let metrics = options.email_metrics.then(Held::reserve).transpose()?;
+        if let Some(port) = &metrics {
+            command.args(["--metrics-addr", &format!("127.0.0.1:{}", port.number())]);
         }
         command
             .env_clear()
@@ -73,7 +69,7 @@ impl Served {
             .env("PERMESI_OPENBAO_SECRET_ID", secret)
             .args([
                 "--port",
-                &port.to_string(),
+                &port.number().to_string(),
                 "--opaque-server-id=auth.permesi.dev",
                 "--dsn",
                 &format!(
@@ -111,8 +107,6 @@ impl Served {
             .stdin(Stdio::null())
             .stderr(Stdio::null());
         PoolWaitCapture::configure(&mut command, options.capture_pool_wait);
-        // The candidate must bind its own socket; hold the reservation until spawn.
-        drop(metrics);
         let mut process = command.spawn().context("Cannot start candidate")?;
         let pool_wait = process.stdout.take().map(PoolWaitCapture::start);
         let mut app = Self {
@@ -120,7 +114,7 @@ impl Served {
             _tls: tls.dir,
             browser_ca: tls.browser_ca,
             port,
-            metrics_addr,
+            metrics,
             pool_wait,
             client,
             origin,
@@ -140,8 +134,8 @@ impl Served {
     }
 
     /// Reuses the original HTTPS origin when a replacement candidate is started.
-    pub(in super::super) const fn https_port(&self) -> u16 {
-        self.port
+    pub(in super::super) fn https_port(&self) -> Held {
+        self.port.clone()
     }
 
     /// Waits for real IAM readiness or notices that the candidate exited.
@@ -183,12 +177,13 @@ impl Served {
 
     /// Scrapes only this candidate's opted-in loopback endpoint, without credentials or redirects.
     pub(in super::super) async fn email_metrics(&self) -> Result<String> {
-        let address = self
-            .metrics_addr
+        let port = self
+            .metrics
+            .as_ref()
             .context("Candidate email metrics are not enabled")?;
         let response = self
             .client
-            .get(format!("http://{address}/metrics"))
+            .get(format!("http://127.0.0.1:{}/metrics", port.number()))
             .send()
             .await
             .map_err(|_| anyhow::anyhow!("Candidate email metrics request failed"))?;
@@ -496,22 +491,6 @@ impl ServeOptions<'_> {
             ]);
         }
     }
-}
-
-/// Reserves an ephemeral loopback port distinct from this candidate's HTTPS and relay ports.
-fn reserve_metrics(https_port: u16, relay_port: u16) -> Result<TcpListener> {
-    for _ in 0..8 {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        if ![https_port, relay_port].contains(&listener.local_addr()?.port()) {
-            return Ok(listener);
-        }
-    }
-    bail!("Cannot reserve a distinct candidate metrics port");
-}
-
-/// Picks an ephemeral HTTPS address for the child to bind.
-fn loopback_address() -> Result<SocketAddr> {
-    Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?)
 }
 
 struct Scratch(PathBuf);

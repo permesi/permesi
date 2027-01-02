@@ -28,7 +28,7 @@ use std::{
     time::Duration,
 };
 use test_support::{
-    TestNetwork, openbao::OpenBaoContainer, port, postgres::PostgresContainer, runtime,
+    TestNetwork, openbao::OpenBaoContainer, port::Held, postgres::PostgresContainer, runtime,
 };
 use tokio::time::sleep;
 use uuid::Uuid;
@@ -86,13 +86,15 @@ struct TestContext {
     postgres: PostgresContainer,
     openbao: OpenBaoContainer,
     tls: TestTlsPaths,
-    port: u16,
+    port: Held,
     openbao_url: String,
     role_id: String,
     secret_id: String,
     dsn: String,
     smtp_port: u16,
-    metrics_port: u16,
+    /// Where nobody takes mail, until a test names a server.
+    _no_smtp: Held,
+    metrics_port: Held,
 }
 
 impl TestContext {
@@ -130,17 +132,19 @@ impl TestContext {
             postgres.host_port()
         );
 
+        let no_smtp = Held::reserve()?;
         Ok(Self {
             postgres,
             openbao,
             tls,
-            port: port::free()?,
+            port: Held::reserve()?,
             openbao_url,
             role_id,
             secret_id,
             dsn,
-            smtp_port: port::free()?,
-            metrics_port: port::free()?,
+            smtp_port: no_smtp.number(),
+            _no_smtp: no_smtp,
+            metrics_port: Held::reserve()?,
         })
     }
 }
@@ -435,12 +439,12 @@ fn spawn_permesi(
     log_level: &str,
     stderr: Stdio,
 ) -> Result<ChildGuard> {
-    let issuer = format!("https://{API_HOST}:{}", ctx.port);
+    let issuer = format!("https://{API_HOST}:{}", ctx.port.number());
     let mut command = Command::new(env!("CARGO_BIN_EXE_permesi"));
     command.env("PERMESI_LOG_LEVEL", log_level);
     command.env(
         "PERMESI_METRICS_ADDR",
-        format!("127.0.0.1:{}", ctx.metrics_port),
+        format!("127.0.0.1:{}", ctx.metrics_port.number()),
     );
     // Clear conflicting env vars that might leak from the host
     command.env_remove("PERMESI_OPENBAO_SECRET_ID");
@@ -458,7 +462,7 @@ fn spawn_permesi(
     let child = command
         .args([
             "--port",
-            &ctx.port.to_string(),
+            &ctx.port.number().to_string(),
             "--opaque-server-id=auth.permesi.dev",
             "--dsn",
             &ctx.dsn,
@@ -588,7 +592,7 @@ async fn metrics_are_reported(
     client: &reqwest::Client,
     base: &str,
 ) -> Result<()> {
-    let address = format!("http://127.0.0.1:{}/metrics", ctx.metrics_port);
+    let address = format!("http://127.0.0.1:{}/metrics", ctx.metrics_port.number());
     test_support::metrics::expect(
         &address,
         &[
@@ -619,13 +623,13 @@ async fn server_starts_and_connects_to_deps() -> Result<()> {
     let tls = prepare_tls_assets()?;
 
     let ctx = TestContext::new(tls, true).await?;
-    let base = format!("https://{API_HOST}:{}", ctx.port);
-    let issuer = format!("https://{API_HOST}:{}", ctx.port);
+    let base = format!("https://{API_HOST}:{}", ctx.port.number());
+    let issuer = format!("https://{API_HOST}:{}", ctx.port.number());
 
     let mut child = spawn_permesi(&ctx, OIDC_SIGNING_KEY, "debug", Stdio::inherit())?;
 
     // 3. Verify connectivity
-    let client = test_https_client(&ctx.tls.ca, API_HOST, ctx.port)?;
+    let client = test_https_client(&ctx.tls.ca, API_HOST, ctx.port.number())?;
 
     wait_for_ready(&client, &base).await?;
 
@@ -730,11 +734,11 @@ async fn revoked_db_lease_forces_health_shutdown() -> Result<()> {
     let tls = prepare_tls_assets()?;
 
     let ctx = TestContext::new(tls, true).await?;
-    let base = format!("https://{API_HOST}:{}", ctx.port);
+    let base = format!("https://{API_HOST}:{}", ctx.port.number());
 
     let mut child = spawn_permesi(&ctx, OIDC_SIGNING_KEY, "error", Stdio::piped())?;
 
-    let client = test_https_client(&ctx.tls.ca, API_HOST, ctx.port)?;
+    let client = test_https_client(&ctx.tls.ca, API_HOST, ctx.port.number())?;
     wait_for_ready(&client, &base).await?;
 
     let token = runtime_token(&ctx).await?;
@@ -794,7 +798,7 @@ async fn missing_oidc_signing_key_rejects_startup() -> Result<()> {
 
     // Same role, policy and key name as the positive cases; only the key creation is omitted.
     let ctx = TestContext::new(tls, false).await?;
-    let base = format!("https://{API_HOST}:{}", ctx.port);
+    let base = format!("https://{API_HOST}:{}", ctx.port.number());
 
     let token = runtime_token(&ctx).await?;
     let (status, _) = read_oidc_key(&ctx, &token).await?;
@@ -804,7 +808,7 @@ async fn missing_oidc_signing_key_rejects_startup() -> Result<()> {
     );
 
     let mut child = spawn_permesi(&ctx, OIDC_SIGNING_KEY, "error", Stdio::piped())?;
-    let client = test_https_client(&ctx.tls.ca, API_HOST, ctx.port)?;
+    let client = test_https_client(&ctx.tls.ca, API_HOST, ctx.port.number())?;
     let status =
         probe_health_until_exit(&mut child, &client, &base, Duration::from_secs(30)).await?;
     if status.success() {

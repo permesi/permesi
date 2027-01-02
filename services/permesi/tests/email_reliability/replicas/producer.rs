@@ -99,8 +99,9 @@ pub(super) async fn iam_during_outage(fixture: &Fixture) -> Result<()> {
     settle(fixture, &listener, gate, (&app, &binding)).await?;
     drop(listener);
     // Restart only the candidate to retire its seed SMTP session before proving refusal.
+    let port = app.https_port();
     let options = ServeOptions {
-        https_port: Some(app.https_port()),
+        https_port: Some(&port),
         ..profile()
     };
     app.stop().await?;

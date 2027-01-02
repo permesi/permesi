@@ -25,7 +25,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    container::{FixtureContainer, start_with_port_retry, with_loopback_port},
+    container::{FixtureContainer, start_with_port_retry, with_kept_loopback_port},
     upload::Upload,
 };
 
@@ -683,7 +683,7 @@ pub(crate) fn fixture_request(
     }
     let image = image.with_cmd(command);
     // Transfer files through the image archive API, never through a size-limited exec argument.
-    let image = with_loopback_port(files.attach(image), POSTGRES_PORT);
+    let image = with_kept_loopback_port(files.attach(image), POSTGRES_PORT);
     if network != "bridge" && network != "default" {
         image.with_network(network)
     } else {

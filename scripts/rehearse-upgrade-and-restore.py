@@ -124,11 +124,12 @@ def until(check, what, seconds=60):
     raise RuntimeError(f"timed out: {what}")
 
 
-def free_port():
-    """Pick a port that nobody uses now."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+def hold_port():
+    """Reserve a port. The engine can publish on it, but the system gives it to nobody else."""
+    held = socket.socket()
+    held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    held.bind(("127.0.0.1", 0))
+    return held
 
 
 class Rehearsal:
@@ -136,7 +137,8 @@ class Rehearsal:
 
     def __init__(self, work, images):
         self.work, self.images = work, images
-        self.port, self.bao_port, self.mail_port = free_port(), free_port(), free_port()
+        self.held = [hold_port() for _ in range(3)]
+        self.port, self.bao_port, self.mail_port = (held.getsockname()[1] for held in self.held)
         self.admin = secret(secrets.token_hex(16))
         self.owners = {name: secret(secrets.token_hex(16)) for name in ("permesi", "genesis")}
         self.token = self.unseal = self.certificate_key = ""

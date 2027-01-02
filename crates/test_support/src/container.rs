@@ -11,6 +11,10 @@
 //! container name (a failed start can leave the name taken) and the half-created
 //! container is removed on a best-effort basis. Every other start error fails at once.
 //!
+//! A container that a test stops and starts again keeps its host port in the engine's
+//! configuration, but nobody listens on it meanwhile. For those fixtures the port is a
+//! [`Held`] one, chosen here and published by number.
+//!
 //! A started container is a [`FixtureContainer`], which removes it when it is dropped, at the same
 //! time as those of other tests.
 
@@ -29,7 +33,7 @@ use testcontainers::{
 };
 use tokio::time::{Duration, sleep};
 
-use crate::{ownership::Capture, unique_name};
+use crate::{ownership::Capture, port::Held, unique_name};
 
 /// Attempts before a host-port race is reported as a failure.
 const PORT_RACE_ATTEMPTS: u32 = 5;
@@ -106,27 +110,42 @@ pub(crate) fn with_loopback_port(
     with_loopback_ports(image, &[port])
 }
 
+/// Publishes `port` on a host port that stays reserved while the container is stopped.
+///
+/// The request owns the reservation and the started container owns the request, so both end
+/// together. Without a reservation the engine chooses, as for the other fixtures.
+pub(crate) fn with_kept_loopback_port(
+    image: ContainerRequest<GenericImage>,
+    port: u16,
+) -> ContainerRequest<GenericImage> {
+    let held = Held::reserve().ok();
+    image.with_host_config_modifier(move |config| {
+        let host_port = held.as_ref().map(|held| held.number().to_string());
+        bind_loopback(config, &[(port, host_port.unwrap_or_default())]);
+    })
+}
+
 /// Publishes each listed container port on its own engine-chosen IPv4 loopback port.
 pub(crate) fn with_loopback_ports(
     image: ContainerRequest<GenericImage>,
     ports: &[u16],
 ) -> ContainerRequest<GenericImage> {
-    let ports = ports.to_vec();
+    let ports: Vec<_> = ports.iter().map(|port| (*port, String::new())).collect();
     image.with_host_config_modifier(move |config| bind_loopback(config, &ports))
 }
 
-/// Owns the fixture's published ports; the engine selects each ephemeral host number.
-fn bind_loopback(config: &mut HostConfig, ports: &[u16]) {
+/// Owns the fixture's published ports; the engine selects the host number where it is empty.
+fn bind_loopback(config: &mut HostConfig, ports: &[(u16, String)]) {
     config.publish_all_ports = Some(false);
     config.port_bindings = Some(
         ports
             .iter()
-            .map(|port| {
+            .map(|(port, host_port)| {
                 (
                     format!("{port}/tcp"),
                     Some(vec![PortBinding {
                         host_ip: Some("127.0.0.1".into()),
-                        host_port: Some(String::new()),
+                        host_port: Some(host_port.clone()),
                     }]),
                 )
             })
@@ -260,7 +279,7 @@ mod tests {
     use anyhow::anyhow;
     use std::{fmt, sync::Mutex};
 
-    /// The engine's allocated port stays discoverable without wildcard/empty `HostIp` metadata.
+    /// The published port stays discoverable without wildcard/empty `HostIp` metadata.
     #[test]
     fn loopback_port_is_resolvable_and_never_requests_publish_all() -> Result<()> {
         for network in ["bridge", "private-test-network"] {
@@ -294,6 +313,23 @@ mod tests {
         Ok(())
     }
 
+    /// Nothing that asks the system for a port gets the one of a stopped container.
+    #[tokio::test]
+    async fn stopped_fixture_returns_on_its_port() -> Result<()> {
+        let mut openbao = crate::openbao::OpenBaoContainer::start("bridge").await?;
+        let url = openbao.base_url().to_owned();
+        let address = ("127.0.0.1", url.rsplit(':').next().unwrap().parse()?);
+        openbao.stop().await?;
+        assert!(tokio::net::TcpStream::connect(address).await.is_err());
+        let stranger = tokio::net::TcpSocket::new_v4()?;
+        stranger.set_reuseaddr(false)?;
+        let taken = stranger.bind(std::net::SocketAddr::from(([127, 0, 0, 1], address.1)));
+        openbao.restart().await?;
+        assert!(taken.is_err(), "another program took the port");
+        assert_eq!(openbao.base_url(), url);
+        Ok(())
+    }
+
     fn assert_loopback(image: &ContainerRequest<GenericImage>, port: u16) -> Result<()> {
         use testcontainers::core::{IntoContainerPort, ports::Ports};
         let mut config = HostConfig::default();
@@ -311,10 +347,9 @@ mod tests {
             .ok_or_else(|| anyhow!("missing TCP binding"))?;
         assert_eq!(values.len(), 1);
         assert_eq!(values[0].host_ip.as_deref(), Some("127.0.0.1"));
-        assert_eq!(values[0].host_port.as_deref(), Some(""));
-        values[0].host_port = Some("49152".into()); // emulate the runtime's random allocation
+        let chosen: u16 = values[0].host_port.as_deref().unwrap_or_default().parse()?;
         let resolved = Ports::try_from(ports.clone())?;
-        assert_eq!(resolved.map_to_host_port_ipv4(port.tcp()), Some(49152));
+        assert_eq!(resolved.map_to_host_port_ipv4(port.tcp()), Some(chosen));
         assert_eq!(resolved.map_to_host_port_ipv6(port.tcp()), None);
         Ok(())
     }

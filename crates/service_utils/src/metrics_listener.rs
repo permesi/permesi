@@ -171,9 +171,9 @@ mod tests {
 
     #[tokio::test]
     async fn metrics_listener_stops_with_the_service() -> Result<()> {
-        let free = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let held = test_support::port::Held::reserve()?;
         let stop = CancellationToken::new();
-        let addr = MetricsAddr::try_from(free)?;
+        let addr = MetricsAddr::try_from(SocketAddr::from(([127, 0, 0, 1], held.number())))?;
         let running = tokio::spawn(serve(addr, Arc::new(|_| Ok(())), stop.clone()));
         stop.cancel();
         tokio::time::timeout(WORKER_STOP_TIMEOUT * 2, running).await??;

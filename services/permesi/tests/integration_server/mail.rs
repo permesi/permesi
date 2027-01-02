@@ -79,8 +79,8 @@ async fn interrupt_claim(ctx: &mut TestContext, admin: &mut PgConnection, id: Uu
 async fn committed_verification_survives_unavailable_relay_and_restart() -> Result<()> {
     let mut ctx = TestContext::new(prepare_tls_assets()?, true).await?;
     let sink = MailpitContainer::start().await?;
-    let client = test_https_client(&ctx.tls.ca, API_HOST, ctx.port)?;
-    let base = format!("https://{API_HOST}:{}", ctx.port);
+    let client = test_https_client(&ctx.tls.ca, API_HOST, ctx.port.number())?;
+    let base = format!("https://{API_HOST}:{}", ctx.port.number());
     let mut admin = PgConnection::connect(&ctx.postgres.admin_dsn_for_db("permesi")).await?;
     let recipient = synthetic_recipient();
     sqlx::query("INSERT INTO users(email,opaque_registration_record) VALUES($1,$2)")

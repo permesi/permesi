@@ -9,7 +9,7 @@
 
 use super::{
     delivery::{Delivery, observe},
-    fixture::{BINARY, Fixture, Launch, Served, loopback_address},
+    fixture::{BINARY, Fixture, Launch, Served},
     outbox::{Counts, Rows, assert_runtime_grants, hex, schema_digest},
     relay::Relay,
     reset,
@@ -18,12 +18,9 @@ use super::{
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest as _, Sha256};
 use sqlx::PgPool;
-use std::{fs, net::SocketAddr};
-use test_support::mailpit::synthetic_recipient;
-use tokio::{
-    net::TcpListener,
-    time::{Duration, Instant, interval, timeout},
-};
+use std::fs;
+use test_support::{mailpit::synthetic_recipient, relay::OfflineRelay};
+use tokio::time::{Duration, Instant, interval, timeout};
 
 const FIXTURE_BUDGET: Duration = Duration::from_secs(150);
 // Two relay cooldowns, a 40s held send, the 70s lease that outlives the stopped process and delivery.
@@ -46,7 +43,7 @@ pub(super) async fn run() -> Result<String> {
 /// One serving candidate and its two accounts, carried through the phases of the case.
 struct Case<'a> {
     fixture: &'a Fixture,
-    address: SocketAddr,
+    endpoint: OfflineRelay,
     launch: Launch,
     app: Served,
     email_a: String,
@@ -56,13 +53,13 @@ struct Case<'a> {
 impl<'a> Case<'a> {
     /// Serves the candidate against a working relay at a fixed address.
     async fn start(fixture: &'a Fixture) -> Result<(Self, Relay)> {
-        let address = loopback_address()?;
-        let launch = Launch::new(address);
-        let relay = Relay::forward(address, fixture.mail.smtp_port()).await?;
+        let endpoint = OfflineRelay::reserve()?;
+        let launch = Launch::new(endpoint.address()?);
+        let relay = Relay::forward(&endpoint, fixture.mail.smtp_port())?;
         let app = fixture.serve(&launch).await?;
         let case = Self {
             fixture,
-            address,
+            endpoint,
             launch,
             app,
             email_a: synthetic_recipient(),
@@ -108,8 +105,9 @@ impl<'a> Case<'a> {
     /// The same lease and both payloads must survive schema reapplication and shutdown.
     async fn lease_and_reapply(&self, schema: &str) -> Result<(Rows, Duration)> {
         let (fixture, pool) = (self.fixture, &self.fixture.pool);
-        let listener = TcpListener::bind(self.address)
-            .await
+        let listener = self
+            .endpoint
+            .listen()
             .context("Cannot bind the silent relay")?;
         wait_for(pool, |rows| rows.live_leases() == 1, "a live lease").await?;
         let hold = Relay::hold(listener)?;
@@ -155,7 +153,7 @@ impl<'a> Case<'a> {
         let (fixture, pool) = (self.fixture, &self.fixture.pool);
         let (signup, original) = original;
         let (binary, leased) = before;
-        let relay = Relay::forward(self.address, fixture.mail.smtp_port()).await?;
+        let relay = Relay::forward(&self.endpoint, fixture.mail.smtp_port())?;
         self.app.resume(fixture, &self.launch).await?;
         ensure!(
             file_digest(BINARY)? == binary,

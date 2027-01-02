@@ -12,11 +12,12 @@ use reqwest::{Client, StatusCode};
 use serde_json::Value;
 use std::{
     fs,
-    net::{Ipv4Addr, SocketAddr, TcpListener},
+    net::Ipv4Addr,
     os::unix::fs::DirBuilderExt as _,
     path::PathBuf,
     process::{ExitStatus, Stdio},
 };
+use test_support::port::Held;
 use tokio::{
     io::AsyncReadExt as _,
     net::TcpStream,
@@ -45,7 +46,7 @@ impl Drop for Scratch {
 pub(in super::super) struct Served {
     process: Mutex<Option<Child>>,
     tls: Scratch,
-    port: u16,
+    port: Held,
     browser_ca: Option<PathBuf>,
     pub(in super::super) client: Client,
     pub(in super::super) origin: String,
@@ -63,21 +64,21 @@ impl Served {
             tls.0.join("bundle.pem"),
             format!("{}{pem}", cert.signing_key.serialize_pem()),
         )?;
-        let port = loopback_address()?.port();
+        let port = Held::reserve()?;
         let client = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .tls_certs_only([reqwest::Certificate::from_pem(pem.as_bytes())?])
-            .resolve(API_HOST, (Ipv4Addr::LOCALHOST, port).into())
+            .resolve(API_HOST, (Ipv4Addr::LOCALHOST, port.number()).into())
             .timeout(Duration::from_secs(3))
             .build()?;
         Ok(Self {
             process: Mutex::new(None),
             tls,
+            origin: format!("https://{API_HOST}:{}", port.number()),
             port,
             browser_ca: None,
             client,
-            origin: format!("https://{API_HOST}:{port}"),
         })
     }
 
@@ -98,7 +99,7 @@ impl Served {
         let bundle = self.tls.0.join("bundle.pem");
         let arguments = launch.arguments(
             fixture,
-            self.port,
+            self.port.number(),
             &self.origin,
             bundle.to_str().context("Invalid TLS scratch path")?,
         );
@@ -187,7 +188,7 @@ impl Served {
         );
         child.kill().await.context("Cannot stop owned candidate")?;
         ensure!(
-            TcpStream::connect((Ipv4Addr::LOCALHOST, self.port))
+            TcpStream::connect((Ipv4Addr::LOCALHOST, self.port.number()))
                 .await
                 .is_err(),
             "The public address still accepted a connection after the stop"
@@ -230,7 +231,7 @@ pub(super) async fn refuse(fixture: &Fixture, launch: &Launch) -> Result<Refusal
             tokio::select! {
                 status = child.wait() => return Ok(status?),
                 _ = ticks.tick() => ensure!(
-                    TcpStream::connect((Ipv4Addr::LOCALHOST, app.port)).await.is_err(),
+                    TcpStream::connect((Ipv4Addr::LOCALHOST, app.port.number())).await.is_err(),
                     "A listener accepted a connection before the candidate refused"
                 ),
             }
@@ -239,7 +240,7 @@ pub(super) async fn refuse(fixture: &Fixture, launch: &Launch) -> Result<Refusal
     .await
     .context("Candidate neither served nor exited")??;
     ensure!(
-        TcpStream::connect((Ipv4Addr::LOCALHOST, app.port))
+        TcpStream::connect((Ipv4Addr::LOCALHOST, app.port.number()))
             .await
             .is_err(),
         "A listener remained after the candidate exited"
@@ -248,9 +249,4 @@ pub(super) async fn refuse(fixture: &Fixture, launch: &Launch) -> Result<Refusal
         status,
         stderr: reader.await?,
     })
-}
-
-/// Picks an ephemeral loopback address and returns it unbound for a peer or child to own.
-pub(in super::super) fn loopback_address() -> Result<SocketAddr> {
-    Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?)
 }

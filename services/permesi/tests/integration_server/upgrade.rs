@@ -25,7 +25,8 @@ use serde_json::Value;
 use sqlx::{Connection, PgConnection};
 use std::process::{Command, Stdio};
 use test_support::{
-    TestNetwork, port,
+    TestNetwork,
+    port::Held,
     postgres::{PostgresConfig, PostgresContainer},
 };
 use tokio::{
@@ -534,8 +535,8 @@ async fn upgrade_from_the_newest_release_serves_its_accounts() -> Result<()> {
 async fn upgrade_and_serve(release: Release) -> Result<()> {
     let network = TestNetwork::new("permesi-upgrade");
     // The service only starts with the issuer its applications were created for.
-    let port = port::free()?;
-    let base = format!("https://{API_HOST}:{port}");
+    let port = Held::reserve()?;
+    let base = format!("https://{API_HOST}:{}", port.number());
     let postgres = used(network.name(), release, &base).await?;
     restore_ends_what_works_once(&postgres).await?;
     let owner_password = postgres.bootstrap_owner_passwords().0.to_owned();
@@ -587,7 +588,7 @@ async fn upgrade_and_serve(release: Release) -> Result<()> {
         )
         .execute(&mut admin)
         .await?;
-    let client = test_https_client(&ctx.tls.ca, API_HOST, ctx.port)?;
+    let client = test_https_client(&ctx.tls.ca, API_HOST, ctx.port.number())?;
     let service = spawn_permesi(&ctx, OIDC_SIGNING_KEY, "error", Stdio::inherit())?;
     wait_for_ready(&client, &base).await?;
     account::still_works(&client, &base).await?;

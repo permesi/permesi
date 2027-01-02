@@ -66,8 +66,9 @@ async fn restart_pending() -> Result<()> {
         let email = &identity.email;
         let original = observe(&fixture.pool, email).await?;
         let negative = wait_for_refusal(&fixture.pool, email, &original).await?;
+        let port = first.https_port();
         let options = ServeOptions {
-            https_port: Some(first.https_port()),
+            https_port: Some(&port),
             ..profile()
         };
         first.stop().await?;
@@ -126,8 +127,9 @@ async fn abandoned(fixture: &Fixture, point: CrashPoint) -> Result<()> {
     let original = observe(&fixture.pool, email).await?;
     let mut gate = ClaimGate::open(fixture, &listener, (email, &original)).await?;
     idle_database(fixture, &first, email).await?;
+    let port = first.https_port();
     let options = ServeOptions {
-        https_port: Some(first.https_port()),
+        https_port: Some(&port),
         ..profile()
     };
     let lock = match point {

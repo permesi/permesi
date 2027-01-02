@@ -8,13 +8,14 @@
 //! explained by the missing relay.
 
 use super::{
-    fixture::{Fixture, Launch, Tweak, loopback_address},
+    fixture::{Fixture, Launch, Tweak},
     outbox::{Counts, rows_of, schema_digest},
 };
 use anyhow::{Result, ensure};
 use serde_json::json;
 use sqlx::{Connection as _, PgConnection};
 use std::{cell::Cell, net::SocketAddr};
+use test_support::relay::OfflineRelay;
 use tokio::time::{Duration, timeout};
 
 const FIXTURE_BUDGET: Duration = Duration::from_secs(150);
@@ -191,9 +192,10 @@ async fn scenario(fixture: &Fixture) -> Result<String> {
         "The database was not empty before the first candidate"
     );
     let schema = schema_digest(pool).await?;
+    let relay = OfflineRelay::reserve()?;
     let refusals = Refusals {
         fixture,
-        relay: loopback_address()?,
+        relay: relay.address()?,
         count: Cell::new(0),
     };
     refusals.configuration().await?;

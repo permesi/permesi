@@ -9,7 +9,7 @@ use testcontainers::{
 use tokio::time::{Duration, sleep};
 
 use crate::{
-    container::{FixtureContainer, start_with_port_retry, with_loopback_port},
+    container::{FixtureContainer, start_with_port_retry, with_kept_loopback_port},
     database_name::once_resolved,
 };
 
@@ -617,7 +617,8 @@ impl OpenBaoContainer {
     ///
     /// Dev mode keeps everything in memory, so the server returns unsealed with
     /// the same root token but none of the earlier mounts, policies or tokens.
-    /// The engine may publish a different host port; `base_url` is refreshed.
+    /// The host port stays reserved meanwhile. `base_url` is refreshed all the same, because an
+    /// engine may publish another one.
     ///
     /// # Errors
     /// Returns an error if the fixture does not start or never becomes healthy.
@@ -774,7 +775,7 @@ pub(crate) fn fixture_request(
         ))
         .with_cmd(command.clone())
         .with_container_name(container_name);
-    let mut image = with_loopback_port(image, OPENBAO_PORT);
+    let mut image = with_kept_loopback_port(image, OPENBAO_PORT);
     for (name, content) in &config.config_files {
         image = image.with_copy_to(format!("/fixture/{name}"), content.clone());
     }

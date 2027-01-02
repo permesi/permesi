@@ -18,6 +18,7 @@ use test_support::{
     mailpit::MailpitContainer,
     openbao::{DatabaseConfig, OpenBaoConfig, OpenBaoContainer},
     ownership::record_fixture,
+    port::Held,
     postgres::{PostgresConfig, PostgresContainer},
 };
 use tokio::time::Duration;
@@ -40,7 +41,7 @@ pub(super) struct ServeOptions<'a> {
     pub(super) rate_limit_attempts: Option<i64>,
     pub(super) max_connections: Option<u32>,
     pub(super) capacity: Option<OutboxCapacity>,
-    pub(super) https_port: Option<u16>,
+    pub(super) https_port: Option<&'a Held>,
     pub(super) verification_ttl_seconds: i64,
     pub(super) email_metrics: bool,
     pub(super) capture_pool_wait: bool,
