@@ -1140,13 +1140,24 @@ BEGIN
                 EXECUTE format('CREATE TEMPORARY TABLE %1$I (LIKE public.%1$I INCLUDING DEFAULTS INCLUDING CONSTRAINTS
                     INCLUDING GENERATED INCLUDING IDENTITY)', own);
             END LOOP;
+            -- What ends lost entries was checked above, for one account. Here the call for everybody has to
+            -- ask for all accounts at once and to return the answer, which a stand-in gives.
+            CREATE FUNCTION pg_temp.end_lost_entry(start UUID, portion BIGINT, OUT last UUID, OUT people BIGINT)
+            LANGUAGE sql AS $stand_in$
+                SELECT start, CASE WHEN start = '00000000-0000-0000-0000-000000000000' AND portion IS NULL THEN 7 END
+            $stand_in$;
+            EXECUTE replace(replace(pg_get_functiondef('public.end_lost_entry()'::regprocedure),
+                'FUNCTION public.end_lost_entry(', 'FUNCTION pg_temp.end_lost_entry('),
+                'FROM end_lost_entry(', 'FROM pg_temp.end_lost_entry(');
+            IF pg_temp.end_lost_entry() IS DISTINCT FROM 7 THEN
+                RAISE EXCEPTION 'end_lost_entry() must end the lost entries of all accounts';
+            END IF;
             FOREACH change SLICE 1 IN ARRAY ARRAY[
                 ['FUNCTION public.cleanup_expired_tokens(', 'FUNCTION pg_temp.cleanup_expired_tokens('],
                 ['SET search_path TO ''public'', ''pg_temp''', 'SET search_path TO ''pg_temp'''],
                 -- It has its own search_path. This step takes 100 rows at most, also of the real table.
                 ['PERFORM maintain_email_outbox();', 'PERFORM public.maintain_email_outbox();'],
-                -- Who lost the right to come in was checked above, for one account.
-                ['PERFORM end_lost_entry();', '']] LOOP
+                ['PERFORM end_lost_entry();', 'PERFORM pg_temp.end_lost_entry();']] LOOP
                 replaced := replace(source, change[1], change[2]);
                 IF replaced = source THEN
                     RAISE EXCEPTION 'cleanup_expired_tokens cannot be tried on copies: no %', change[1];

@@ -33,7 +33,7 @@ const OTHERS: [(&str, &str); 5] = [
 ];
 
 /// A part of the schema, what stands there instead, and what the check then says.
-const BROKEN: [(&str, &str, &str); 10] = [
+const BROKEN: [(&str, &str, &str); 13] = [
     (
         "SELECT id FROM user_sessions WHERE expires_at < NOW() - INTERVAL '7 days' FOR UPDATE",
         "SELECT id FROM user_sessions WHERE expires_at < NOW() - INTERVAL '70 days' FOR UPDATE",
@@ -90,6 +90,21 @@ const BROKEN: [(&str, &str, &str); 10] = [
     LOOP
         DELETE FROM users WHERE id = abandoned",
         "exactly the signup that nobody confirmed",
+    ),
+    (
+        "SELECT people FROM end_lost_entry('00000000-0000-0000-0000-000000000000', NULL);",
+        "SELECT 0::bigint;",
+        "end_lost_entry() must end the lost entries of all accounts",
+    ),
+    (
+        "SELECT people FROM end_lost_entry('00000000-0000-0000-0000-000000000000', NULL);",
+        "SELECT people FROM end_lost_entry('00000000-0000-0000-0000-000000000000', 1000);",
+        "end_lost_entry() must end the lost entries of all accounts",
+    ),
+    (
+        "    PERFORM end_lost_entry();",
+        "",
+        "cleanup_expired_tokens cannot be tried on copies",
     ),
     (
         "IF candidates IS NULL THEN",
