@@ -253,7 +253,8 @@ To upgrade:
 1. Optional: turn user images off in the console. The backup holds no image files, and a replaced image is
    deleted from the bucket. So if you go back, images that people replaced since the backup are missing.
    Nobody can replace one while all replicas are stopped; this step only covers the time from the start of the
-   new version until you decide to keep it.
+   new version until you decide to keep it. It doesn't cover everything: people can still delete their image or
+   account. A copy of the bucket, made in step 4, does.
 2. Pause everything that could use the databases or start the services again: the daily cleanup, a
    supervisor, an autoscaler, and tools such as Flux or Argo CD. Write down what was active; only that is
    started again later. For `pg_cron`, as the administrator in the database `postgres`, with the names of
@@ -279,7 +280,7 @@ To upgrade:
    Also check that no Job of a CronJob is still running.
 4. Back up both databases, the roles and OpenBao, and try the backup: restore it on another server as in
    [backup and recovery](docs/backup-recovery.md#on-new-servers). A backup that was never
-   restored may be none.
+   restored may be none. If you use user images, copy the bucket too.
 5. Run each upgrade as the role that owns the tables, with its password in a `PGPASSFILE`. If OpenBao replaced the
    passwords, nobody knows them: [log in as the owner](#log-in-as-the-owner) in another way, and run these two scripts there.
 

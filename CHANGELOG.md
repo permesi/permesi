@@ -4,10 +4,22 @@ Releases before 0.7.0 are described on the [releases page](https://github.com/pe
 
 ## Unreleased
 
+**From 0.7.9, the database needs no SQL.** Permesi still needs revision 12: if you come from 0.7.0 to 0.7.8, stop every
+replica and run `db/sql/upgrade_permesi.sql` as `openbao_permesi` before starting the new version. Genesis needs SQL only
+if you come from 0.7.0 or 0.7.1. [Upgrading the database](SETUP.md#upgrading-the-database) has the steps.
+
+Update Genesis, Permesi and the web app together. No new option has to be set.
+
 What changed
 
 - Permesi and Genesis refuse an answer of OpenBao above 4 MiB, so that a faulty server or proxy can't fill their memory.
   Only a signing key with thousands of versions comes near that. [Old versions can be removed](openbao/README.md#transit-key-retention-optional).
+- Failures that were dropped silently now reach the log or the answer: two database writes, and a passkey challenge or
+  public profile that can't be written.
+- The upgrade guide says when it helps to turn user images off. That step is optional.
+
+For developers: the tests start faster and depend less on the speed of the machine, and large source files can't keep
+growing without a recorded reason.
 
 ## [0.7.9] - 2027-01-02
 
