@@ -51,6 +51,7 @@ jobs:
       - name: Test CI metadata and toolchain helpers
         run: |
           python3 scripts/check-action-pins.py
+          python3 scripts/check-file-sizes.py
           python3 scripts/test-ci-timings.py
           python3 scripts/test-release-changelog.py
           python3 scripts/test-release-chart-guard.py
@@ -64,6 +65,7 @@ jobs:
           python3 scripts/test-publish-console.py
           python3 scripts/test-email-qualification.py
           python3 scripts/test-workspace-parts.py
+          python3 scripts/test-file-sizes.py
           python3 .github/actions/ensure-musl-toolchain/test_runtime.py
           python3 .github/actions/ensure-container-runtime/test_runtime.py
 

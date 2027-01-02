@@ -99,7 +99,9 @@ Container builds (local):
 - Keep functions small; prefer explicit structs over loose maps; use builder-style constructors for configs where appropriate.
 - Give each public API item one canonical path. Prefer a named enum when a public `bool` parameter would hide a mode or policy choice.
 - Keep production modules and test suites focused on one responsibility. Routes compose views; ceremony, persistence and authorization logic stay in their existing owning layers. Split mixed responsibilities when touching large modules, preserving behavior and visibility boundaries.
-- Use file size as a review signal for mixed responsibilities. Extract a crate only when it has an independent purpose and a clear dependency boundary. Avoid unnecessary wrappers or tiny files, and do not suppress complexity or line-count lints to accommodate growing components.
+- Use file size as a review signal for mixed responsibilities. `python3 scripts/check-file-sizes.py` refuses new Rust files over 500 lines of code (inline tests at the end not counted) or 800 lines of tests, and growth of the listed ones by more than five percent. Split by subject, never only to get below a number; a file with one subject may be long, with the reason in `scripts/file-sizes.txt`. Extract a crate only when it has an independent purpose and a clear dependency boundary. Avoid unnecessary wrappers or tiny files, and do not suppress complexity or line-count lints to accommodate growing components.
+- Move code and change behavior in separate commits.
+- When security rules must exist twice, for example in SQL and Rust, add a test that fails when they differ.
 - Group imports from the same crate/namespace (e.g., `use std::{...};`) rather than many single-line imports.
 
 ## Frontend UX Conventions
