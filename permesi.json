@@ -11,7 +11,7 @@
       "name": "BSD-3-Clause",
       "identifier": "BSD-3-Clause"
     },
-    "version": "0.7.8"
+    "version": "0.7.9"
   },
   "paths": {
     "/.well-known/jwks.json": {
@@ -364,6 +364,7 @@
           {
             "name": "prompt",
             "in": "query",
+            "description": "`none`, or a list of `login` (sign in again) and `consent`, separated by a space.",
             "required": false,
             "schema": {
               "type": "string"
@@ -421,6 +422,7 @@
           {
             "name": "max_age",
             "in": "query",
+            "description": "How many seconds ago the person may have signed in, at most. Digits only; 0 is the same as\n`prompt=login`, and more than 30 days count as 30 days. The ID token then has `auth_time`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -8160,6 +8162,73 @@
         ]
       }
     },
+    "/v1/auth/authorization": {
+      "get": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Tell the sign-in page what the waiting authorization demands.",
+        "operationId": "get_pending",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What the sign-in page has to show; no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingSignIn"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid, expired, finished or foreign authorization.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Shared authorization rate limit exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authorization storage unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "authorization_browser_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/auth/authorization-provider": {
       "get": {
         "tags": [
@@ -8278,6 +8347,82 @@
           },
           "409": {
             "description": "Stale proof, changed session or choice already used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Shared authorization rate limit exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authorization storage unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "authorization_browser_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/authorization/decline": {
+      "post": {
+        "tags": [
+          "oauth"
+        ],
+        "summary": "Send the person back to the application without a new sign-in.",
+        "operationId": "post_decline",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeclineInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The authorization ended. The address tells the application `login_required`; no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Declined"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or proof, or an authorization that demands no new sign-in, already has a session or is over.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin refused.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15324,6 +15469,44 @@
           }
         }
       },
+      "DeclineInput": {
+        "type": "object",
+        "description": "Going back to the application uses only the browser-bound locator and the page's proof.",
+        "required": [
+          "request_id",
+          "proof"
+        ],
+        "properties": {
+          "proof": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Declined": {
+        "type": "object",
+        "description": "Where the browser goes next: the registered address of the application with `login_required`.",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "Demand": {
+        "type": "string",
+        "description": "Which parameter decided. `max_age=0` means the same as `prompt=login`.",
+        "enum": [
+          "login",
+          "max_age"
+        ]
+      },
       "DependencyProbe": {
         "type": "object",
         "description": "One timed, read-only dependency check. A missing duration means no query ran.",
@@ -15370,6 +15553,7 @@
               "id_token_signing_alg_values_supported",
               "code_challenge_methods_supported",
               "grant_types_supported",
+              "prompt_values_supported",
               "request_parameter_supported",
               "request_uri_parameter_supported",
               "claims_parameter_supported"
@@ -15414,6 +15598,13 @@
               },
               "jwks_uri": {
                 "type": "string"
+              },
+              "prompt_values_supported": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Values of `prompt`. The member comes from the specification for `prompt=create`."
               },
               "request_parameter_supported": {
                 "type": "boolean"
@@ -17947,6 +18138,121 @@
           }
         },
         "additionalProperties": false
+      },
+      "PendingSignIn": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Nothing special is asked for, or the present session meets it: go on as usual.",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "normal"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A sign-in is needed. `signed_in` says whether this browser has a full session.",
+            "required": [
+              "application",
+              "demand",
+              "signed_in",
+              "provider_only",
+              "proof",
+              "state"
+            ],
+            "properties": {
+              "application": {
+                "type": "string"
+              },
+              "demand": {
+                "$ref": "#/components/schemas/Demand"
+              },
+              "proof": {
+                "type": "string"
+              },
+              "provider": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Its name, if it is known."
+              },
+              "provider_only": {
+                "type": "boolean",
+                "description": "A provider confirmed the present session, which says nothing about when."
+              },
+              "signed_in": {
+                "type": "boolean"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "sign_in"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The account has nothing yet that it could prove itself with here.",
+            "required": [
+              "application",
+              "proof",
+              "state"
+            ],
+            "properties": {
+              "application": {
+                "type": "string"
+              },
+              "proof": {
+                "type": "string"
+              },
+              "provider": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "create_passkey"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The company's provider alone decides about this account, and it can't confirm this yet.",
+            "required": [
+              "application",
+              "proof",
+              "state"
+            ],
+            "properties": {
+              "application": {
+                "type": "string"
+              },
+              "proof": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "company"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "What the sign-in page shows for an authorization that waits in this browser. `proof` lets this\nbrowser go back to the application without signing in."
       },
       "PersonStatus": {
         "type": "string",
