@@ -6,6 +6,9 @@
 //! HTTPS API. The operation latency includes the test client's own password
 //! hashing; that cost is identical in every state, so it cancels in a paired
 //! comparison but must not be read as server time.
+//!
+//! All workers are one client to a replica, which by default accepts 16 public requests a
+//! second from one. The workload waits for its turn to keep to that, before the measured time.
 
 use super::report::Stats;
 use crate::{fixture::Served, signup::Signup};
@@ -17,9 +20,16 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
-use tokio::{task::JoinSet, time::Instant};
+use tokio::{
+    sync::Mutex as Turn,
+    task::JoinSet,
+    time::{Instant, Interval, MissedTickBehavior, interval},
+};
 
 pub(super) const WORKERS: usize = 4;
+/// Time between two signups on one replica. Each makes two requests, so this is 13 a second, and
+/// the burst that a client may make stays for requests that arrive closer together than they left.
+const PACE: Duration = Duration::from_millis(150);
 
 /// Deterministic workload model: stage label, seed and operation count.
 #[derive(Clone, Copy)]
@@ -115,13 +125,18 @@ pub(super) async fn run(
     let operations = schedule(plan, apps.len());
     let recipients = operations.iter().map(|o| o.recipient.clone()).collect();
     let queue = Arc::new(Mutex::new(operations));
+    let turns: Arc<Vec<_>> = Arc::new(apps.iter().map(|_| Turn::new(pace())).collect());
     let began = Instant::now();
     let mut workers = JoinSet::new();
     for _ in 0..WORKERS {
         let (apps, issuer, queue) = (Arc::clone(apps), issuer.clone(), Arc::clone(&queue));
+        let turns = Arc::clone(&turns);
         workers.spawn(async move {
             let mut done = Vec::new();
             while let Some(operation) = next(&queue) {
+                if let Some(turn) = turns.get(operation.replica) {
+                    turn.lock().await.tick().await;
+                }
                 done.push(execute(&apps, &issuer, operation).await);
             }
             done
@@ -142,6 +157,13 @@ pub(super) async fn run(
         recipients,
         elapsed: began.elapsed(),
     })
+}
+
+/// A late signup does not make the next ones come faster.
+fn pace() -> Interval {
+    let mut turns = interval(PACE);
+    turns.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    turns
 }
 
 fn next(queue: &Mutex<VecDeque<Operation>>) -> Option<Operation> {

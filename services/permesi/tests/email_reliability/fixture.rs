@@ -38,8 +38,6 @@ pub(super) struct ServeOptions<'a> {
     pub(super) backoff_seconds: Option<u64>,
     pub(super) reset_enabled: bool,
     pub(super) rate_limit_attempts: Option<i64>,
-    /// Rate and burst of public requests; one client gets an eighth and a quarter of them.
-    pub(super) public_requests: Option<u32>,
     pub(super) max_connections: Option<u32>,
     pub(super) capacity: Option<OutboxCapacity>,
     pub(super) https_port: Option<u16>,
@@ -69,7 +67,6 @@ impl Default for ServeOptions<'_> {
             backoff_seconds: None,
             reset_enabled: false,
             rate_limit_attempts: None,
-            public_requests: None,
             max_connections: None,
             capacity: None,
             https_port: None,

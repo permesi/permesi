@@ -25,9 +25,6 @@ pub(super) const POOL_MAX: u32 = 10;
 /// both per-IP and per-account attempts high enough for the whole workload; every other
 /// authentication setting stays at the candidate's default.
 pub(super) const RATE_LIMIT_ATTEMPTS: i64 = 10_000;
-/// By default one client may send 16 public requests a second, which the workload only kept to
-/// while its own password hashing was slow. The number answered at once stays at the default.
-pub(super) const PUBLIC_REQUESTS: u32 = 10_000;
 const FIXTURE_BUDGET: Duration = Duration::from_mins(3);
 
 pub(super) struct Cluster {
@@ -100,7 +97,6 @@ async fn assemble(fixture: &Fixture) -> Result<(Vec<Served>, Vec<OfflineRelay>)>
     let options = ServeOptions {
         max_connections: Some(POOL_MAX),
         rate_limit_attempts: Some(RATE_LIMIT_ATTEMPTS),
-        public_requests: Some(PUBLIC_REQUESTS),
         capture_pool_wait: true,
         ..ServeOptions::default()
     };
