@@ -28,7 +28,7 @@ fn is_being_made(name: &str) -> bool {
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args(["rev-parse", "--quiet", "--verify", &tag])
             .output()
-            .is_ok_and(|found| !found.status.success())
+            .is_ok_and(|found| found.status.code() == Some(1))
 }
 
 /// Every release that can be upgraded, oldest first.
@@ -175,6 +175,12 @@ fn schema_revision_is_the_same_everywhere() -> Result<()> {
         "the list is out of order"
     );
     Ok(())
+}
+
+#[test]
+fn only_the_version_of_the_workspace_may_lack_a_tag() {
+    assert!(!is_being_made("99.0.0"));
+    assert!(!is_being_made("0.7.8"));
 }
 
 #[test]
