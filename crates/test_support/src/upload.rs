@@ -1,9 +1,9 @@
 //! Files that a container gets in one transfer per directory.
 //!
 //! testcontainers sends every file given as content in a request of its own, and for each of them
-//! Podman mounts the container and starts a process. With the 21 SQL files of a database that took
-//! longer than starting PostgreSQL. A directory of the host goes in one request, so the files are
-//! written to a private one first, which exists until this value is dropped.
+//! Podman mounts the container and starts a process. With eight tests at once, the 21 SQL files of a
+//! database doubled the time it needs to start. A directory of the host goes in one request, so the
+//! files are written to a private one first, which exists until this value is dropped.
 
 use anyhow::{Context, Result, ensure};
 use std::{

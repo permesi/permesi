@@ -210,7 +210,7 @@ fn provenance() -> Result<Value> {
         "pairs": PAIRS,
         "backlog_jobs": recovery::BACKLOG_JOBS,
         "workers": workload::WORKERS,
-        "candidate_settings": {"capture_pool_wait": true, "poll_seconds": 1, "send_timeout_seconds": 120, "lease_seconds": 150, "verifier_ttl_seconds": 900, "pool_max_connections_per_replica": cluster::POOL_MAX, "auth_rate_limit_attempts": cluster::RATE_LIMIT_ATTEMPTS, "auth_rate_limit_reason": "one un-headered loopback client shares the candidate's unknown IP bucket (default 100 per 10 minutes)"},
+        "candidate_settings": {"capture_pool_wait": true, "poll_seconds": 1, "send_timeout_seconds": 120, "lease_seconds": 150, "verifier_ttl_seconds": 900, "pool_max_connections_per_replica": cluster::POOL_MAX, "auth_rate_limit_attempts": cluster::RATE_LIMIT_ATTEMPTS, "public_requests_per_second": cluster::PUBLIC_REQUESTS, "auth_rate_limit_reason": "one un-headered loopback client shares the candidate's unknown IP bucket (default 100 per 10 minutes)"},
         "relay": "owned loopback SMTP sink per replica; outage reserves the same address without listening",
         "database": "owned PostgreSQL container through the existing served fixture",
     }))

@@ -479,6 +479,15 @@ impl ServeOptions<'_> {
                 &attempts,
             ]);
         }
+        if let Some(requests) = self.public_requests {
+            let requests = requests.to_string();
+            command.args([
+                "--public-requests-per-second",
+                &requests,
+                "--public-burst",
+                &requests,
+            ]);
+        }
         if let Some(max) = self.max_connections {
             command.args([
                 "--db-min-connections",
