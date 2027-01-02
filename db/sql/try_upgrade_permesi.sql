@@ -10,8 +10,8 @@
 -- for a restored copy, which is better, or when every Permesi is stopped. Anything else than this exact
 -- option gets the first checks. The last lines of the output say which of the two ran.
 
--- upgrade_permesi.sql ends with a ROLLBACK as soon as this variable exists, whatever its value is.
 \set ON_ERROR_STOP on
-\set trial_run on
-\ir upgrade_permesi.sql
-\unset trial_run
+-- With this mode every way through the file ends with a ROLLBACK.
+\set upgrade_mode trial
+\ir upgrade_permesi_body.sql
+\unset upgrade_mode

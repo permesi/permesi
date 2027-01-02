@@ -1,9 +1,16 @@
--- What upgrade_permesi.sql and upgrade_genesis.sql share: their options, their locks and the report
+-- What upgrade_permesi_body.sql and upgrade_genesis_body.sql share: their options, their locks and the report
 -- of a trial. Everything here ends with the session or is undone with the transaction.
 --
--- Only try_upgrade_permesi.sql and try_upgrade_genesis.sql set `trial_run`. Without it this is the
--- real upgrade, so nobody can ask for a trial in another way and get an upgrade instead.
+-- The file that somebody runs sets `upgrade_mode`, so nobody can ask for a trial in another way and get
+-- an upgrade, or the other way round.
 
+\if :{?upgrade_mode}
+\else
+    DO $$ BEGIN
+        RAISE EXCEPTION 'This file is only a part: run upgrade_permesi.sql or upgrade_genesis.sql, nothing was changed';
+    END $$;
+\endif
+SELECT :'upgrade_mode' <> 'upgrade' AS trial_run \gset
 \if :{?trial}
     DO $$ BEGIN
         RAISE EXCEPTION 'There is no option trial: run try_upgrade_permesi.sql or try_upgrade_genesis.sql, nothing was changed';
@@ -14,7 +21,7 @@
     \set time_limit 10min
 \endif
 \if :{?offline}
-    \if :{?trial_run}
+    \if :trial_run
     \else
         DO $$ BEGIN
             RAISE EXCEPTION 'The option offline belongs to a trial: run try_upgrade_permesi.sql or try_upgrade_genesis.sql, or leave it out for the real upgrade, nothing was changed';
@@ -24,7 +31,7 @@
     \set offline no
 \endif
 \set mode upgrade
-\if :{?trial_run}
+\if :trial_run
     -- Anything but this one word, also one that is spelled wrong, gets the first checks only.
     SELECT CASE WHEN :'offline' = 'yes' THEN 'full trial' ELSE 'first checks' END AS mode \gset
 \endif

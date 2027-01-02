@@ -13,15 +13,17 @@
 - `02_permesi.sql` — Permesi schema, retained-history constraints and canonical runtime privilege policy.
 - `upgrade_permesi.sql` — offline upgrade from every release since 0.7.0, but not from 0.6; see
   [SETUP.md](../../SETUP.md#upgrading-the-database). The first schema change after a release raises
-  the revision in `02_permesi.sql` (twice), `preflight.sql`, this file and `SCHEMA_REVISION`; a test compares them.
+  the revision in `02_permesi.sql` (twice), `preflight.sql`, this file, `upgrade_permesi_body.sql` and `SCHEMA_REVISION`; a test compares them.
   A step that was released is never changed afterwards, only followed by a new one.
   After a release, add it to
   [`releases.txt`](../../services/permesi/tests/integration_server/upgrade/releases.txt), and the rows that only
   it can store to a file beside that list. The upgrade tests and CI take the releases from there.
 - `upgrade_genesis.sql` — the same for Genesis, whose revision is in `01_genesis.sql` (twice), in
-  `preflight.sql`, this file, `verify_genesis.sql` and `SCHEMA_REVISION` of that service. A test compares them too.
+  `preflight.sql`, this file, `upgrade_genesis_body.sql`, `verify_genesis.sql` and `SCHEMA_REVISION` of that service. A test compares them too.
 - `try_upgrade_permesi.sql`, `try_upgrade_genesis.sql` — try the upgrade and never do it; see
   [SETUP.md](../../SETUP.md#try-the-upgrade-first).
+- `upgrade_permesi_body.sql`, `upgrade_genesis_body.sql` — what the upgrade and its trial do. The file that somebody runs
+  says which of the two it is; nothing from outside can change that.
 - `upgrade_steps.sql` — part of both upgrades and their trials: the options, the locks, and the message that names who
   holds one. If the service is still connected, an upgrade prints the line `permesi-upgrade: service-connected` or
   `genesis-upgrade: service-connected` to the standard output and fails. A program that waits for the service should

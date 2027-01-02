@@ -554,7 +554,7 @@ impl PostgresContainer {
 }
 
 /// The SQL files of this version, which every fixture gets.
-const SCRIPTS: [(&str, &str); 19] = [
+const SCRIPTS: [(&str, &str); 21] = [
     ("00_init.sql", include_str!("../../../db/sql/00_init.sql")),
     (
         "01_genesis.sql",
@@ -606,6 +606,10 @@ const SCRIPTS: [(&str, &str); 19] = [
         include_str!("../../../db/sql/upgrade_permesi.sql"),
     ),
     (
+        "upgrade_permesi_body.sql",
+        include_str!("../../../db/sql/upgrade_permesi_body.sql"),
+    ),
+    (
         "try_upgrade_genesis.sql",
         include_str!("../../../db/sql/try_upgrade_genesis.sql"),
     ),
@@ -624,6 +628,10 @@ const SCRIPTS: [(&str, &str); 19] = [
     (
         "upgrade_genesis.sql",
         include_str!("../../../db/sql/upgrade_genesis.sql"),
+    ),
+    (
+        "upgrade_genesis_body.sql",
+        include_str!("../../../db/sql/upgrade_genesis_body.sql"),
     ),
 ];
 

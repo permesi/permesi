@@ -128,13 +128,16 @@ fn schema_revision_is_the_same_everywhere() -> Result<()> {
     let bootstrap = include_str!("../../../../../db/sql/preflight.sql");
     let schema = include_str!("../../../../../db/sql/02_permesi.sql");
     let upgrade = include_str!("../../../../../db/sql/upgrade_permesi.sql");
+    let body = include_str!("../../../../../db/sql/upgrade_permesi_body.sql");
     let service = include_str!("../../../src/api/mod.rs");
     let revision = numbers(service, "const SCHEMA_REVISION: i32 = ", ';');
     ensure!(revision.len() == 1, "the service names no revision");
-    assert_eq!(
-        numbers(upgrade, "target CONSTANT INTEGER := ", ';'),
-        revision
-    );
+    for script in [upgrade, body] {
+        assert_eq!(
+            numbers(script, "target CONSTANT INTEGER := ", ';'),
+            revision
+        );
+    }
     assert_eq!(
         numbers(bootstrap, "permesi_target CONSTANT INTEGER := ", ';'),
         revision
@@ -149,7 +152,7 @@ fn schema_revision_is_the_same_everywhere() -> Result<()> {
         revision
     );
     assert_eq!(
-        numbers(upgrade, "oldest CONSTANT INTEGER := ", ';'),
+        numbers(body, "oldest CONSTANT INTEGER := ", ';'),
         [oldest()?.revision],
         "the upgrade accepts what the tests try"
     );
@@ -166,6 +169,7 @@ fn genesis_schema_revision_is_the_same_everywhere() -> Result<()> {
     let bootstrap = include_str!("../../../../../db/sql/preflight.sql");
     let schema = include_str!("../../../../../db/sql/01_genesis.sql");
     let upgrade = include_str!("../../../../../db/sql/upgrade_genesis.sql");
+    let body = include_str!("../../../../../db/sql/upgrade_genesis_body.sql");
     let check = include_str!("../../../../../db/sql/verify_genesis.sql");
     let service = include_str!("../../../../genesis/src/api/mod.rs");
     let revision = numbers(service, "const SCHEMA_REVISION: i32 = ", ';');
@@ -173,6 +177,7 @@ fn genesis_schema_revision_is_the_same_everywhere() -> Result<()> {
     for (script, before, after) in [
         (bootstrap, "genesis_target CONSTANT INTEGER := ", ';'),
         (upgrade, "target CONSTANT INTEGER := ", ';'),
+        (body, "target CONSTANT INTEGER := ", ';'),
         (schema, "WHERE revision > ", ')'),
         (
             schema,

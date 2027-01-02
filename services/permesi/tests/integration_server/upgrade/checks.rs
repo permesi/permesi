@@ -9,10 +9,14 @@ use test_support::{TestNetwork, postgres::PostgresConfig};
 const SCHEMA: &str = include_str!("../../../../../db/sql/02_permesi.sql");
 
 /// What the upgrade reads besides the schema.
-const OTHERS: [(&str, &str); 5] = [
+const OTHERS: [(&str, &str); 6] = [
     (
         "upgrade_permesi.sql",
         include_str!("../../../../../db/sql/upgrade_permesi.sql"),
+    ),
+    (
+        "upgrade_permesi_body.sql",
+        include_str!("../../../../../db/sql/upgrade_permesi_body.sql"),
     ),
     (
         "upgrade_steps.sql",

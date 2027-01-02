@@ -441,3 +441,97 @@ async fn upgrade_at_its_time_limit_leaves_nothing_behind() -> Result<()> {
     ensure!(status == 0, "{messages}");
     Ok(())
 }
+
+/// What the scripts use inside, and settings of `psql` that change how a script runs.
+const FROM_OUTSIDE: [&str; 17] = [
+    "trial_run=on",
+    "trial=on",
+    "offline=yes",
+    "upgrade_mode=trial",
+    "mode=first checks",
+    "first_checks=on",
+    "connected=on",
+    "report=x",
+    "verify_inside=1",
+    "catalog_only=1",
+    "AUTOCOMMIT=off",
+    "ON_ERROR_STOP=off",
+    "ON_ERROR_ROLLBACK=on",
+    "SINGLELINE=on",
+    "SINGLESTEP=on",
+    "FETCH_COUNT=1",
+    "ECHO_HIDDEN=noexec",
+];
+
+/// With a variable from the command line or a `psqlrc` the upgrade works or fails, and never only
+/// says that it worked. The trial never upgrades.
+#[tokio::test]
+async fn upgrade_ignores_or_refuses_variables_from_outside() -> Result<()> {
+    let network = TestNetwork::new("permesi-upgrade-outside");
+    let release = releases::oldest()?;
+    let postgres = used(network.name(), release, "https://issuer.example").await?;
+    let (permesi, genesis) = postgres.bootstrap_owner_passwords();
+    let mut server = PgConnection::connect(&postgres.admin_dsn_for_db("postgres")).await?;
+    for (name, owner, password, target) in [
+        ("permesi", OWNER, permesi, target()?),
+        ("genesis", GENESIS_OWNER, genesis, genesis_target()?),
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER DATABASE {name} RENAME TO {name}_old"
+        )))
+        .execute(&mut server)
+        .await?;
+        for variable in FROM_OUTSIDE {
+            for statement in [
+                format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+                format!("CREATE DATABASE {name} OWNER {owner} TEMPLATE {name}_old"),
+            ] {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(statement))
+                    .execute(&mut server)
+                    .await?;
+            }
+            let run = async |file: String| {
+                postgres
+                    .run_script_with(&[variable], &file, name, owner, password)
+                    .await
+            };
+            let mut admin = PgConnection::connect(&postgres.admin_dsn_for_db(name)).await?;
+            let before = definitions(&mut admin).await?;
+            run(format!("try_upgrade_{name}.sql")).await?;
+            ensure!(
+                definitions(&mut admin).await? == before,
+                "a trial with {variable} changed {name}"
+            );
+            let (status, output, messages) = run(format!("upgrade_{name}.sql")).await?;
+            let done = definitions(&mut admin).await? != before
+                && history(&mut admin)
+                    .await?
+                    .0
+                    .iter()
+                    .any(|revision| revision.starts_with(&format!("{target} ")));
+            let refused = ["trial=on", "offline=yes"].contains(&variable);
+            ensure!(
+                done != refused
+                    && (status == 0) == done
+                    && output.contains("is up to date") == done,
+                "{name} with {variable}: upgraded {done}, exit code {status}: {output}{messages}"
+            );
+            admin.close().await?;
+        }
+        // The shared part alone does nothing.
+        let (status, _, messages) = postgres
+            .run_script_with(
+                &[],
+                &format!("upgrade_{name}_body.sql"),
+                name,
+                owner,
+                password,
+            )
+            .await?;
+        ensure!(
+            status == 3 && messages.contains("This file is only a part"),
+            "{messages}"
+        );
+    }
+    Ok(())
+}
