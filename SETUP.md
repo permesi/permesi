@@ -293,7 +293,9 @@ To upgrade:
    queries above. They end with `The Permesi database is up to date.` and `The Genesis database is up to
    date.`, and exit code 0.
 6. Start the new version of Genesis and Permesi, then publish its web application. See
-   [web application and server versions](#web-application-and-server-versions).
+   [web application and server versions](#web-application-and-server-versions). With the packages, install both files
+   with `apt install ./*.deb` or `dnf install ./*.rpm`. That doesn't start stopped services, so run
+   `systemctl start genesis.service permesi.service` afterwards.
 7. Sign in yourself while visitors are still kept out. If that works, let them in, start again what you
    wrote down in step 2, except the script for old keys. For `pg_cron`, use the numbers from there. Turn user
    images on only if they were on before.
@@ -343,8 +345,12 @@ which revision to which it goes, which tables and columns are new, and how long 
 
 ```sh
 psql -X -w "host=<copy> port=<port> dbname=permesi user=openbao_permesi sslmode=verify-full" \
-  -v offline=yes -f db/sql/try_upgrade_permesi.sql
+  -q -v offline=yes -f db/sql/try_upgrade_permesi.sql
 ```
+
+Without `-q` you also see every step, such as `CREATE TABLE`, although a trial keeps none of them. If OpenBao replaced
+the password, [log in as the owner](#log-in-as-the-owner) on the server of the copy. Its `pg_hba.conf` and `pg_ident.conf`
+need the same lines for that, because a dump doesn't contain them.
 
 `offline=yes` says that this is a copy, or that every replica of the service is stopped. Until the trial ends, nobody
 else can use the tables. Never say it where the service can still run or start.
