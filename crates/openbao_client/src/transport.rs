@@ -737,24 +737,15 @@ fn loggable_socket(path: &Path) -> String {
     crate::loggable_url(&path.display().to_string())
 }
 
+/// Refuses a path that does not exist or cannot be looked up, so that a wrong setting ends the start
+/// with its reason. The first request finds out whether the process may use the socket.
 fn check_socket_accessibility(path: &Path) -> Result<()> {
-    match std::fs::metadata(path) {
-        Ok(metadata) => {
-            // Check if it is a socket? (std::os::unix::fs::MetadataExt required)
-            // For now, just existence is enough to rule out "missing file".
-            // We can add more checks if needed.
-            // Note: We cannot easily check for read/write access without trying to open it or parsing ACLs,
-            // which is overkill here. Metadata success implies we can stat it.
-            if !metadata.permissions().readonly() {
-                // It is not readonly, so might be writable.
-            }
-            Ok(())
-        }
-        Err(e) => Err(anyhow!(
+    std::fs::metadata(path).map(|_| ()).map_err(|e| {
+        anyhow!(
             "OpenBao Agent socket not accessible at {}: {e}",
             loggable_socket(path)
-        )),
-    }
+        )
+    })
 }
 
 #[cfg(test)]

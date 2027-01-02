@@ -395,11 +395,7 @@ pub async fn totp_enroll_finish(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
 
-    // Enable MFA in user_mfa_state
-    // We clear totp_secret (pass None) if we want to migrate away from it,
-    // but upsert_mfa_state might expect it?
-    // storage::upsert_mfa_state implementation only touches state and batch_id if secret is not passed?
-    // Let's assume it handles NULL update.
+    // Only the codes of the batch named here are accepted from now on.
     if let Err(err) = storage::upsert_mfa_state(
         guard.connection(),
         principal.user_id,
@@ -497,8 +493,6 @@ pub async fn totp_verify(
     if record.state != MfaState::Enabled {
         return (StatusCode::UNAUTHORIZED, "MFA not enabled").into_response();
     }
-
-    // Note: We don't use record.totp_secret anymore.
 
     let client = Client::of(&headers);
 

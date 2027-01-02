@@ -863,7 +863,6 @@ pub(super) async fn insert_mfa_bootstrap_session_on(
     ttl_seconds: i64,
     sign_in: &SignIn,
 ) -> Result<String> {
-    // TODO: Draft-only table `user_mfa_bootstrap_sessions` pending migrations.
     let query = r"
         INSERT INTO user_mfa_bootstrap_sessions (user_id, session_hash, expires_at, local_auth, from_origin, proved_at, replaces_hash)
         VALUES ($1, $2, clock_timestamp() + ($3 * INTERVAL '1 second'), $4, $5,
@@ -932,7 +931,6 @@ pub(super) async fn insert_mfa_challenge_session_on(
     max_attempts: i32,
     sign_in: &SignIn,
 ) -> Result<String> {
-    // TODO: Draft-only table `user_mfa_challenge_sessions` pending migrations.
     let query = r"
         INSERT INTO user_mfa_challenge_sessions
             (user_id, session_hash, expires_at, max_attempts, local_auth, from_origin, proved_at,
