@@ -9,6 +9,7 @@
 //! - Parse `GENESIS_OPENBAO_URL` (or equivalent) into a `OpenBaoTarget` (TCP base URL or unix socket path).
 //! - Build a `OpenBaoTransport` with the appropriate client.
 //! - Call `request_json` with `/v1/...` paths; it returns status + JSON body.
+//! - An answer above a fixed size is an error, whatever its status.
 //! - Token headers are optional and must be omitted in agent proxy mode.
 //!
 //! Security boundary: the unix socket path is treated as a trusted local channel
@@ -17,7 +18,7 @@
 use anyhow::{Result, anyhow};
 use bytes::Bytes;
 use http::{HeaderMap, Method, Request, StatusCode};
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper_util::client::legacy::Client as HyperClient;
 use hyper_util::rt::TokioExecutor;
 use hyperlocal::{UnixConnector, Uri};
@@ -36,6 +37,14 @@ use tracing::debug;
 
 pub(crate) const OPENBAO_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const OPENBAO_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The most that one answer may hold, also an error. A server or a proxy that sends more could
+/// otherwise fill the memory until the deadline ends.
+///
+/// Most answers are below a few KiB. Only a Transit key grows, because every version that is kept
+/// is in its answer, with about 600 bytes for RSA-2048. This is enough for about 7,000 versions.
+const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
+const TOO_LARGE: &str = "OpenBao response too large";
 
 /// Requests of this process that succeeded, failed and were refused; see [`answers`].
 static SUCCEEDED: AtomicU64 = AtomicU64::new(0);
@@ -452,7 +461,7 @@ impl OpenBaoTransport {
 
     /// Execute a JSON request against OpenBao.
     /// # Errors
-    /// Returns an error if the request fails or the response body is not JSON.
+    /// Returns an error if the request fails, or the response body is too large or not JSON.
     pub async fn request_json(
         &self,
         method: Method,
@@ -466,7 +475,7 @@ impl OpenBaoTransport {
 
     /// Execute a JSON request against OpenBao with custom headers.
     /// # Errors
-    /// Returns an error if the request fails or the response body is not JSON.
+    /// Returns an error if the request fails, or the response body is too large or not JSON.
     pub async fn request_json_with_headers(
         &self,
         method: Method,
@@ -475,7 +484,7 @@ impl OpenBaoTransport {
         body: Option<&Value>,
         headers: Option<HeaderMap>,
     ) -> Result<OpenBaoResponse> {
-        self.request_json_inner(method, path, token, body, headers, None)
+        self.request_json_inner(method, path, token, body, headers, MAX_ANSWER_BYTES)
             .await
     }
 
@@ -488,7 +497,7 @@ impl OpenBaoTransport {
         token: Option<&str>,
         limit: usize,
     ) -> Result<OpenBaoResponse> {
-        self.request_json_inner(Method::GET, path, token, None, None, Some(limit))
+        self.request_json_inner(Method::GET, path, token, None, None, limit)
             .await
     }
 
@@ -499,7 +508,7 @@ impl OpenBaoTransport {
         token: Option<&str>,
         body: Option<&Value>,
         headers: Option<HeaderMap>,
-        limit: Option<usize>,
+        limit: usize,
     ) -> Result<OpenBaoResponse> {
         let mut counted = Counted::new();
         let answer = self
@@ -516,7 +525,7 @@ impl OpenBaoTransport {
         token: Option<&str>,
         body: Option<&Value>,
         headers: Option<HeaderMap>,
-        limit: Option<usize>,
+        limit: usize,
     ) -> Result<OpenBaoResponse> {
         let url = self.endpoint_url(path)?;
         debug!("openbao request: {} {}", method, url);
@@ -536,17 +545,9 @@ impl OpenBaoTransport {
                 if let Some(body) = body {
                     request = request.json(body);
                 }
-                let mut response = request.send().await?;
+                let response = request.send().await?;
                 let status = response.status();
-                let limit = limit.unwrap_or(usize::MAX);
-                let mut bytes = Vec::new();
-                while let Some(chunk) = response.chunk().await? {
-                    anyhow::ensure!(
-                        chunk.len() <= limit - bytes.len(),
-                        "OpenBao response too large"
-                    );
-                    bytes.extend_from_slice(&chunk);
-                }
+                let bytes = read_at_most(response, limit).await?;
                 let json_body = parse_body(status, &bytes)?;
                 Ok(OpenBaoResponse {
                     url,
@@ -595,13 +596,16 @@ impl OpenBaoTransport {
                         )
                     })?;
                     let status = response.status();
-                    let collected = http_body_util::Limited::new(
-                        response.into_body(),
-                        limit.unwrap_or(usize::MAX),
-                    )
-                    .collect()
-                    .await
-                    .map_err(|e| anyhow!("body collection error: {e}"))?;
+                    let collected = Limited::new(response.into_body(), limit)
+                        .collect()
+                        .await
+                        .map_err(|e| {
+                            if e.is::<LengthLimitError>() {
+                                anyhow!(TOO_LARGE)
+                            } else {
+                                anyhow!("body collection error: {e}")
+                            }
+                        })?;
                     Ok::<_, anyhow::Error>((status, collected))
                 })
                 .await
@@ -721,6 +725,16 @@ impl std::fmt::Debug for OpenBaoTransport {
     }
 }
 
+/// Reads a body without ever holding more than `limit`, whatever length it announces.
+async fn read_at_most(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        anyhow::ensure!(chunk.len() <= limit - bytes.len(), TOO_LARGE);
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 /// An error can come from a proxy in between, with a page instead of JSON. Its status still counts.
 fn parse_body(status: StatusCode, bytes: &[u8]) -> Result<Value> {
     match serde_json::from_slice(bytes) {
@@ -751,7 +765,9 @@ fn check_socket_accessibility(path: &Path) -> Result<()> {
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
-    use super::{Counted, OpenBaoMode, OpenBaoTarget, OpenBaoTransport, answers};
+    use super::{
+        Counted, MAX_ANSWER_BYTES, OpenBaoMode, OpenBaoTarget, OpenBaoTransport, TOO_LARGE, answers,
+    };
     use http::StatusCode;
 
     /// A target and a transport are formatted in startup diagnostics; the operator-supplied
@@ -1076,6 +1092,99 @@ mod tests {
         let tcp = || OpenBaoTarget::parse("https://openbao.internal:8200");
         assert!(tcp()?.in_namespace(Some("shop")).is_err());
         assert_eq!(tcp()?.in_namespace(None)?, tcp()?);
+        Ok(())
+    }
+
+    /// Starts a server that gives each answer once, chunked and so without a length: over TCP, and
+    /// over the socket of an Agent.
+    async fn both_transports(
+        answers: Vec<(u16, String)>,
+    ) -> anyhow::Result<[(OpenBaoTransport, Option<SocketFile>); 2]> {
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = format!("http://{}", tcp.local_addr()?);
+        let given = answers.clone();
+        tokio::spawn(async move {
+            for answer in given {
+                let (stream, _) = tcp.accept().await?;
+                answer_chunked(stream, &answer).await;
+            }
+            std::io::Result::Ok(())
+        });
+        let file = SocketFile(
+            std::env::temp_dir().join(format!("openbao-size-{}.sock", uuid::Uuid::new_v4())),
+        );
+        let socket = tokio::net::UnixListener::bind(&file.0)?;
+        tokio::spawn(async move {
+            for answer in answers {
+                let (stream, _) = socket.accept().await?;
+                answer_chunked(stream, &answer).await;
+            }
+            std::io::Result::Ok(())
+        });
+        let agent = format!("unix://{}", file.0.display());
+        let open =
+            |address: &str| OpenBaoTransport::from_target("test", OpenBaoTarget::parse(address)?);
+        Ok([(open(&address)?, None), (open(&agent)?, Some(file))])
+    }
+
+    struct SocketFile(std::path::PathBuf);
+
+    impl Drop for SocketFile {
+        fn drop(&mut self) {
+            std::fs::remove_file(&self.0).ok();
+        }
+    }
+
+    /// Stops when the client hangs up, as it does at an answer that is too large.
+    async fn answer_chunked<S>(mut stream: S, (status, body): &(u16, String))
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut request = [0; 4096];
+        let _ = stream.read(&mut request).await;
+        let head = format!(
+            "HTTP/1.1 {status} Any\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n"
+        );
+        let mut answer = head.into_bytes();
+        for part in body.as_bytes().chunks(64 * 1024) {
+            answer.extend(format!("{:x}\r\n", part.len()).into_bytes());
+            answer.extend(part);
+            answer.extend(b"\r\n");
+        }
+        answer.extend(b"0\r\n\r\n");
+        stream.write_all(&answer).await.ok();
+        stream.shutdown().await.ok();
+    }
+
+    /// A JSON string of exactly this many bytes.
+    fn json_of(bytes: usize) -> String {
+        format!("\"{}\"", "x".repeat(bytes - 2))
+    }
+
+    #[tokio::test]
+    async fn an_answer_above_the_limit_is_an_error_on_both_transports() -> anyhow::Result<()> {
+        let answers = vec![
+            (200, json_of(MAX_ANSWER_BYTES)),
+            (200, json_of(MAX_ANSWER_BYTES + 1)),
+            (503, json_of(MAX_ANSWER_BYTES + 1)),
+            (503, "a page of a proxy".to_owned()),
+        ];
+        for (transport, _file) in both_transports(answers).await? {
+            let ask = || transport.request_json(http::Method::GET, "/v1/any", None, None);
+            let mode = transport.mode();
+            let largest = ask().await?;
+            assert_eq!(
+                largest.body.as_str().map(str::len),
+                Some(MAX_ANSWER_BYTES - 2),
+                "{mode:?}"
+            );
+            for status in [200, 503] {
+                let error = ask().await.err().map_or_default(|error| error.to_string());
+                assert_eq!(error, TOO_LARGE, "{mode:?} {status}");
+            }
+            assert_eq!(ask().await?.status, StatusCode::SERVICE_UNAVAILABLE);
+        }
         Ok(())
     }
 }

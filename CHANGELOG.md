@@ -2,6 +2,13 @@
 
 Releases before 0.7.0 are described on the [releases page](https://github.com/permesi/permesi/releases).
 
+## Unreleased
+
+What changed
+
+- Permesi and Genesis refuse an answer of OpenBao above 4 MiB, so that a faulty server or proxy can't fill their memory.
+  Only a signing key with thousands of versions comes near that. [Old versions can be removed](openbao/README.md#transit-key-retention-optional).
+
 ## [0.7.9] - 2027-01-02
 
 **Apply the SQL before starting the new Permesi.** Stop every replica and run `db/sql/upgrade_permesi.sql` as
