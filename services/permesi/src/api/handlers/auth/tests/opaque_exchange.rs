@@ -2070,16 +2070,27 @@ async fn opaque_identity_lock_prevents_password_rotation_from_racing_issuance() 
         user_id: f.user,
         credential_hash: Sha256::digest(&record).into(),
     };
-    let mut guard = lock_identity(&f.db.pool, &identity, jiff::Timestamp::now().into(), 1000)
-        .await?
-        .context("verified identity lock")?;
+    let patient = crate::cli::commands::PATIENT_TIMEOUT_MS;
+    let mut guard = lock_identity(
+        &f.db.pool,
+        &identity,
+        jiff::Timestamp::now().into(),
+        patient,
+    )
+    .await?
+    .context("verified identity lock")?;
+    // PostgreSQL would end this transaction at its limit, and the lock with it, while the test still
+    // looks for the rotation that waits for it.
+    sqlx::query("SELECT set_config('transaction_timeout','0',true)")
+        .execute(&mut *guard)
+        .await?;
     let pool = f.db.pool.clone();
     let user = f.user;
     let replacement = opaque_test_record()?;
     let worker = tokio::spawn(async move {
         super::super::storage::rotate_password_and_clear_sessions(&pool, user, &replacement).await
     });
-    tokio::time::timeout(Duration::from_secs(3),async {
+    tokio::time::timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
         loop {
             let blocked:bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND query LIKE 'UPDATE users SET opaque_registration_record = $1%WHERE id = $2%' AND cardinality(pg_blocking_pids(pid))>0)").fetch_one(&f.db.pool).await?;
             if blocked {return Ok::<_,anyhow::Error>(());}
