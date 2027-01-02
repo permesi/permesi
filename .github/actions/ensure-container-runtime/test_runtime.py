@@ -3,6 +3,7 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import shutil
 import signal
 import socket
 import subprocess
@@ -313,6 +314,22 @@ exit 1
         cleanup = self.run_cleanup(self.saved_state())
         self.assertNotEqual(cleanup.returncode, 0)
         self.assertIn("rm: cannot remove", cleanup.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "the Format job installs Node.js for this")
+    def test_post_hook_reports_a_failed_cleanup_without_failing_the_job(self):
+        result, _ = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for extra, warnings in [({"TEST_FAIL_CLEANUP": "1"}, 1), ({}, 0)]:
+            post = subprocess.run(
+                ["node", str(Path(__file__).with_name("post.js"))],
+                env=self.env | self.saved_state() | extra,
+                text=True,
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+            self.assertEqual(post.returncode, 0, post.stderr)
+            self.assertEqual(post.stdout.count("::warning title=Container cleanup::"), warnings)
 
     def test_cleanup_rejects_paths_outside_saved_job_directory_shape(self):
         result = self.run_cleanup({
