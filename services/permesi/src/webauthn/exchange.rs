@@ -31,6 +31,14 @@ pub(crate) enum ExchangeError {
     Capacity,
 }
 
+/// Writes a started ceremony as its endpoint answers it. A challenge that cannot be written is an
+/// error for [`error_response`], never an empty answer that the browser cannot use.
+pub(crate) fn challenge_json(challenge: &impl Serialize) -> Result<serde_json::Value> {
+    serde_json::to_value(challenge)
+        .inspect_err(|error| tracing::error!("Could not write a WebAuthn challenge: {error}"))
+        .context("WebAuthn challenge could not be written")
+}
+
 /// Maps only verified error classes to HTTP; internal dependency errors fail closed with 503.
 pub(crate) fn error_response(error: &anyhow::Error) -> axum::response::Response {
     use axum::{http::StatusCode, response::IntoResponse};
@@ -364,5 +372,34 @@ impl ExchangeStore {
             created.to_jiff().as_microsecond(),
             expires.to_jiff().as_microsecond(),
         ))?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{challenge_json, error_response};
+    use anyhow::{Context, Result};
+    use axum::http::StatusCode;
+    use serde::{Serialize, Serializer, ser::Error};
+
+    struct Unwritable;
+
+    impl Serialize for Unwritable {
+        fn serialize<S: Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(S::Error::custom("unwritable"))
+        }
+    }
+
+    #[test]
+    fn challenge_json_makes_an_unwritable_challenge_an_error() -> Result<()> {
+        let error = challenge_json(&Unwritable)
+            .err()
+            .context("an unwritable challenge was answered")?;
+        assert_eq!(
+            error_response(&error).status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(challenge_json(&["a"])?, serde_json::json!(["a"]));
+        Ok(())
     }
 }

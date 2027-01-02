@@ -35,7 +35,10 @@ use super::{
     },
     verify_token, webauthn_payload_status,
 };
-use crate::webauthn::{PasskeyRegistrationError, PasskeyRepo, PasskeyService, serialize_passkey};
+use crate::webauthn::{
+    PasskeyRegistrationError, PasskeyRepo, PasskeyService, exchange::challenge_json,
+    serialize_passkey,
+};
 
 const ZERO_TOKEN_HEADER: &str = "x-permesi-zero-token";
 type HandlerError = Box<axum::response::Response>;
@@ -185,12 +188,13 @@ pub async fn register_options(
             &origin,
         )
         .await
+        .and_then(|(id, challenge)| Ok((id, challenge_json(&challenge)?)))
     {
         Ok((reg_id, challenge)) => (
             StatusCode::OK,
             Json(PasskeyRegisterOptionsResponse {
                 reg_id: reg_id.to_string(),
-                challenge: serde_json::to_value(challenge).unwrap_or_default(),
+                challenge,
                 preview_mode: passkey_service.config().preview_mode(),
             }),
         )

@@ -40,7 +40,10 @@ use super::{
     },
     utils::{Client, hash_session_token},
 };
-use crate::webauthn::{PasskeyService, deserialize_passkey, exchange::Purpose};
+use crate::webauthn::{
+    PasskeyService, deserialize_passkey,
+    exchange::{Purpose, challenge_json},
+};
 use axum::{
     Json,
     extract::{Extension, State, rejection::JsonRejection},
@@ -159,10 +162,11 @@ pub(super) async fn begin(
     match passkeys
         .confirm_begin(purpose, user, &origin, &session, &usable)
         .await
+        .and_then(|(id, challenge)| Ok((id, challenge_json(&challenge)?)))
     {
         Ok((auth_id, challenge)) => Json(OperatorPasskeyStartResponse {
             auth_id: auth_id.to_string(),
-            challenge: serde_json::to_value(challenge).unwrap_or_default(),
+            challenge,
         })
         .into_response(),
         Err(err) => crate::webauthn::exchange::error_response(&err),

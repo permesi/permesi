@@ -23,7 +23,7 @@ use crate::{
         utils::{Client, extract_client_ip},
     },
     api::handlers::webauthn_payload_status,
-    webauthn::{SecurityKeyRepo, SecurityKeyService, VerifiedKey},
+    webauthn::{SecurityKeyRepo, SecurityKeyService, VerifiedKey, exchange::challenge_json},
 };
 use axum::{
     Json,
@@ -110,12 +110,13 @@ pub async fn register_start(
     match webauthn_service
         .register_begin(principal.user_id, &principal.email, &origin, &session_hash)
         .await
+        .and_then(|(challenge, id)| Ok((challenge_json(&challenge)?, id)))
     {
         Ok((challenge, reg_id)) => (
             StatusCode::OK,
             Json(WebauthnRegisterStartResponse {
                 reg_id: reg_id.to_string(),
-                challenge: serde_json::to_value(challenge).unwrap_or_default(),
+                challenge,
             }),
         )
             .into_response(),
@@ -330,12 +331,13 @@ pub async fn authenticate_start(
     match webauthn_service
         .auth_begin(principal.user_id, &origin, &session_hash)
         .await
+        .and_then(|(challenge, id)| Ok((challenge_json(&challenge)?, id)))
     {
         Ok((challenge, auth_id)) => (
             StatusCode::OK,
             Json(WebauthnAuthenticateStartResponse {
                 auth_id: auth_id.to_string(),
-                challenge: serde_json::to_value(challenge).unwrap_or_default(),
+                challenge,
             }),
         )
             .into_response(),

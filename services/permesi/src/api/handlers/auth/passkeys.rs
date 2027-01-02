@@ -29,7 +29,10 @@ use crate::api::handlers::{
     },
     webauthn_payload_status,
 };
-use crate::webauthn::{PasskeyCredential, PasskeyService, deserialize_passkey, serialize_passkey};
+use crate::webauthn::{
+    PasskeyCredential, PasskeyService, deserialize_passkey, exchange::challenge_json,
+    serialize_passkey,
+};
 use admission_token::AdmissionPurpose;
 use axum::{
     Json,
@@ -129,12 +132,13 @@ pub async fn passkey_login_start(
     match passkey_service
         .auth_begin_for_ip(&origin, client.ip())
         .await
+        .and_then(|(id, challenge)| Ok((id, challenge_json(&challenge)?)))
     {
         Ok((auth_id, challenge)) => (
             StatusCode::OK,
             Json(PasskeyLoginStartResponse {
                 auth_id: auth_id.to_string(),
-                challenge: serde_json::to_value(challenge).unwrap_or_default(),
+                challenge,
             }),
         )
             .into_response(),
