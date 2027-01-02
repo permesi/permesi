@@ -215,13 +215,13 @@ where
 
 /// Returns what `start` gives, unless `silence` reports that it never answered. Then one other
 /// container takes its place, at most once. Nobody has used the first one yet, so no test repeats.
-/// Each replacement writes a line that starts with `fixture replaced:`, past the capture of the
-/// test output, so that it can be counted in the log of a run that passes.
+/// `announce` gets one line for each replacement.
 ///
 /// # Errors
 /// Returns the error of `start`, or what `silence` reports about the second container.
 pub(crate) async fn with_one_replacement<T, S, Started, Q, Asked>(
     what: &str,
+    announce: fn(&str),
     start: S,
     silence: Q,
 ) -> Result<T>
@@ -235,17 +235,19 @@ where
     let Some(report) = silent else {
         return Ok(first);
     };
-    writeln!(
-        io::stderr(),
-        "fixture replaced: {what} never answered; {report}"
-    )
-    .ok();
+    announce(&format!("{what} never answered; {report}"));
     drop(first);
     let (second, silent) = silence(start().await?).await;
     match silent {
         None => Ok(second),
         Some(report) => Err(anyhow::anyhow!("{what} never answered, twice; {report}")),
     }
+}
+
+/// Writes past the capture of the test output, so that the replacements can be counted in the log
+/// of a run that passes.
+pub(crate) fn announce_replacement(what: &str) {
+    writeln!(io::stderr(), "fixture replaced: {what}").ok();
 }
 
 /// The retry loop behind `start_with_port_retry`, over any start function: each attempt
@@ -419,6 +421,7 @@ mod tests {
             let started = Mutex::new(0);
             let result = with_one_replacement(
                 "Test",
+                |_| (),
                 || {
                     *started.lock().unwrap() += 1;
                     let number = *started.lock().unwrap();

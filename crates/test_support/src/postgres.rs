@@ -26,7 +26,8 @@ use uuid::Uuid;
 
 use crate::{
     container::{
-        FixtureContainer, start_with_port_retry, with_kept_loopback_port, with_one_replacement,
+        FixtureContainer, announce_replacement, start_with_port_retry, with_kept_loopback_port,
+        with_one_replacement,
     },
     evidence,
     upload::Upload,
@@ -409,6 +410,7 @@ impl PostgresContainer {
             .context("Postgres fixture startup limit closed")?;
         let fixture = Box::pin(with_one_replacement(
             "Postgres",
+            announce_replacement,
             || Self::launch(network, config.clone()),
             async |fixture: Self| {
                 let silence = fixture.silence().await;
