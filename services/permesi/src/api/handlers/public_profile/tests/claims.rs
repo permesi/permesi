@@ -1,6 +1,6 @@
 //! Two people claiming the same free username at the same moment.
 
-use super::super::{UsernameTransition, transition_username};
+use super::super::profile_storage::{UsernameTransition, transition_username};
 use super::{Result, Uuid, database};
 use anyhow::ensure;
 use std::time::Duration;

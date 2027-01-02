@@ -63,7 +63,7 @@
 845 services/permesi/src/api/handlers/me_webauthn.rs
 808 services/permesi/src/api/handlers/public_profile/delivery.rs
 668 services/permesi/src/api/handlers/public_profile/keys.rs
-1286 services/permesi/src/api/handlers/public_profile/mod.rs
+857 services/permesi/src/api/handlers/public_profile/mod.rs
 616 services/permesi/src/api/handlers/public_profile/storage.rs
 1501 services/permesi/src/api/handlers/public_profile/tests.rs
 626 services/permesi/src/api/handlers/users.rs
