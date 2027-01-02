@@ -86,7 +86,7 @@ async fn password_rotation_after_concurrent_elevation_revokes_new_authority() ->
         storage::rotate_password_and_clear_sessions(&pool, user, &[2; 32]).await
     });
     // Observe the real blocked writer, rather than guessing scheduler order with a sleep.
-    tokio::time::timeout(Duration::from_secs(5),async {
+    tokio::time::timeout(crate::api::handlers::auth::OBSERVED_WITHIN,async {
         loop {
             let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'UPDATE users SET opaque_registration_record%')").fetch_one(&db.pool).await?;
             if waiting {return Ok::<_,anyhow::Error>(());}

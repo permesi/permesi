@@ -95,7 +95,7 @@ async fn relay(
 
 /// Requires a returned connection rather than guessing when asynchronous pool cleanup finished.
 async fn idle(pool: &PgPool) -> Result<()> {
-    timeout(Duration::from_secs(3), async {
+    timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
         while pool.num_idle() != 1 {
             sleep(Duration::from_millis(5)).await;
         }

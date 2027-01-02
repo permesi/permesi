@@ -317,7 +317,7 @@ async fn username_withdrawal_can_leave_the_name_to_the_previous_holder_or_to_any
 
 /// Waits until a withdrawal is blocked on the account row that the caller holds.
 async fn withdrawal_is_waiting(pool: &PgPool) -> Result<()> {
-    for _ in 0..200 {
+    for _ in 0..3000 {
         let waiting: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
              WHERE datname=current_database() AND wait_event_type='Lock'

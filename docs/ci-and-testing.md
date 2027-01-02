@@ -145,6 +145,11 @@ What keeps the fixtures fast, measured with eight test threads:
 
 Every test still has a container of its own.
 
+A test that holds a lock and looks for the request that waits for it must not depend on how fast the machine is:
+
+- Transactions in tests get the longest deadline the product accepts, ten seconds (`PATIENT_TIMEOUT_MS`), not its default of one. A test about a deadline sets its own.
+- Looking for the waiting request may take 30 seconds (`OBSERVED_WITHIN`). It ends as soon as the request is there, and a loop without a limit would hang the job.
+
 ## Cached Build Identity and Commit Verification
 
 Both `services/permesi` and `services/genesis` share `services/build_identity.rs` in their build scripts to embed the build commit hash into `--version` and `/health`:

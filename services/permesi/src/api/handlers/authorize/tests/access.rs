@@ -73,7 +73,7 @@ async fn manage(
 
 /// Waits until `count` other connections wait for a row lock.
 async fn waiting(pool: &PgPool, count: i64) -> Result<()> {
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    tokio::time::timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
         while sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'")
             .fetch_one(pool)
             .await?

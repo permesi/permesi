@@ -51,7 +51,7 @@ async fn client(f: &Fixture) -> Result<String> {
 
 /// Waits until `count` connections wait for a lock.
 async fn waiting(pool: &PgPool, count: i64) -> Result<()> {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
         while sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM pg_stat_activity
              WHERE datname=current_database() AND wait_event_type='Lock'",

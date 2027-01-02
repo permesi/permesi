@@ -555,7 +555,7 @@ async fn logout_and_account_deletion_both_succeed_when_they_overlap() -> Result<
             .execute(&pool)
             .await
     });
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
         loop {
             let waiting: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock'

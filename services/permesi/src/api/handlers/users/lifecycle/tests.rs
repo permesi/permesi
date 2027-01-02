@@ -34,6 +34,11 @@ struct Fixture {
 impl Fixture {
     /// Uses a non-superuser runtime login and real cookie; no principal is forged.
     async fn new() -> Result<Self> {
+        Self::with_deadline(crate::cli::commands::PATIENT_TIMEOUT_MS).await
+    }
+
+    /// The deadline is that of each transaction behind the routes.
+    async fn with_deadline(milliseconds: i64) -> Result<Self> {
         use crate::api::handlers::auth::{AuthConfig, OpaqueState, RateLimiter, mfa::MfaConfig};
         runtime::ensure_container_runtime()?;
         let postgres = PostgresContainer::start("bridge").await?;
@@ -66,8 +71,8 @@ impl Fixture {
             ))
             .await?;
         let metrics = Arc::new(EmailMetrics::default());
-        let mut config =
-            AuthConfig::new("https://permesi.test".into()).with_opaque_exchange_timeout_ms(1000);
+        let mut config = AuthConfig::new("https://permesi.test".into())
+            .with_opaque_exchange_timeout_ms(milliseconds);
         config.email_metrics = Some(Arc::clone(&metrics));
         let auth = Arc::new(AuthState::new(
             config,
@@ -473,7 +478,7 @@ async fn lifecycle_audit_failure_rolls_back_status_and_revocation() -> Result<()
 
 /// Observes a real lock waiter; no sleep is treated as proof of ordering.
 async fn wait_for_containment(pool: &PgPool) -> Result<()> {
-    tokio::time::timeout(std::time::Duration::from_secs(5),async {
+    tokio::time::timeout(crate::api::handlers::auth::OBSERVED_WITHIN,async {
         loop {
             let blocked: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'SELECT id,status::text FROM users WHERE id=ANY%')").fetch_one(pool).await?;
             if blocked {return Ok::<_,anyhow::Error>(());}
@@ -542,7 +547,7 @@ fn lifecycle_payload_rejects_arbitrary_fields_and_free_text_reasons() {
 /// Platform operators cannot discover missing IDs until their own current authority is checked.
 #[tokio::test]
 async fn lifecycle_unknown_target_and_bounded_wait_leave_protected_state_unchanged() -> Result<()> {
-    let f = Fixture::new().await?;
+    let f = Fixture::with_deadline(1000).await?;
     let before = f.snapshot().await?;
     assert_eq!(
         f.call(Uuid::new_v4(), "suspend", &f.cookie).await?.status(),
@@ -554,7 +559,7 @@ async fn lifecycle_unknown_target_and_bounded_wait_leave_protected_state_unchang
         .execute(&mut *blocker)
         .await?;
     let response = tokio::time::timeout(
-        std::time::Duration::from_secs(3),
+        std::time::Duration::from_secs(5),
         f.call(f.target, "suspend", &f.cookie),
     )
     .await??;

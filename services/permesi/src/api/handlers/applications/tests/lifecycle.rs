@@ -368,7 +368,7 @@ async fn application_deletion_and_oauth_client_creation_have_only_valid_race_out
 
 /// Waits for actual PostgreSQL lock contention; no scheduler timing assumptions authorize a race.
 pub(super) async fn wait_for_waiters(pool: &PgPool, count: i64) -> Result<()> {
-    timeout(Duration::from_secs(10),async {
+    timeout(crate::api::handlers::auth::OBSERVED_WITHIN,async {
         loop {
             let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'")
                 .fetch_one(pool).await?;

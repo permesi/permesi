@@ -840,7 +840,7 @@ async fn oauth_credentials_database_waits_do_not_reserve_hash_workers() -> Resul
         )
         .await
     });
-    timeout(Duration::from_secs(2), async {
+    timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
         loop {
             let waiting:i64=sqlx::query_scalar("SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE a.datname=current_database() AND NOT l.granted").fetch_one(&f.db.pool).await?;
             if waiting >= 2 { break; }
@@ -967,7 +967,7 @@ async fn oauth_credentials_queued_revocation_precedes_new_authentication() -> Re
     let secret = issued.credential.id;
     let revocation =
         tokio::spawn(async move { writer.revoke(&pool, &context, client, secret).await });
-    timeout(Duration::from_secs(2),async {
+    timeout(crate::api::handlers::auth::OBSERVED_WITHIN,async {
         loop {
             let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE a.datname=current_database() AND l.locktype='advisory' AND NOT l.granted)").fetch_one(&f.db.pool).await?;
             if waiting {break;}
@@ -1155,7 +1155,7 @@ async fn oauth_credentials_authentication_saturation_and_statement_timeout_fail_
     };
     let client = id(&f.client("capacity").await?, "client_id")?;
     let context = ApplicationContext::resolved(f.application, f.owner);
-    let service = CredentialService::new(CredentialConfig::for_tests());
+    let service = CredentialService::new(CredentialConfig::for_tests().with_lock_timeout(1000));
     let issued = service.issue(&f.db.pool, &context, client, None).await?;
     let _capacity = service.saturate_for_test()?;
     let mut tx = f.db.pool.begin().await?;
@@ -1167,8 +1167,8 @@ async fn oauth_credentials_authentication_saturation_and_statement_timeout_fail_
     ));
     // The helper's configured statement deadline stays local to the caller transaction.
     let error = timeout(
-        Duration::from_millis(1600),
-        sqlx::query("SELECT pg_sleep(2)").execute(&mut *tx),
+        Duration::from_secs(5),
+        sqlx::query("SELECT pg_sleep(60)").execute(&mut *tx),
     )
     .await?
     .err()

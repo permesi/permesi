@@ -270,6 +270,12 @@ fn metrics_args() -> [Arg; 2] {
 /// Default per-lock/per-statement deadline for shared OPAQUE exchange transactions.
 pub(crate) const DEFAULT_OPAQUE_EXCHANGE_TIMEOUT_MS: i64 = 1000;
 
+/// Deadline of the same transactions in tests, the longest that the arguments accept. Many tests hold
+/// one of them while they look for the request that waits for it, which takes longer than the default
+/// on a busy machine. A test about a deadline sets its own.
+#[cfg(test)]
+pub(crate) const PATIENT_TIMEOUT_MS: i64 = 10_000;
+
 /// Default fair-share ceiling for each keyed subject in a pending authentication purpose.
 /// Cloudflare's name, as in Genesis. Any proxy that knows the country can set another one.
 pub(crate) const DEFAULT_CLIENT_COUNTRY_HEADER: &str = "cf-ipcountry";

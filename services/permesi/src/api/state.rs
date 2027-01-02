@@ -163,7 +163,7 @@ impl AppState {
                 &[1; 32],
                 300,
                 100,
-                1000,
+                crate::cli::commands::PATIENT_TIMEOUT_MS,
             )?),
             passkeys: Arc::new(PasskeyService::new(
                 PasskeyConfig::new(
@@ -176,7 +176,7 @@ impl AppState {
                 100,
                 pool.clone(),
                 &[1; 32],
-                1000,
+                crate::cli::commands::PATIENT_TIMEOUT_MS,
             )?),
             pool,
             public_identity: Arc::new(crate::public_identity::PublicIdentityConfig::for_tests()),

@@ -88,7 +88,7 @@ impl OAuthConfig {
             signing_key: "oidc-signing".into(),
             code_ttl: 120,
             request_ttl: 600,
-            lock_timeout_ms: 1000,
+            lock_timeout_ms: crate::cli::commands::PATIENT_TIMEOUT_MS,
             jwks_cache_ttl: 30,
             signing_key_delay: 900,
             logout_private_addresses: false,

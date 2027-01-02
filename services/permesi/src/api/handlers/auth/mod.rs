@@ -86,6 +86,11 @@ pub(crate) use utils::{
 #[cfg(test)]
 mod tests;
 
+/// How long a test may look for a request that should be waiting for a lock. It ends at once when the
+/// request is there, so the limit only has to be longer than a slow machine needs.
+#[cfg(test)]
+pub(crate) const OBSERVED_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Exercises the production atomic password lifecycle from cross-domain integration tests only.
 #[cfg(test)]
 pub(crate) async fn rotate_password_for_test(

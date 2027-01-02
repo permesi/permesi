@@ -203,6 +203,25 @@ struct Fixture {
 
 const EMAIL: &str = "opaque-shared@test.example";
 
+/// A replica with the usual deadline of one second, for the tests about that deadline.
+fn bounded_replica(f: &Fixture) -> Router {
+    opaque_router(
+        Arc::new(AuthState::new(
+            auth_config().with_opaque_exchange_timeout_ms(1000),
+            OpaqueState::from_seed(
+                [0; 32],
+                "auth.permesi.dev".into(),
+                Duration::from_secs(300),
+                100,
+            ),
+            Arc::new(RateLimiter::noop()),
+            MfaConfig::new(),
+        )),
+        f.admission.clone(),
+        f.db.pool.clone(),
+    )
+}
+
 /// Release the adversarial lock even when an unbounded handler misses its deadline.
 async fn finish_under_lock(
     f: &Fixture,
@@ -216,8 +235,8 @@ async fn finish_under_lock(
         "/v1/auth/opaque/login/finish"
     };
     let result = tokio::time::timeout(
-        Duration::from_secs(2),
-        post(&f.b, path, proof.payload(), &f.zero, cookie),
+        Duration::from_secs(5),
+        post(&bounded_replica(f), path, proof.payload(), &f.zero, cookie),
     )
     .await;
     blocker.rollback().await?;
@@ -239,9 +258,9 @@ async fn opaque_exchange_capacity_lock_wait_is_bounded() -> Result<()> {
         &f.password,
     )?;
     let result = tokio::time::timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(5),
         post(
-            &f.a,
+            &bounded_replica(&f),
             "/v1/auth/opaque/login/start",
             json!({"email":EMAIL,"credential_request":STANDARD.encode(client.message.serialize())}),
             &f.zero,
@@ -1491,7 +1510,7 @@ async fn opaque_login_ceiling_is_exact_while_the_oldest_finishes() -> Result<()>
 
 /// Waits until a statement containing `query` is held up by another transaction's lock.
 pub(super) async fn wait_for_lock(pool: &PgPool, query: &str) -> Result<()> {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
         while !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
              AND wait_event_type='Lock' AND query LIKE '%'||$1||'%')",
@@ -1725,7 +1744,7 @@ async fn opaque_pending_subject_quotas_preserve_other_accounts_and_reauthenticat
 
 /// Wait until both competing starts reach a database lock, before releasing the insertion gate.
 async fn capacity_requests_reach_gate(pool: &PgPool) -> Result<()> {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
         loop {
             let blocked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND cardinality(pg_blocking_pids(pid))>0 AND (query LIKE 'INSERT INTO opaque_exchanges %' OR query LIKE '%permesi:opaque-exchanges:v1%')").fetch_one(pool).await?;
             if blocked >= 2 { return Ok::<_,anyhow::Error>(()); }
@@ -2094,7 +2113,7 @@ async fn opaque_identity_lock_prevents_password_rotation_from_racing_issuance() 
 
 /// Observe which authority mutation is blocked without racing the release of the issuer lock.
 async fn rotation_waits_for_http_identity(pool: &PgPool) -> Result<bool> {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
         loop {
             let blocked: (bool,bool) = sqlx::query_as("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND query LIKE 'UPDATE users SET opaque_registration_record = $1%WHERE id = $2%' AND cardinality(pg_blocking_pids(pid))>0),EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND query LIKE 'DELETE FROM user_sessions WHERE user_id = $1%' AND cardinality(pg_blocking_pids(pid))>0)").fetch_one(pool).await?;
             if blocked.0 { return Ok(true); }
@@ -2142,7 +2161,7 @@ async fn opaque_login_http_issuance_retains_identity_guard_until_commit() -> Res
         )
         .await
     });
-    let issuance_ready = tokio::time::timeout(Duration::from_secs(3), async {
+    let issuance_ready = tokio::time::timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
         loop {
             let issuance_waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND query LIKE '%INSERT INTO user_sessions%' AND cardinality(pg_blocking_pids(pid))>0)").fetch_one(&f.db.pool).await?;
             if issuance_waiting { return Ok::<_,anyhow::Error>(()); }
@@ -2218,7 +2237,7 @@ async fn opaque_reauth_http_elevation_retains_identity_guard_until_commit() -> R
         )
         .await
     });
-    let elevation_ready = tokio::time::timeout(Duration::from_secs(3), async {
+    let elevation_ready = tokio::time::timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
         loop {
             let elevation_waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND query LIKE '%UPDATE user_sessions%SET local_auth_at%' AND cardinality(pg_blocking_pids(pid))>0)").fetch_one(&f.db.pool).await?;
             if elevation_waiting { return Ok::<_,anyhow::Error>(()); }

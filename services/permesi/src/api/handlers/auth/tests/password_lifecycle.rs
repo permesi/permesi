@@ -88,7 +88,7 @@ async fn finish_password(
 
 /// Observes a real blocked lifecycle writer on either the corrected or original implementation.
 async fn wait_for_password_writer(pool: &PgPool) -> Result<()> {
-    tokio::time::timeout(Duration::from_secs(5),async {
+    tokio::time::timeout(crate::api::handlers::auth::OBSERVED_WITHIN,async {
         loop {
             let waiting: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND (query LIKE 'SELECT status::text FROM users WHERE id=$1 FOR NO KEY UPDATE%' OR query LIKE 'UPDATE users SET opaque_registration_record%'))")
                 .fetch_one(pool).await?;

@@ -717,28 +717,32 @@ async fn signup_survives_the_deletion_of_the_account_in_its_way() -> Result<()> 
         .bind(email)
         .execute(&mut *cleanup)
         .await?;
-    let (outcome, committed) = tokio::join!(
-        insert_user_and_verification(&db.pool, email, b"new", &config, Admission::fresh()),
-        async {
-            loop {
-                let waiting: bool = sqlx::query_scalar(
+    let (outcome, committed) =
+        tokio::time::timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
+            tokio::join!(
+                insert_user_and_verification(&db.pool, email, b"new", &config, Admission::fresh()),
+                async {
+                    loop {
+                        let waiting: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE wait_event_type='Lock'
                         AND datname=current_database())",
                 )
                 .fetch_one(&db.pool)
                 .await?;
-                if waiting {
-                    break;
+                        if waiting {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    sqlx::query("DELETE FROM users WHERE email=$1")
+                        .bind(email)
+                        .execute(&mut *cleanup)
+                        .await?;
+                    cleanup.commit().await
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            sqlx::query("DELETE FROM users WHERE email=$1")
-                .bind(email)
-                .execute(&mut *cleanup)
-                .await?;
-            cleanup.commit().await
-        }
-    );
+            )
+        })
+        .await?;
     committed?;
     assert!(matches!(outcome?, SignupOutcome::Pending(_)));
     let record: Vec<u8> =
@@ -752,7 +756,8 @@ async fn signup_survives_the_deletion_of_the_account_in_its_way() -> Result<()> 
 
 /// Router over the real limiter; `closed` is the policy after an operator closed registration.
 fn limited_router(pool: &PgPool, closed: bool) -> Result<(Router, impl Fn() -> Result<String>)> {
-    let policy = super::super::registration::Policy::development();
+    let mut policy = super::super::registration::Policy::development();
+    policy.timeout_ms = crate::cli::commands::PATIENT_TIMEOUT_MS;
     policy_router(pool, if closed { policy.closed() } else { policy })
 }
 
@@ -1258,24 +1263,27 @@ async fn link_waits_for_the_signup_switch_before_it_locks_the_account() -> Resul
     let mut operator = db.pool.begin().await?;
     super::super::email_registration::lock(&mut operator).await?;
     let admission = zero()?;
-    let (opened, free) = tokio::join!(
-        open_verification_link(&app, &token, &admission, Some(&cookie)),
-        async {
-            let waiting = "SELECT EXISTS(SELECT FROM pg_stat_activity
+    let (opened, free) = tokio::time::timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
+        tokio::join!(
+            open_verification_link(&app, &token, &admission, Some(&cookie)),
+            async {
+                let waiting = "SELECT EXISTS(SELECT FROM pg_stat_activity
                 WHERE datname=current_database() AND wait_event_type='Lock')";
-            while !sqlx::query_scalar::<_, bool>(waiting)
-                .fetch_one(&db.pool)
-                .await?
-            {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                while !sqlx::query_scalar::<_, bool>(waiting)
+                    .fetch_one(&db.pool)
+                    .await?
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+                let free = sqlx::query("SELECT FROM users FOR NO KEY UPDATE NOWAIT")
+                    .execute(&mut *operator)
+                    .await;
+                operator.rollback().await?;
+                anyhow::Ok(free)
             }
-            let free = sqlx::query("SELECT FROM users FOR NO KEY UPDATE NOWAIT")
-                .execute(&mut *operator)
-                .await;
-            operator.rollback().await?;
-            anyhow::Ok(free)
-        }
-    );
+        )
+    })
+    .await?;
     free??;
     assert_eq!(opened?.status(), StatusCode::NO_CONTENT);
     Ok(())
@@ -1334,21 +1342,25 @@ async fn cleanup_keeps_an_abandoned_signup_that_just_became_an_operator() -> Res
         .execute(&mut *turn)
         .await?;
     let cleanup = sqlx::query("SELECT cleanup_expired_tokens()");
-    let (cleaned, added) = tokio::join!(cleanup.execute(&db.pool), async {
-        let waiting = "SELECT EXISTS(SELECT FROM pg_locks
+    let (cleaned, added) =
+        tokio::time::timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
+            tokio::join!(cleanup.execute(&db.pool), async {
+                let waiting = "SELECT EXISTS(SELECT FROM pg_locks
             WHERE locktype='advisory' AND objid=114 AND NOT granted)";
-        while !sqlx::query_scalar::<_, bool>(waiting)
-            .fetch_one(&db.pool)
-            .await?
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-        sqlx::query("INSERT INTO operators_stored (user_id) VALUES ($1)")
-            .bind(user)
-            .execute(&db.pool)
-            .await?;
-        anyhow::Ok(turn.rollback().await?)
-    });
+                while !sqlx::query_scalar::<_, bool>(waiting)
+                    .fetch_one(&db.pool)
+                    .await?
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+                sqlx::query("INSERT INTO operators_stored (user_id) VALUES ($1)")
+                    .bind(user)
+                    .execute(&db.pool)
+                    .await?;
+                anyhow::Ok(turn.rollback().await?)
+            })
+        })
+        .await?;
     added?;
     cleaned?;
     let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM users")

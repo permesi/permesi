@@ -175,7 +175,7 @@ async fn sign_everybody_out_checks_again_after_waiting() -> Result<()> {
 }
 
 async fn wait_for_a_lock(db: &PgPool) -> Result<()> {
-    for _ in 0..200 {
+    for _ in 0..1500 {
         let waiting: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock')",
         )
@@ -204,7 +204,7 @@ async fn sign_everybody_out_finishes_without_the_browser() -> Result<()> {
     browser.abort();
     assert!(browser.await.is_err());
     other.commit().await?;
-    for _ in 0..200 {
+    for _ in 0..1500 {
         if state(&f.db).await?.1 == 1 {
             assert_eq!(state(&f.db).await?.0, 0);
             return Ok(());

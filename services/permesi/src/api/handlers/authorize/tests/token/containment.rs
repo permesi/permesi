@@ -40,7 +40,7 @@ async fn lifecycle(router: &Router, user: Uuid, cookie: &str, action: &str) -> R
 
 /// Detects actual lock ordering without assuming that a sleep means an operation has started.
 async fn waiting(pool: &PgPool, statement: &str) -> Result<()> {
-    timeout(Duration::from_secs(5),async {
+    timeout(crate::api::handlers::auth::OBSERVED_WITHIN,async {
         loop {
             let waiting: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND starts_with(query,$1))")
                 .bind(statement).fetch_one(pool).await?;

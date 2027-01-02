@@ -14,7 +14,7 @@ pub(super) async fn competing_finishes(
         .fetch_one(&mut *hold)
         .await?;
     let release = async {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
             loop {
                 // A later tuple locker can wait on the first waiter rather than on us directly.
                 let count: i64 = sqlx::query_scalar(

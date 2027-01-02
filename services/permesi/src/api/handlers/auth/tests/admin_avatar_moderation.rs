@@ -481,7 +481,7 @@ async fn avatar_upload_block_without_an_image_is_not_reported_as_a_removal() -> 
 
 /// Waits until a removal is blocked on a profile row that the caller holds.
 async fn removal_is_waiting(pool: &PgPool) -> Result<()> {
-    for _ in 0..200 {
+    for _ in 0..3000 {
         let waiting: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
              WHERE wait_event_type='Lock' AND query LIKE '%FROM user_public_profiles%')",

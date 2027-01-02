@@ -427,7 +427,7 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<bool>>,
 {
-    for _ in 0..200 {
+    for _ in 0..1200 {
         if ready().await? {
             return Ok(());
         }
@@ -1187,7 +1187,7 @@ async fn elevation_waits_for_a_lifecycle_change_and_honours_its_outcome() -> Res
             "{change}"
         );
     }
-    // Held past the one-second database deadline of the test configuration.
+    // Held past the database deadline of the test configuration.
     assert_eq!(
         elevate_against(&f, None).await?,
         StatusCode::SERVICE_UNAVAILABLE

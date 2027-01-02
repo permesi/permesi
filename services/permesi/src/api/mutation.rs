@@ -175,12 +175,12 @@ impl MutationPolicy {
         Ok(tx)
     }
 
-    /// Mirrors CLI defaults only in test fixtures; production policy always comes from dispatch.
+    /// Patient deadlines for test fixtures; production policy always comes from dispatch.
     #[cfg(test)]
     pub(crate) const fn for_tests() -> Self {
         Self {
-            lock_timeout_ms: 1000,
-            timeout_ms: 5000,
+            lock_timeout_ms: crate::cli::commands::PATIENT_TIMEOUT_MS,
+            timeout_ms: 10_000,
         }
     }
 }

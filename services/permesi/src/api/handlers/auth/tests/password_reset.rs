@@ -364,10 +364,11 @@ async fn password_login_records_the_missing_second_factor_and_clears_its_attempt
         blocker.rollback().await?;
         anyhow::Ok(free.is_ok())
     };
-    let (response, free) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(finish, release)
-    })
-    .await?;
+    let (response, free) =
+        tokio::time::timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
+            tokio::join!(finish, release)
+        })
+        .await?;
     assert_eq!(response?.status(), StatusCode::NO_CONTENT);
     assert!(
         free?,

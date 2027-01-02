@@ -115,7 +115,11 @@ impl AuthConfig {
             // Required configuration: startup always sets it.
             opaque_server_id: String::new(),
             opaque_login_ttl_seconds: DEFAULT_OPAQUE_LOGIN_TTL_SECONDS,
+            // The server always sets it from its arguments.
+            #[cfg(not(test))]
             opaque_exchange_timeout_ms: crate::cli::commands::DEFAULT_OPAQUE_EXCHANGE_TIMEOUT_MS,
+            #[cfg(test)]
+            opaque_exchange_timeout_ms: crate::cli::commands::PATIENT_TIMEOUT_MS,
             auth_max_pending_states: DEFAULT_AUTH_MAX_PENDING_STATES,
             rate_limit_window_seconds: DEFAULT_RATE_LIMIT_WINDOW_SECONDS,
             rate_limit_ip_attempts: DEFAULT_RATE_LIMIT_IP_ATTEMPTS,

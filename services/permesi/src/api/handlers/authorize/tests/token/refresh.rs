@@ -931,7 +931,7 @@ async fn refresh_production_tracing_excludes_original_and_successor_bearers() ->
 
 /// Observes an actual PostgreSQL lock wait so the test controls the ordering rather than guessing it.
 async fn wait_for_lock(pool: &PgPool, statement: &str) -> Result<()> {
-    timeout(Duration::from_secs(3), async {
+    timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
         loop {
             let blocked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND starts_with(query,$1))").bind(statement).fetch_one(pool).await?;
             if blocked { return Ok::<_, anyhow::Error>(()); }
@@ -1134,7 +1134,7 @@ async fn refresh_deadline_never_abandons_a_sent_commit() -> Result<()> {
     hold_commits(&t, true).await?;
     let waiting = async {
         // Proves that the COMMIT itself waits; without this the test could pass for nothing.
-        timeout(Duration::from_secs(10), async {
+        timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
             while !sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event='SyncRep')",
             )

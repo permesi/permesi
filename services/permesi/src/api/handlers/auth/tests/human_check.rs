@@ -628,7 +628,7 @@ async fn human_check_mode_needs_an_elevated_operator_and_reaches_every_replica()
     let mut other_operator = pool.begin().await?;
     Mode::lock(&mut other_operator).await?;
     let always = json!({"mode": "always"});
-    let (late, ()) = tokio::try_join!(ask(Method::PUT, Some(&cookie), always), async {
+    let change = async {
         while !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
@@ -646,7 +646,11 @@ async fn human_check_mode_needs_an_elevated_operator_and_reaches_every_replica()
         .await?;
         other_operator.commit().await?;
         Ok(())
-    })?;
+    };
+    let (late, ()) = tokio::time::timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
+        tokio::try_join!(ask(Method::PUT, Some(&cookie), always), change)
+    })
+    .await??;
     assert_eq!(late.0, StatusCode::FORBIDDEN);
 
     // This replica follows at once, the other one with its next read.

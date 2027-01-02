@@ -276,7 +276,7 @@ async fn application_changes_aborted_future_rolls_back_active_query() -> Result<
         sqlx::query("SELECT pg_sleep(60)").execute(&mut *tx).await?;
         Ok::<_, anyhow::Error>(())
     });
-    timeout(Duration::from_secs(1), async {
+    timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
         while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_stat_activity WHERE pid=$1 AND state='active' AND wait_event='PgSleep')")
             .bind(pid).fetch_one(&f.db.pool).await? {
             sleep(Duration::from_millis(5)).await;

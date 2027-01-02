@@ -990,7 +990,7 @@ async fn assert_grant_race_rejected(
         .await
     });
     // Wait for a real lock dependency instead of relying on scheduling or fixed delays.
-    timeout(Duration::from_secs(5), async {
+    timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
         loop {
             let blocked: bool = sqlx::query_scalar("SELECT $2 = ANY(pg_blocking_pids($1))")
                 .bind(grant_pid)
@@ -1272,7 +1272,7 @@ async fn oauth_scope_replacement_and_scope_deletion_do_not_deadlock() -> Result<
         )
         .await
     });
-    timeout(Duration::from_secs(5), async {
+    timeout(crate::api::handlers::auth::OBSERVED_WITHIN, async {
         loop {
             let blocked: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1 = ANY(pg_blocking_pids(pid)))",

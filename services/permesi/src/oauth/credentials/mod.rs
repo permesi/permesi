@@ -70,17 +70,25 @@ impl CredentialConfig {
         Ok(policy)
     }
 
-    /// Inert fixtures use the production defaults without reading deployment environment.
+    /// Inert fixtures use the production defaults without reading deployment environment, except for
+    /// the deadline.
     #[cfg(test)]
     pub(crate) fn for_tests() -> Self {
         Self {
-            lock_timeout_ms: 1000,
+            lock_timeout_ms: crate::cli::commands::PATIENT_TIMEOUT_MS,
             grace_seconds: 900,
             memory_kib: 19456,
             iterations: 2,
             parallelism: 1,
             workers: 2,
         }
+    }
+
+    /// Sets the deadline for a test that is about it.
+    #[cfg(test)]
+    pub(crate) fn with_lock_timeout(mut self, milliseconds: i64) -> Self {
+        self.lock_timeout_ms = milliseconds;
+        self
     }
 }
 

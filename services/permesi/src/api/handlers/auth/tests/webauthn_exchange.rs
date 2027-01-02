@@ -1868,7 +1868,7 @@ async fn webauthn_http_login_cutoff_rechecks_consumed_proof_after_identity_wait(
             .await
             .map_err(anyhow::Error::from)
     });
-    tokio::time::timeout(Duration::from_secs(5),async {
+    tokio::time::timeout(crate::api::handlers::auth::OBSERVED_WITHIN,async {
         loop {
             let waiting: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'SELECT status::text FROM users WHERE id=$1 AND authentication_not_before%')").fetch_one(&db.pool).await?;
             if waiting {return Ok::<_,anyhow::Error>(());}

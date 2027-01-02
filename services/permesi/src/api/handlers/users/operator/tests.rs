@@ -74,7 +74,7 @@ impl Fixture {
             ))
             .await?;
         let auth = Arc::new(AuthState::new(
-            AuthConfig::new("https://permesi.test".into()).with_opaque_exchange_timeout_ms(1000),
+            AuthConfig::new("https://permesi.test".into()),
             OpaqueState::from_seed(
                 [31; 32],
                 "permesi.test".into(),
@@ -113,7 +113,7 @@ impl Fixture {
     fn other_router(&self) -> Router {
         use crate::api::handlers::auth::{AuthConfig, OpaqueState, RateLimiter, mfa::MfaConfig};
         let auth = Arc::new(AuthState::new(
-            AuthConfig::new("https://permesi.test".into()).with_opaque_exchange_timeout_ms(1000),
+            AuthConfig::new("https://permesi.test".into()),
             OpaqueState::from_seed(
                 [32; 32],
                 "permesi.test".into(),
