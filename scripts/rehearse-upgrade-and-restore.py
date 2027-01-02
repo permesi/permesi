@@ -38,7 +38,12 @@ from urllib.request import Request, urlopen
 
 REPO = Path(__file__).resolve().parents[1]
 RELEASES = REPO / "services/permesi/tests/integration_server/upgrade/releases.txt"
-PREVIOUS = sys.argv[4] if len(sys.argv) > 4 else re.findall(r"^([0-9.]+) [0-9]+$", RELEASES.read_text(), re.M)[-1]
+# The bump lists a version before it has a tag, so this takes the last one that has one.
+TAGS = set(subprocess.run(["git", "tag"], cwd=REPO, check=True, capture_output=True, text=True).stdout.split())
+PREVIOUS = sys.argv[4] if len(sys.argv) > 4 else next(
+    (name for name in reversed(re.findall(r"^([0-9.]+) [0-9]+$", RELEASES.read_text(), re.M)) if name in TAGS), None)
+if PREVIOUS is None:
+    sys.exit("No listed release has a tag here. Run scripts/fetch-upgrade-releases newest.")
 # Whether that release can be upgraded: there is no way from 0.6 to applications.
 UPGRADABLE = tuple(map(int, PREVIOUS.split("."))) >= (0, 7, 0)
 POD = f"permesi-test-rehearsal-{secrets.token_hex(4)}"

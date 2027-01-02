@@ -1,6 +1,7 @@
 //! The one list of releases that the upgrade tests and CI work with, and what keeps it complete.
 
 use anyhow::{Context, Result, ensure};
+use std::process::Command;
 
 const LIST: &str = include_str!("releases.txt");
 
@@ -18,10 +19,22 @@ fn entries() -> impl Iterator<Item = (&'static str, &'static str)> {
         .filter_map(|line| line.split_once(' '))
 }
 
+/// Whether this is the version of the workspace before its release: `just bump` lists it already,
+/// but there is no tag to install it from. Every other version without a tag is an error.
+fn is_being_made(name: &str) -> bool {
+    let tag = format!("refs/tags/{name}");
+    name == env!("CARGO_PKG_VERSION")
+        && Command::new("git")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args(["rev-parse", "--quiet", "--verify", &tag])
+            .output()
+            .is_ok_and(|found| !found.status.success())
+}
+
 /// Every release that can be upgraded, oldest first.
 pub(super) fn upgradable() -> Result<Vec<Release>> {
     entries()
-        .filter(|(_, revision)| *revision != "refused")
+        .filter(|(name, revision)| *revision != "refused" && !is_being_made(name))
         .map(|(name, revision)| {
             let revision = revision.parse().context(name)?;
             Ok(Release { name, revision })
@@ -74,7 +87,7 @@ fn missing(changelog: &str, oldest: &str, listed: &[&str]) -> Vec<String> {
 #[test]
 fn releases_list_has_every_release_since_the_oldest() -> Result<()> {
     let changelog = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../CHANGELOG.md"));
-    let listed: Vec<&str> = upgradable()?.iter().map(|release| release.name).collect();
+    let listed: Vec<&str> = entries().map(|(name, _)| name).collect();
     let missing = missing(changelog, oldest()?.name, &listed);
     ensure!(
         missing.is_empty(),

@@ -140,7 +140,9 @@ tested, and the workflow changes nothing in the repository:
    the first section in `CHANGELOG.md` before running the bump. The bump turns
    that section into `## [X.Y.Z] - YYYY-MM-DD` using the UTC date and includes
    it in the signed commit. An empty or absent `Unreleased` section gets a
-   short entry for the version and OpenAPI update. Push the bump commit to
+   short entry for the version and OpenAPI update. The bump also adds the
+   version to the list of the upgrade tests, which start from it once it has a
+   tag. Push the bump commit to
    `sandbox` and wait for CI on that exact commit.
 2. Verify that `cargo audit --deny unsound --deny yanked` and
    `cargo deny --locked check bans licenses sources` pass. After a change of `Cargo.lock`

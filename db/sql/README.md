@@ -15,9 +15,9 @@
   [SETUP.md](../../SETUP.md#upgrading-the-database). The first schema change after a release raises
   the revision in `02_permesi.sql` (twice), `preflight.sql`, this file, `upgrade_permesi_body.sql` and `SCHEMA_REVISION`; a test compares them.
   A step that was released is never changed afterwards, only followed by a new one.
-  After a release, add it to
-  [`releases.txt`](../../services/permesi/tests/integration_server/upgrade/releases.txt), and the rows that only
-  it can store to a file beside that list. The upgrade tests and CI take the releases from there.
+  `just bump` adds the new version to
+  [`releases.txt`](../../services/permesi/tests/integration_server/upgrade/releases.txt). Add the rows that only
+  it can store to a file beside that list. The upgrade tests and CI take the releases from there, once they have a tag.
 - `upgrade_genesis.sql` — the same for Genesis, whose revision is in `01_genesis.sql` (twice), in
   `preflight.sql`, this file, `upgrade_genesis_body.sql`, `verify_genesis.sql` and `SCHEMA_REVISION` of that service. A test compares them too.
 - `try_upgrade_permesi.sql`, `try_upgrade_genesis.sql` — try the upgrade and never do it; see

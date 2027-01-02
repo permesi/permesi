@@ -191,6 +191,12 @@ _bump-version kind:
         bash scripts/release-changelog.sh notes "$version" >/dev/null
         version_files+=(CHANGELOG.md)
     fi
+    # The upgrade tests start from this version as soon as it has a tag.
+    releases=services/permesi/tests/integration_server/upgrade/releases.txt
+    revision="$(sed -nE 's/^const SCHEMA_REVISION: i32 = ([0-9]+);$/\1/p' services/permesi/src/api/mod.rs)"
+    [[ "$revision" =~ ^[0-9]+$ ]] || fail "The service names no schema revision."
+    printf '%s %s\n' "$version" "$revision" >> "$releases"
+    version_files+=("$releases")
     just openapi
     just openapi-check
     for spec in docs/openapi/permesi.json docs/openapi/genesis.json; do
