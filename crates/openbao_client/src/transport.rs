@@ -43,8 +43,8 @@ pub(crate) const OPENBAO_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 ///
 /// Most answers are below a few KiB. Only a Transit key grows, because every version that is kept
 /// is in its answer, with about 600 bytes for RSA-2048. This is enough for about 7,000 versions.
-const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
-const TOO_LARGE: &str = "OpenBao response too large";
+pub(crate) const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const TOO_LARGE: &str = "OpenBao response too large";
 
 /// Requests of this process that succeeded, failed and were refused; see [`answers`].
 static SUCCEEDED: AtomicU64 = AtomicU64::new(0);
@@ -728,11 +728,22 @@ impl std::fmt::Debug for OpenBaoTransport {
 /// Reads a body without ever holding more than `limit`, whatever length it announces.
 async fn read_at_most(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(reqwest::Error::without_url)?
+    {
         anyhow::ensure!(chunk.len() <= limit - bytes.len(), TOO_LARGE);
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
+}
+
+/// Reads the answer to a login or a renewal under the same limit. An error never names the address,
+/// which an operator can have entered with credentials.
+pub(crate) async fn read_json(response: reqwest::Response) -> Result<Value> {
+    let bytes = read_at_most(response, MAX_ANSWER_BYTES).await?;
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 /// An error can come from a proxy in between, with a page instead of JSON. Its status still counts.

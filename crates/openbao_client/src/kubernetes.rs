@@ -112,8 +112,7 @@ pub async fn kubernetes_login(
         counted.answered(status);
         return Err(anyhow!("OpenBao Kubernetes login rejected (HTTP {status})"));
     }
-    let body: Value = response
-        .json()
+    let body = crate::transport::read_json(response)
         .await
         .map_err(|_| anyhow!("invalid OpenBao Kubernetes login response"))?;
     counted.answered(status);

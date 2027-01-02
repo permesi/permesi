@@ -268,7 +268,7 @@ pub async fn unwrap(user_agent: &str, url: &str, token: &str) -> Result<String> 
         return Err(anyhow!("OpenBao unwrap failed (HTTP {status})"));
     }
 
-    let json_response: Value = response.json().await?;
+    let json_response: Value = transport::read_json(response).await?;
     counted.answered(status);
     let sid = json_response
         .get("data")
@@ -321,7 +321,7 @@ pub async fn approle_login(
         ));
     }
 
-    let json_response: Value = response.json().await.map_err(reqwest::Error::without_url)?;
+    let json_response: Value = transport::read_json(response).await?;
     counted.answered(status);
     let token = json_response
         .get("auth")
@@ -373,7 +373,7 @@ pub async fn renew_token(
         return Err(anyhow!("OpenBao token renewal failed (HTTP {status})"));
     }
 
-    let json_response: Value = response.json().await?;
+    let json_response: Value = transport::read_json(response).await?;
 
     json_response
         .get("auth")
@@ -422,7 +422,7 @@ pub async fn renew_db_token(
         ));
     }
 
-    let json_response: Value = response.json().await?;
+    let json_response: Value = transport::read_json(response).await?;
 
     json_response
         .get("lease_duration")
@@ -463,7 +463,7 @@ pub async fn database_creds(
         ));
     }
 
-    let json_response: Value = response.json().await?;
+    let json_response: Value = transport::read_json(response).await?;
 
     let lease_id = json_response
         .get("lease_id")
@@ -1166,6 +1166,57 @@ mod tests {
         assert_eq!(creds.lease_duration, 55);
         assert_eq!(creds.username, "user");
         assert_eq!(creds.password.expose_secret(), "pass");
+        Ok(())
+    }
+
+    /// Everything that the calls look for is there, so only the size can refuse the answer.
+    #[tokio::test]
+    async fn logins_and_renewals_refuse_an_answer_above_the_limit() -> Result<()> {
+        if !can_bind_localhost() {
+            eprintln!("Skipping test: cannot bind localhost");
+            return Ok(());
+        }
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "lease_id": "lease",
+                "lease_duration": 60,
+                "auth": {"client_token": "token", "lease_duration": 60},
+                "data": {"secret_id": "secret", "username": "user", "password": "pass"},
+                "padding": "x".repeat(transport::MAX_ANSWER_BYTES)
+            })))
+            .mount(&server)
+            .await;
+        let url = server.uri();
+        let token = SecretString::from("token".to_string());
+        let login = approle_login_url(&url)?;
+        let answers = [
+            ("unwrap", unwrap(USER_AGENT, &url, "token").await.err()),
+            (
+                "login",
+                approle_login(USER_AGENT, &login, "sid", "rid").await.err(),
+            ),
+            (
+                "token",
+                renew_token(USER_AGENT, &url, &token, None).await.err(),
+            ),
+            (
+                "lease",
+                renew_db_token(USER_AGENT, &url, &token, "lease", 60)
+                    .await
+                    .err(),
+            ),
+            (
+                "credentials",
+                database_creds(USER_AGENT, &url, &token, "/v1/database/creds/test")
+                    .await
+                    .err(),
+            ),
+        ];
+        for (call, error) in answers {
+            let error = error.map(|error| error.to_string());
+            assert_eq!(error.as_deref(), Some(transport::TOO_LARGE), "{call}");
+        }
         Ok(())
     }
 

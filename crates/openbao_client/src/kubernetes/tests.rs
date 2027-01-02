@@ -39,6 +39,30 @@ fn login_response() -> Value {
     json!({"auth": {"client_token": "hvs.secret", "lease_duration": 120, "renewable": true}})
 }
 
+#[tokio::test]
+async fn kubernetes_login_refuses_an_answer_above_the_limit() -> Result<()> {
+    let server = MockServer::start().await;
+    let fixture = JwtFixture::new()?;
+    let mut answer = login_response();
+    if let Some(answer) = answer.as_object_mut() {
+        let padding = "x".repeat(crate::transport::MAX_ANSWER_BYTES);
+        answer.insert("padding".to_string(), padding.into());
+    }
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+        .mount(&server)
+        .await;
+    let error = kubernetes_login("test", &server.uri(), &fixture.config)
+        .await
+        .err()
+        .map(|error| error.to_string());
+    assert_eq!(
+        error.as_deref(),
+        Some("invalid OpenBao Kubernetes login response")
+    );
+    Ok(())
+}
+
 #[test]
 fn auth_mount_rejects_ambiguous_and_traversal_paths() {
     for mount in [
