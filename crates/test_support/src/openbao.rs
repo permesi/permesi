@@ -9,7 +9,7 @@ use testcontainers::{
 use tokio::time::{Duration, sleep};
 
 use crate::{
-    container::{start_with_port_retry, with_loopback_port},
+    container::{FixtureContainer, start_with_port_retry, with_loopback_port},
     database_name::once_resolved,
 };
 
@@ -110,7 +110,7 @@ impl DatabaseConfig {
 
 #[derive(Debug)]
 pub struct OpenBaoContainer {
-    container: ContainerAsync<GenericImage>,
+    container: FixtureContainer,
     container_name: String,
     base_url: String,
     root_token: String,

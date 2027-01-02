@@ -10,11 +10,16 @@
 //! container or the test, so that one failure is retried: each attempt gets a fresh
 //! container name (a failed start can leave the name taken) and the half-created
 //! container is removed on a best-effort basis. Every other start error fails at once.
+//!
+//! A started container is a [`FixtureContainer`], which removes it when it is dropped, at the same
+//! time as those of other tests.
 
 use anyhow::{Error, Result};
 use std::{
     future::Future,
+    ops::Deref,
     process::{Command, Stdio},
+    thread,
 };
 use testcontainers::{
     ContainerAsync, ContainerRequest, GenericImage, ImageExt,
@@ -31,6 +36,65 @@ const PORT_RACE_ATTEMPTS: u32 = 5;
 
 /// Attempts, 250ms apart, to read a started container's published port metadata.
 const PORT_LOOKUP_ATTEMPTS: u32 = 40;
+
+/// A started container that is removed when this value is dropped, as testcontainers does it.
+///
+/// For a test with a current-thread runtime, which is what `#[tokio::test]` gives it, testcontainers
+/// hands the removal to one worker of the process and waits. All tests of a binary then queue for that
+/// worker, however many run at once. A removal on a thread of its own does not wait for the others.
+#[derive(Debug)]
+pub(crate) struct FixtureContainer(Option<ContainerAsync<GenericImage>>);
+
+impl FixtureContainer {
+    /// Removes the container and reports a failure, which a drop cannot do.
+    ///
+    /// # Errors
+    /// Returns an error when the engine cannot remove the container.
+    pub(crate) async fn rm(mut self) -> testcontainers::core::error::Result<()> {
+        match self.0.take() {
+            Some(container) => container.rm().await,
+            None => Ok(()),
+        }
+    }
+}
+
+impl Deref for FixtureContainer {
+    type Target = ContainerAsync<GenericImage>;
+
+    fn deref(&self) -> &Self::Target {
+        match &self.0 {
+            Some(container) => container,
+            None => unreachable!("only `rm` and `drop` take the container, and both consume it"),
+        }
+    }
+}
+
+impl Drop for FixtureContainer {
+    /// Returns once the container is gone, so that no test leaves work behind.
+    fn drop(&mut self) {
+        let Some(container) = self.0.take() else {
+            return;
+        };
+        // Without a runtime of its own the container goes the way testcontainers chose.
+        let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
+        thread::scope(|scope| {
+            let removal = scope.spawn(move || {
+                // testcontainers looks at the runtime it is dropped in.
+                let entered = runtime.enter();
+                drop(container);
+                drop(entered);
+            });
+            // A panic here would hide why a test failed: the value may be dropped by its unwinding.
+            removal.join().ok();
+        });
+    }
+}
 
 /// Publishes an automatically allocated IPv4 loopback port explicitly.
 /// Podman 4.x reports an empty `HostIp` for publish-all mappings, which testcontainers
@@ -103,7 +167,7 @@ pub(crate) async fn start_with_port_retry<F>(
     what: &str,
     prefix: &str,
     build: F,
-) -> Result<(ContainerAsync<GenericImage>, String)>
+) -> Result<(FixtureContainer, String)>
 where
     F: Fn(&str) -> ContainerRequest<GenericImage>,
 {
@@ -121,7 +185,7 @@ where
     if let Some(attempt) = attempt {
         attempt.observe(&name, container.id()).await?;
     }
-    Ok((container, name))
+    Ok((FixtureContainer(Some(container)), name))
 }
 
 /// The retry loop behind `start_with_port_retry`, over any start function: each attempt
@@ -200,8 +264,10 @@ mod tests {
     #[test]
     fn loopback_port_is_resolvable_and_never_requests_publish_all() -> Result<()> {
         for network in ["bridge", "private-test-network"] {
+            let config = crate::postgres::PostgresConfig::new();
             let postgres = crate::postgres::fixture_request(
-                &crate::postgres::PostgresConfig::new(),
+                &config,
+                &config.upload()?,
                 "postgres-test",
                 network,
             );
@@ -213,6 +279,18 @@ mod tests {
             assert_loopback(&postgres, 5432)?;
             assert_loopback(&openbao, 8200)?;
         }
+        Ok(())
+    }
+
+    /// A current-thread runtime, as `#[tokio::test]` has one, must not return before the server is gone.
+    #[tokio::test]
+    async fn dropped_fixture_is_gone_when_the_drop_returns() -> Result<()> {
+        let postgres = crate::postgres::PostgresContainer::start("bridge").await?;
+        postgres.wait_until_ready().await?;
+        let address = ("127.0.0.1", postgres.host_port());
+        drop(tokio::net::TcpStream::connect(address).await?);
+        drop(postgres);
+        assert!(tokio::net::TcpStream::connect(address).await.is_err());
         Ok(())
     }
 

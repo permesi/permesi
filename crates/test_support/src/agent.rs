@@ -19,7 +19,7 @@ mod auth;
 
 use crate::{
     TestNetwork,
-    container::{resolve_host_port, start_with_port_retry, with_loopback_port},
+    container::{FixtureContainer, resolve_host_port, start_with_port_retry, with_loopback_port},
     openbao::{DatabaseConfig, OpenBaoConfig, OpenBaoContainer},
     postgres::PostgresContainer,
 };
@@ -38,7 +38,7 @@ use std::{
     },
 };
 use testcontainers::{
-    ContainerAsync, GenericImage, ImageExt,
+    GenericImage, ImageExt,
     core::{Host, IntoContainerPort},
 };
 use tokio::{
@@ -148,7 +148,7 @@ impl Running {
 /// `PostgreSQL`, OpenBao, and one Agent for one service.
 pub struct LeaseFixture {
     service: Service,
-    agent: Option<ContainerAsync<GenericImage>>,
+    agent: Option<FixtureContainer>,
     /// What this Agent's login depends on.
     auth: auth::Provisioned,
     agent_files: Vec<(String, Vec<u8>)>,

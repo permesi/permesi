@@ -94,6 +94,29 @@ uuid = { version = "1.30", features = ["v1", "v4", "v7", "serde"] }
 built = "0.9"
 git2 = { version = "0.22", default-features = false }
 
+# Password hashing is slow by design, and without optimization it takes most of the processor time of
+# the tests. Debug information and the checks of a debug build stay.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[profile.dev.package.primefield]
+opt-level = 3
+
+[profile.dev.package.primeorder]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
 [profile.release]
 lto = "fat"
 codegen-units = 1

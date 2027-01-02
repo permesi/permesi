@@ -24,7 +24,10 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::container::{start_with_port_retry, with_loopback_port};
+use crate::{
+    container::{FixtureContainer, start_with_port_retry, with_loopback_port},
+    upload::Upload,
+};
 
 const POSTGRES_PORT: u16 = 5432;
 const STARTUP_SLOTS: usize = 4;
@@ -163,11 +166,24 @@ impl PostgresConfig {
         }
     }
 
-    /// Copies more files into the container, given by absolute path and content.
+    /// Copies more files into the container, given by path and content. Each is in a directory
+    /// directly below `/tmp`.
     #[must_use]
     pub fn with_files(mut self, files: Vec<(String, String)>) -> Self {
         self.files = files;
         self
+    }
+
+    /// The SQL files of this version and those of [`Self::with_files`].
+    pub(crate) fn upload(&self) -> Result<Upload> {
+        let scripts = SCRIPTS.map(|(name, sql)| (format!("/tmp/permesi-bootstrap/{name}"), sql));
+        let more = self.files.iter();
+        Upload::new(
+            scripts
+                .iter()
+                .map(|(path, sql)| (path.as_str(), *sql))
+                .chain(more.map(|(path, content)| (path.as_str(), content.as_str()))),
+        )
     }
 
     /// Preloads PostgreSQL's statement counters for workload fixtures that measure executed SQL.
@@ -203,7 +219,7 @@ impl Default for PostgresConfig {
 }
 
 pub struct PostgresContainer {
-    container: ContainerAsync<GenericImage>,
+    container: FixtureContainer,
     host_port: u16,
     container_name: String,
     config: PostgresConfig,
@@ -387,11 +403,13 @@ impl PostgresContainer {
             .acquire_owned()
             .await
             .context("Postgres fixture startup limit closed")?;
+        let files = config.upload()?;
         let (container, container_name) =
             start_with_port_retry("Postgres", "postgres", |container_name| {
-                fixture_request(&config, container_name, network)
+                fixture_request(&config, &files, container_name, network)
             })
             .await?;
+        drop(files);
 
         let mut host_port = None;
         let mut last_error = None;
@@ -548,7 +566,7 @@ impl PostgresContainer {
                 }
                 anyhow::bail!("Postgres did not become ready within 30 seconds ({failure})");
             }
-            sleep(Duration::from_millis(250)).await;
+            sleep(Duration::from_millis(50)).await;
         }
     }
 }
@@ -638,6 +656,7 @@ const SCRIPTS: [(&str, &str); 21] = [
 /// Builds the exact request used by the live fixture, including loopback publication.
 pub(crate) fn fixture_request(
     config: &PostgresConfig,
+    files: &Upload,
     container_name: &str,
     network: &str,
 ) -> ContainerRequest<GenericImage> {
@@ -649,30 +668,22 @@ pub(crate) fn fixture_request(
         .with_env_var("POSTGRES_USER", &config.user)
         .with_env_var("POSTGRES_PASSWORD", &config.password)
         // The image only appends its host rule; initdb's loopback rules come first.
-        .with_env_var("POSTGRES_INITDB_ARGS", "--auth-host=scram-sha-256")
+        .with_env_var(
+            "POSTGRES_INITDB_ARGS",
+            "--auth-host=scram-sha-256 --no-sync",
+        )
         .with_env_var("POSTGRES_HOST_AUTH_METHOD", "scram-sha-256")
         .with_env_var("POSTGRES_DB", &config.db_name)
         .with_container_name(container_name);
-    let image = if config.statement_stats {
-        image.with_cmd([
-            "postgres",
-            "-c",
-            "shared_preload_libraries=pg_stat_statements",
-        ])
-    } else {
-        image
-    };
+    // No fixture outlives the machine, so nothing has to reach its disk. A stop or a crash of the
+    // server alone loses nothing.
+    let mut command = vec!["postgres", "-c", "fsync=off"];
+    if config.statement_stats {
+        command.extend(["-c", "shared_preload_libraries=pg_stat_statements"]);
+    }
+    let image = image.with_cmd(command);
     // Transfer files through the image archive API, never through a size-limited exec argument.
-    let image = SCRIPTS.into_iter().fold(image, |req, (name, sql)| {
-        req.with_copy_to(
-            format!("/tmp/permesi-bootstrap/{name}"),
-            sql.as_bytes().to_vec(),
-        )
-    });
-    let image = config.files.iter().fold(image, |req, (path, content)| {
-        req.with_copy_to(path.clone(), content.as_bytes().to_vec())
-    });
-    let image = with_loopback_port(image, POSTGRES_PORT);
+    let image = with_loopback_port(files.attach(image), POSTGRES_PORT);
     if network != "bridge" && network != "default" {
         image.with_network(network)
     } else {

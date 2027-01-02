@@ -18,11 +18,13 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::ops::Deref;
-use testcontainers::{ContainerAsync, ContainerRequest, GenericImage, ImageExt};
+use testcontainers::{ContainerRequest, GenericImage, ImageExt};
 use tokio::time::{Duration, Instant, sleep};
 use uuid::Uuid;
 
-use crate::container::{resolve_host_port, start_with_port_retry, with_loopback_ports};
+use crate::container::{
+    FixtureContainer, resolve_host_port, start_with_port_retry, with_loopback_ports,
+};
 
 const IMAGE: &str = "docker.io/axllent/mailpit";
 const TAG: &str = "v1.35.1";
@@ -99,7 +101,7 @@ struct SearchResponse {
 /// An owned Mailpit container reachable only on host loopback.
 #[derive(Debug)]
 pub struct MailpitContainer {
-    container: ContainerAsync<GenericImage>,
+    container: FixtureContainer,
     smtp_port: u16,
     capture: MailpitCapture,
 }

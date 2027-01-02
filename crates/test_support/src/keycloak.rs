@@ -4,12 +4,14 @@
 //! a certificate of an authority made for this one container. It is reachable on the loopback
 //! address of this machine only, under any name that the test chose.
 
-use crate::container::{resolve_host_port, start_with_port_retry, with_loopback_port};
+use crate::container::{
+    FixtureContainer, resolve_host_port, start_with_port_retry, with_loopback_port,
+};
 use anyhow::{Context, Result, bail};
 use reqwest::{Method, StatusCode, Url, header};
 use serde_json::Value;
 use std::net::{Ipv4Addr, SocketAddr};
-use testcontainers::{ContainerAsync, GenericImage, ImageExt};
+use testcontainers::{GenericImage, ImageExt};
 use tokio::time::{Duration, Instant, sleep};
 use uuid::Uuid;
 
@@ -21,7 +23,7 @@ const START_LIMIT: Duration = Duration::from_mins(2);
 
 #[derive(Debug)]
 pub struct KeycloakContainer {
-    _container: ContainerAsync<GenericImage>,
+    _container: FixtureContainer,
     origin: String,
     address: SocketAddr,
     authority: Vec<u8>,

@@ -15,6 +15,7 @@ pub mod relay;
 pub mod runtime;
 pub mod rustfs;
 pub mod sql;
+mod upload;
 
 use std::ffi::OsString;
 use uuid::Uuid;

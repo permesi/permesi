@@ -8,7 +8,7 @@
 
 use crate::{
     TestNetwork,
-    container::{resolve_host_port, start_with_port_retry},
+    container::{FixtureContainer, resolve_host_port, start_with_port_retry},
     postgres::{PostgresConfig, PostgresContainer, fixture_request},
 };
 use anyhow::{Context, Result, ensure};
@@ -46,7 +46,7 @@ chown postgres "$PGDATA/standby.signal""#;
 /// The two servers and the address in front of them.
 pub struct PostgresPair {
     first: PostgresContainer,
-    second: ContainerAsync<GenericImage>,
+    second: FixtureContainer,
     second_name: String,
     second_port: u16,
     address: Address,
@@ -84,8 +84,9 @@ impl PostgresPair {
         .await?;
         let config = PostgresConfig::new();
         let primary = conninfo(&first, first.container_name());
+        let files = config.upload()?;
         let (second, second_name) = start_with_port_retry("Postgres", "postgres", |name| {
-            fixture_request(&config, name, network.name())
+            fixture_request(&config, &files, name, network.name())
                 .with_ready_conditions(vec![WaitFor::message_on_either_std(
                     "ready to accept read-only connections",
                 )])
