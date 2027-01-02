@@ -689,13 +689,21 @@ fn map_published_profile_row(
 }
 
 /// Computes a representation-bound `ETag` from version and rendered public data so
-/// edits to `users.display_name` always invalidate JSON and vCard caches.
-fn profile_etag(kind: char, profile: &PublishedProfile) -> String {
+/// edits to `users.display_name` always invalidate JSON and vCard caches. Data that cannot be
+/// written has no tag: one for nothing would keep an old answer in a cache.
+fn profile_etag(
+    kind: char,
+    profile_version: i64,
+    data: &impl serde::Serialize,
+) -> Result<String, StatusCode> {
     use sha2::{Digest as _, Sha256};
-    let payload = serde_json::to_vec(&profile.dto).unwrap_or_default();
+    let payload = serde_json::to_vec(data).map_err(|err| {
+        error!("Failed to write public profile data: {err}");
+        StatusCode::SERVICE_UNAVAILABLE
+    })?;
     let digest = Sha256::digest(&payload);
     let short_hash = hex::encode(digest.get(..8).unwrap_or(&[]));
-    format!("W/\"{kind}-{}-{short_hash}\"", profile.profile_version)
+    Ok(format!("W/\"{kind}-{profile_version}-{short_hash}\""))
 }
 
 fn serve_profile_json(
@@ -710,7 +718,10 @@ fn serve_profile_json(
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
-    let etag = profile_etag('p', &profile);
+    let etag = match profile_etag('p', profile.profile_version, &profile.dto) {
+        Ok(etag) => etag,
+        Err(status) => return status.into_response(),
+    };
     if if_none_match_hit(headers, &etag) {
         return not_modified_profile(&etag);
     }
@@ -731,7 +742,10 @@ fn serve_profile_vcard(
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
-    let etag = profile_etag('v', &profile);
+    let etag = match profile_etag('v', profile.profile_version, &profile.dto) {
+        Ok(etag) => etag,
+        Err(status) => return status.into_response(),
+    };
     if if_none_match_hit(headers, &etag) {
         return not_modified_profile(&etag);
     }
@@ -809,6 +823,21 @@ pub(super) fn if_none_match_hit(headers: &HeaderMap, etag: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_etag_is_refused_for_data_that_cannot_be_written() {
+        struct Unwritable;
+        impl serde::Serialize for Unwritable {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("unwritable"))
+            }
+        }
+        assert_eq!(
+            profile_etag('p', 1, &Unwritable),
+            Err(StatusCode::SERVICE_UNAVAILABLE)
+        );
+        assert!(profile_etag('p', 1, &"data").is_ok());
+    }
 
     #[test]
     fn profile_lookup_never_takes_a_username_for_a_public_id() {
