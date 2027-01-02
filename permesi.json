@@ -11,7 +11,7 @@
       "name": "BSD-3-Clause",
       "identifier": "BSD-3-Clause"
     },
-    "version": "0.7.7"
+    "version": "0.7.8"
   },
   "paths": {
     "/.well-known/jwks.json": {
@@ -403,14 +403,6 @@
             }
           },
           {
-            "name": "claims",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
             "name": "resource",
             "in": "query",
             "required": false,
@@ -469,16 +461,16 @@
                 "schema": {
                   "type": "string"
                 },
-                "description": "Exact registered redirect with code/state or protocol error, or configured login"
+                "description": "Exact registered redirect with code/state or protocol error, or configured login. A refused parameter is named in error_description, never its value"
               }
             }
           },
           "400": {
-            "description": "Invalid request without a trusted redirect",
+            "description": "Page that explains an invalid request without a trusted redirect",
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
+                  "type": "string"
                 }
               }
             }
@@ -528,12 +520,15 @@
             "description": "Validated redirect with code or access_denied"
           },
           "400": {
-            "description": "Invalid consent form or binding",
+            "description": "Invalid consent form, or a page that explains an expired or mismatched request",
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
+                  "type": "string"
                 }
+              },
+              "application/json": {
+                "schema": {}
               }
             }
           },
@@ -599,11 +594,11 @@
             "description": "Client or login redirect"
           },
           "400": {
-            "description": "Invalid, expired or browser-mismatched request",
+            "description": "Page that explains an invalid, expired or browser-mismatched request",
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
+                  "type": "string"
                 }
               }
             }
@@ -841,7 +836,7 @@
             "description": "The token no longer counts, or this client never had it"
           },
           "400": {
-            "description": "Malformed request or an ID token, which cannot be revoked",
+            "description": "Malformed request, or an ID token or the token of a machine, which cannot be revoked here",
             "content": {
               "application/json": {
                 "schema": {
@@ -888,10 +883,10 @@
         "tags": [
           "oauth"
         ],
-        "summary": "Exchanges S256 codes or single-use refresh tokens; failures before commit roll back the owned transaction.",
+        "summary": "Exchanges S256 codes or single-use refresh tokens, and gives machines tokens for themselves; failures\nbefore commit roll back the owned transaction.",
         "operationId": "token",
         "requestBody": {
-          "description": "grant_type=authorization_code with code, redirect_uri, code_verifier; or grant_type=refresh_token with refresh_token and optional narrowing scope. Public clients supply client_id; confidential clients use HTTP Basic",
+          "description": "grant_type=authorization_code with code, redirect_uri, code_verifier; or grant_type=refresh_token with refresh_token and optional narrowing scope; or grant_type=client_credentials with scope, for machines. Public clients supply client_id; confidential clients and machines use HTTP Basic",
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
@@ -903,7 +898,7 @@
         },
         "responses": {
           "200": {
-            "description": "Committed RS256 access token, optional initial OIDC ID token and rotating refresh token after explicit offline consent",
+            "description": "Committed RS256 access token, optional initial OIDC ID token and rotating refresh token after explicit offline consent. A machine gets only the access token",
             "content": {
               "application/json": {
                 "schema": {
@@ -933,7 +928,7 @@
             }
           },
           "429": {
-            "description": "Shared token exchange budget exhausted",
+            "description": "A shared budget is used up; Retry-After has the seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -3400,6 +3395,16 @@
               }
             }
           },
+          "409": {
+            "description": "`scopes_changed`: the client has other scopes than `expected_scopes` says.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "415": {
             "description": "JSON content type required.",
             "content": {
@@ -4046,6 +4051,908 @@
           },
           "404": {
             "description": "Application not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/applications/{app_id}/machines": {
+      "get": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "Lists the machines of an application, stopped ones included unless `state` leaves them out.",
+        "operationId": "list_machines",
+        "parameters": [
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "Application UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next_cursor` of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Part of the name, or the whole ID of a machine or of one of its secrets. A secret itself is refused.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Only machines that are active or stopped. All without it.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Which machines a list has.",
+              "enum": [
+                "active",
+                "stopped"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Up to 50 machines, newest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_MachineResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor, search or state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Enabled platform operator required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Application not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "Adds a machine with its first secret.",
+        "operationId": "create_machine",
+        "parameters": [
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "Application UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMachineRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Machine created. Its secret is shown only here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedMachineResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid name, or a scope that the application does not define.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session, or `reauthentication_required`: the sign-in is too old.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Enabled platform operator and trusted origin required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Application not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A machine with this name exists, `machine_limit`: the application has as many machines as this installation allows, or `scope_shared_with_people`: a client has one of the added scopes too and `shared_with_people` is not set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "JSON content type required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "JSON payload deserialization failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The deadline passed; look before repeating.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/applications/{app_id}/machines/{machine_id}": {
+      "get": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "Reads one machine, also while it is stopped.",
+        "operationId": "get_machine",
+        "parameters": [
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "Application UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "machine_id",
+            "in": "path",
+            "description": "Machine UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The machine, its secrets without their text, and where they were used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachineDetailResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Enabled platform operator required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Application or machine not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "Deletes a machine for good.",
+        "operationId": "delete_machine",
+        "parameters": [
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "Application UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "machine_id",
+            "in": "path",
+            "description": "Machine UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Machine deleted and its secrets ended."
+          },
+          "401": {
+            "description": "Missing or invalid full session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Enabled platform operator required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Application or machine not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The deadline passed; look before repeating.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "Renames, stops or starts a machine. Stopping ends all its secrets and may be urgent, so it\nworks without a recent sign-in.",
+        "operationId": "patch_machine",
+        "parameters": [
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "Application UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "machine_id",
+            "in": "path",
+            "description": "Machine UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchMachineRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The changed machine.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachineResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid name, or nothing to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session, or `reauthentication_required` for `disabled: false`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Enabled platform operator required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Application or machine not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A machine with this name exists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "JSON content type required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "JSON payload deserialization failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The deadline passed; look before repeating.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/applications/{app_id}/machines/{machine_id}/scopes": {
+      "put": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "Replaces the scopes of a machine. Tokens with a scope that is taken away stop counting.",
+        "operationId": "replace_machine_scopes",
+        "parameters": [
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "Application UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "machine_id",
+            "in": "path",
+            "description": "Machine UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MachineScopesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The machine with its new scopes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachineResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A scope that the application does not define.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session, or `reauthentication_required` when a scope is added.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Enabled platform operator required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Application or machine not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`scopes_changed`: the machine has other scopes than `expected_scopes` says, or `scope_shared_with_people`: a client has one of the added scopes too and `shared_with_people` is not set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "JSON content type required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "JSON payload deserialization failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The deadline passed; look before repeating.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/applications/{app_id}/machines/{machine_id}/secrets": {
+      "post": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "Makes a new secret. The present one stays valid for a while, a day by default.",
+        "operationId": "create_machine_secret",
+        "parameters": [
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "Application UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "machine_id",
+            "in": "path",
+            "description": "Machine UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMachineSecretRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new secret, shown only here, and the end of the one before.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedMachineSecretResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`keep_old_seconds` out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid full session, or `reauthentication_required`: the sign-in is too old.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Enabled platform operator and trusted origin required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Application or machine not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`secret_changed`, `two_valid_secrets` or `machine_stopped`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "JSON content type required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "JSON payload deserialization failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many secrets requested.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The deadline passed; look before repeating.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/applications/{app_id}/machines/{machine_id}/secrets/{secret_id}": {
+      "delete": {
+        "tags": [
+          "machines"
+        ],
+        "summary": "Ends a secret at once. Repeating it changes nothing.",
+        "operationId": "end_machine_secret",
+        "parameters": [
+          {
+            "name": "app_id",
+            "in": "path",
+            "description": "Application UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "machine_id",
+            "in": "path",
+            "description": "Machine UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "secret_id",
+            "in": "path",
+            "description": "Secret UUID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The secret and the tokens made with it no longer count."
+          },
+          "401": {
+            "description": "Missing or invalid full session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Enabled platform operator and trusted origin required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Application, machine or secret not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many changes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The deadline passed; look before repeating.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14041,11 +14948,19 @@
           "scopes"
         ],
         "properties": {
+          "expected_scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The scopes that the client has now. Leave it out only when it has none."
+          },
           "scopes": {
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "The whole list; what is missing here is taken away."
           }
         },
         "additionalProperties": false
@@ -14216,6 +15131,55 @@
         },
         "additionalProperties": false
       },
+      "CreateMachineRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "scopes"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Scopes that this application defines. `openid` and the other protocol scopes are refused."
+          },
+          "shared_with_people": {
+            "type": "boolean",
+            "description": "Confirms scopes that a client of the application has too, so that people can get them."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateMachineSecretRequest": {
+        "type": "object",
+        "properties": {
+          "expected_current": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ID of the secret without an end. Leave it out only when the machine has none."
+          },
+          "keep_old_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How long the present secret stays valid; a day if left out.",
+            "maximum": 604800,
+            "minimum": 900
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateScopeRequest": {
         "type": "object",
         "required": [
@@ -14263,6 +15227,21 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "CreatedMachineResponse": {
+        "type": "object",
+        "required": [
+          "machine",
+          "credential"
+        ],
+        "properties": {
+          "credential": {
+            "$ref": "#/components/schemas/IssuedMachineSecretResponse"
+          },
+          "machine": {
+            "$ref": "#/components/schemas/MachineResponse"
           }
         }
       },
@@ -14617,7 +15596,7 @@
       },
       "ErrorEnvelope": {
         "type": "object",
-        "description": "Body of every error response.",
+        "description": "Body of every error response that is not a page for a person in a browser.",
         "required": [
           "error"
         ],
@@ -14863,14 +15842,14 @@
                   },
                   "principal_kind": {
                     "type": "string",
-                    "description": "Who acts. Only `user` today."
+                    "description": "Who acts: `user` or `machine`."
                   },
                   "scope": {
                     "type": "string"
                   },
                   "sub": {
                     "type": "string",
-                    "format": "uuid"
+                    "description": "The ID of a person, or `machine_` and the ID of a machine."
                   },
                   "token_type": {
                     "type": "string"
@@ -14895,6 +15874,33 @@
           }
         ],
         "description": "The answer about one token. Everything but `active` is present only for a token that counts."
+      },
+      "IssuedMachineSecretResponse": {
+        "type": "object",
+        "description": "The only answer with the secret itself.",
+        "required": [
+          "credential",
+          "client_secret"
+        ],
+        "properties": {
+          "client_secret": {
+            "type": "string"
+          },
+          "credential": {
+            "$ref": "#/components/schemas/MachineSecretResponse"
+          },
+          "previous": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MachineSecretResponse",
+                "description": "The secret it takes the place of, with its end."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       },
       "IssuedSecretResponse": {
         "type": "object",
@@ -15082,6 +16088,142 @@
           },
           "backchannel_logout_supported": {
             "type": "boolean"
+          }
+        }
+      },
+      "MachineDetailResponse": {
+        "type": "object",
+        "required": [
+          "machine",
+          "secrets",
+          "seen_from"
+        ],
+        "properties": {
+          "machine": {
+            "$ref": "#/components/schemas/MachineResponse"
+          },
+          "secrets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MachineSecretResponse"
+            },
+            "description": "At most the latest 50, valid ones first."
+          },
+          "seen_from": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SeenFromResponse"
+            },
+            "description": "The 50 networks that were seen last, within 30 days."
+          }
+        }
+      },
+      "MachineResponse": {
+        "type": "object",
+        "description": "A program that gets tokens for itself.",
+        "required": [
+          "id",
+          "name",
+          "scopes",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "disabled_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "description": "Also the `client_id` for `/token`."
+          },
+          "last_used_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The last token within 30 days."
+          },
+          "name": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        }
+      },
+      "MachineScopesRequest": {
+        "type": "object",
+        "required": [
+          "scopes"
+        ],
+        "properties": {
+          "expected_scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The scopes that the machine has now. Leave it out only when it has none."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The whole list; what is missing here is taken away."
+          },
+          "shared_with_people": {
+            "type": "boolean",
+            "description": "Confirms added scopes that a client of the application has too, so that people can get them."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MachineSecretResponse": {
+        "type": "object",
+        "description": "What is known about a secret of a machine, never the secret or its hash.",
+        "required": [
+          "id",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it stops working because a newer one took its place."
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The last token within 30 days."
+          },
+          "revoked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it was ended by hand or by stopping the machine."
           }
         }
       },
@@ -16407,6 +17549,70 @@
           }
         }
       },
+      "Page_MachineResponse": {
+        "type": "object",
+        "description": "One page of a collection, newest first.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A program that gets tokens for itself.",
+              "required": [
+                "id",
+                "name",
+                "scopes",
+                "created_at",
+                "updated_at"
+              ],
+              "properties": {
+                "created_at": {
+                  "type": "string"
+                },
+                "disabled_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "description": "Also the `client_id` for `/token`."
+                },
+                "last_used_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The last token within 30 days."
+                },
+                "name": {
+                  "type": "string"
+                },
+                "scopes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "updated_at": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send back as `after` for the next page; absent on the last one."
+          }
+        }
+      },
       "Page_SessionSummary": {
         "type": "object",
         "description": "One page of a collection, newest first.",
@@ -16701,6 +17907,25 @@
               "boolean",
               "null"
             ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "PatchMachineRequest": {
+        "type": "object",
+        "properties": {
+          "disabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` stops the machine and ends all its secrets. After `false` it needs a new secret."
           },
           "name": {
             "type": [
@@ -17731,7 +18956,9 @@
           "description",
           "kind",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "used_by_clients",
+          "used_by_machines"
         ],
         "properties": {
           "application_id": {
@@ -17756,6 +18983,14 @@
           },
           "updated_at": {
             "type": "string"
+          },
+          "used_by_clients": {
+            "type": "boolean",
+            "description": "A client of the application has it, so people can get it."
+          },
+          "used_by_machines": {
+            "type": "boolean",
+            "description": "A machine of the application has it."
           }
         }
       },
@@ -17803,6 +19038,39 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "SeenFromResponse": {
+        "type": "object",
+        "description": "A network that used a secret.",
+        "required": [
+          "secret_id",
+          "first_seen",
+          "last_seen",
+          "times"
+        ],
+        "properties": {
+          "first_seen": {
+            "type": "string"
+          },
+          "last_seen": {
+            "type": "string"
+          },
+          "network": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An IPv4 address or the /64 network of an IPv6 address; `null` if it was not known."
+          },
+          "secret_id": {
+            "type": "string"
+          },
+          "times": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Tokens issued to this network with this secret."
           }
         }
       },
@@ -18823,6 +20091,10 @@
     },
     {
       "name": "oauth-clients"
+    },
+    {
+      "name": "machines",
+      "description": "Programs that get tokens for themselves"
     },
     {
       "name": "oauth-scopes"
