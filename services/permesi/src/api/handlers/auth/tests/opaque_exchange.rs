@@ -203,7 +203,10 @@ struct Fixture {
 
 const EMAIL: &str = "opaque-shared@test.example";
 
-/// A replica with the usual deadline of one second, for the tests about that deadline.
+/// The usual deadline, for the tests about it.
+const DEADLINE: Duration = Duration::from_secs(1);
+
+/// A replica with [`DEADLINE`].
 fn bounded_replica(f: &Fixture) -> Router {
     opaque_router(
         Arc::new(AuthState::new(
@@ -234,13 +237,14 @@ async fn finish_under_lock(
     } else {
         "/v1/auth/opaque/login/finish"
     };
-    let result = tokio::time::timeout(
-        Duration::from_secs(5),
+    let result = test_support::deadline::lock_wait_ends_at(
+        &f.db.pool,
+        DEADLINE,
         post(&bounded_replica(f), path, proof.payload(), &f.zero, cookie),
     )
     .await;
     blocker.rollback().await?;
-    result.context("OPAQUE finish remained blocked beyond the configured deadline")?
+    result?
 }
 
 /// A stalled writer cannot monopolize every replica's start connections indefinitely.
@@ -257,8 +261,9 @@ async fn opaque_exchange_capacity_lock_wait_is_bounded() -> Result<()> {
         &mut rand::rngs::StdRng::try_from_rng(&mut rand::rngs::SysRng)?,
         &f.password,
     )?;
-    let result = tokio::time::timeout(
-        Duration::from_secs(5),
+    let result = test_support::deadline::lock_wait_ends_at(
+        &f.db.pool,
+        DEADLINE,
         post(
             &bounded_replica(&f),
             "/v1/auth/opaque/login/start",
@@ -269,8 +274,7 @@ async fn opaque_exchange_capacity_lock_wait_is_bounded() -> Result<()> {
     )
     .await;
     blocker.rollback().await?;
-    let response =
-        result.context("OPAQUE start remained blocked beyond the configured deadline")??;
+    let response = result??;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(!response.headers().contains_key(SET_COOKIE));
     assert_eq!(

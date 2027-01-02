@@ -1165,7 +1165,12 @@ async fn oauth_credentials_authentication_saturation_and_statement_timeout_fail_
             .await,
         Err(CredentialError::Unavailable)
     ));
-    // The helper's configured statement deadline stays local to the caller transaction.
+    // The helper's configured statement deadline stays local to the caller transaction. PostgreSQL
+    // says which one it is, since the time until the error also depends on the machine.
+    let deadline: String = sqlx::query_scalar("SELECT current_setting('statement_timeout')")
+        .fetch_one(&mut *tx)
+        .await?;
+    assert_eq!(deadline, "1s");
     let error = timeout(
         Duration::from_secs(5),
         sqlx::query("SELECT pg_sleep(60)").execute(&mut *tx),

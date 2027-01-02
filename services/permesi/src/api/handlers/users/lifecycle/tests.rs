@@ -558,8 +558,9 @@ async fn lifecycle_unknown_target_and_bounded_wait_leave_protected_state_unchang
         .bind(f.target)
         .execute(&mut *blocker)
         .await?;
-    let response = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
+    let response = test_support::deadline::lock_wait_ends_at(
+        &f.admin,
+        std::time::Duration::from_secs(1),
         f.call(f.target, "suspend", &f.cookie),
     )
     .await??;
