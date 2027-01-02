@@ -230,7 +230,7 @@ async fn finish_under_lock(
     f: &Fixture,
     proof: &Proof,
     cookie: Option<&str>,
-    blocker: sqlx::Transaction<'_, sqlx::Postgres>,
+    mut blocker: sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<Response> {
     let path = if cookie.is_some() {
         "/v1/auth/opaque/reauth/finish"
@@ -239,6 +239,7 @@ async fn finish_under_lock(
     };
     let result = test_support::deadline::lock_wait_ends_at(
         &f.db.pool,
+        &mut blocker,
         DEADLINE,
         post(&bounded_replica(f), path, proof.payload(), &f.zero, cookie),
     )
@@ -263,6 +264,7 @@ async fn opaque_exchange_capacity_lock_wait_is_bounded() -> Result<()> {
     )?;
     let result = test_support::deadline::lock_wait_ends_at(
         &f.db.pool,
+        &mut blocker,
         DEADLINE,
         post(
             &bounded_replica(&f),
