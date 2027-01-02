@@ -88,7 +88,7 @@ pub(super) const COLUMNS: &str = "p.provider,p.client_id,p.client_secret,p.addre
 
 impl FromRow<'_, PgRow> for Stored {
     fn from_row(row: &PgRow) -> Result<Self, sqlx::Error> {
-        let provider = Provider::stored(row.try_get("provider")?)
+        let provider = Provider::find(row.try_get("provider")?)
             .ok_or_else(|| sqlx::Error::Decode("unknown provider".into()))?;
         Ok(Self {
             provider,
@@ -208,15 +208,14 @@ impl Stored {
         }
     }
 
-    /// Authorizes using it for signing in or connecting: an operator turned it on, and this version
-    /// lets people use this kind of provider.
+    /// Authorizes using it for signing in or connecting: an operator turned it on.
     pub(super) fn usable(&self) -> bool {
-        self.enabled && self.provider.open_to_people()
+        self.enabled
     }
 
     /// Reads a row, or nothing if this version doesn't know its provider.
     pub(super) fn of_row(row: &PgRow) -> Result<Option<Self>, sqlx::Error> {
-        if Provider::stored(row.try_get("provider")?).is_none() {
+        if Provider::find(row.try_get("provider")?).is_none() {
             return Ok(None);
         }
         Self::from_row(row).map(Some)
@@ -457,7 +456,7 @@ mod tests {
     #[test]
     fn context_of_a_stored_secret_never_changes() -> Result<()> {
         let google = Provider::find("google").context("Google")?;
-        let added = Provider::stored("oidc_ab").context("an ID")?;
+        let added = Provider::find("oidc_ab").context("an ID")?;
         let binding = |address| Binding::BuiltIn {
             client_id: "a|b",
             address,

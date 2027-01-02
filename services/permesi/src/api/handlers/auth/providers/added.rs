@@ -24,7 +24,7 @@ const TOKEN: &str = "/token.example.test/token";
 
 fn stored() -> Result<Stored> {
     Ok(Stored {
-        provider: Provider::stored("oidc_ab").context("an identifier")?,
+        provider: Provider::find("oidc_ab").context("an identifier")?,
         client_id: CLIENT_ID.into(),
         client_secret: "vault:v1:x".into(),
         address: Some(ISSUER.into()),

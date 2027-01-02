@@ -130,15 +130,9 @@ impl Provider {
         Description::all().iter().map(Self::from)
     }
 
-    /// The provider that a request names, if this version lets people use its kind. A built-in one, or
-    /// any well-formed identifier of an added server: its row says whether there is one.
+    /// The provider that a request or a stored row names. A built-in one, or any well-formed
+    /// identifier of an added server: its row says whether there is one.
     pub(crate) fn find(id: &str) -> Option<Self> {
-        Self::stored(id).filter(|provider| provider.open_to_people())
-    }
-
-    /// The provider of a stored row. Never use it for text from a request: it also reads added
-    /// servers while this version doesn't let people use them.
-    pub(crate) fn stored(id: &str) -> Option<Self> {
         let built_in = Self::all().find(|provider| provider.id() == id);
         built_in.or_else(|| CustomId::parse(id).map(|id| Self(Kind::Custom(id))))
     }
@@ -176,17 +170,6 @@ impl Provider {
             Kind::Known(description) => Some(description),
             Kind::Custom(_) => None,
         }
-    }
-
-    /// Whether this version lets people sign in with this kind of provider.
-    const fn open_to_people(self) -> bool {
-        self.known().is_some() || Self::added_ready()
-    }
-
-    /// Whether operators can add servers, and people sign in with them. The one switch for all of it:
-    /// without it every route, list and stored preference treats them as unknown, whatever is stored.
-    pub(crate) const fn added_ready() -> bool {
-        true
     }
 
     const fn method(self) -> super::activity::Method {

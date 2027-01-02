@@ -30,7 +30,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use service_utils::api_error::ApiError;
 use sqlx::PgPool;
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 use tracing::error;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -218,11 +218,7 @@ pub(crate) async fn list_provider_settings(
     let read = async {
         let mut connection = pool.acquire().await?;
         let stored = Stored::all(&mut *connection).await?;
-        let uses = if Provider::added_ready() {
-            servers::uses(&mut connection, None).await?
-        } else {
-            HashMap::new()
-        };
+        let uses = servers::uses(&mut connection, None).await?;
         Ok::<_, sqlx::Error>((stored, uses))
     };
     let (stored, mut uses) = match read.await {
@@ -238,12 +234,10 @@ pub(crate) async fn list_provider_settings(
             answer(providers, policy, (provider, description), own, None)
         })
         .collect();
-    if Provider::added_ready() {
-        list.extend(stored.iter().filter_map(|stored| {
-            let own = uses.remove(stored.provider.id()).unwrap_or_default();
-            added(providers, policy, stored, own)
-        }));
-    }
+    list.extend(stored.iter().filter_map(|stored| {
+        let own = uses.remove(stored.provider.id()).unwrap_or_default();
+        added(providers, policy, stored, own)
+    }));
     ([(CACHE_CONTROL, "no-store")], Json(list)).into_response()
 }
 

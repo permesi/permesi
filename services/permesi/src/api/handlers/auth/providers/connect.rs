@@ -89,7 +89,7 @@ pub(crate) async fn list_my_providers(
     };
     let time = |at: jiff_sqlx::Timestamp| at.to_jiff().to_string();
     // A connection refers to the registration of its provider, so every one of them is in it.
-    for stored in all.iter().filter(|stored| stored.provider.open_to_people()) {
+    for stored in &all {
         let Some(description) = stored.description() else {
             continue;
         };

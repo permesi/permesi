@@ -770,7 +770,7 @@ async fn added_server_secret_is_bound_to_where_it_goes() -> Result<()> {
     let lab = Lab::recent().await?;
     assert_eq!(lab.add(json!({})).await?.0, StatusCode::CREATED);
     let providers = lab.f.state.auth.providers().context("providers")?;
-    let provider = || Provider::stored("oidc_acme").context("an ID");
+    let provider = || Provider::find("oidc_acme").context("an ID");
     let opened = providers.test_unseal(lab.pool(), provider()?).await?;
     assert_eq!(opened, SECRET);
     for tampering in [

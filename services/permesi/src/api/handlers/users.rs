@@ -464,7 +464,7 @@ async fn fetch_user_detail(
         login_tracking_complete: row.get("login_tracking_complete"),
         came_with: row
             .get::<Option<&str>, _>("came_with")
-            .and_then(Provider::stored)
+            .and_then(Provider::find)
             .map(|provider| {
                 let entered = row.get::<Option<String>, _>("came_with_name");
                 entered.unwrap_or_else(|| provider.name().to_owned())

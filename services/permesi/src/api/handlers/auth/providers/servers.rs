@@ -496,16 +496,12 @@ async fn discover_again(
     }
 }
 
-/// The operator, and what is needed to talk to servers. Refuses everything while added servers are
-/// not ready.
+/// The operator, and what is needed to talk to servers.
 async fn begin<'a>(
     headers: &HeaderMap,
     pool: &PgPool,
     auth: &'a AuthState,
 ) -> Result<(Principal, &'a Providers), Response> {
-    if !Provider::added_ready() {
-        return Err(StatusCode::NOT_FOUND.into_response());
-    }
     let principal = admin::recent_operator(headers, pool).await?;
     let providers = auth
         .providers()
@@ -808,7 +804,7 @@ struct Checked<'a> {
 
 impl<'a> Checked<'a> {
     fn new(new: &'a NewProvider) -> Result<Self, Response> {
-        let provider = Provider::stored(&new.provider)
+        let provider = Provider::find(&new.provider)
             .filter(|provider| provider.known().is_none())
             .ok_or_else(|| {
                 wrong(

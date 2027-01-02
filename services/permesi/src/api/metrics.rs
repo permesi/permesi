@@ -116,11 +116,9 @@ impl<'a> Listener<'a> {
         for provider in Provider::all() {
             PROVIDER_FAILURES.expect([provider.label()]);
         }
-        if Provider::added_ready() {
-            PROVIDER_FAILURES.expect([ADDED_LABEL]);
-            for result in ["ok", "failed"] {
-                KEY_REFRESHES.expect([result]);
-            }
+        PROVIDER_FAILURES.expect([ADDED_LABEL]);
+        for result in ["ok", "failed"] {
+            KEY_REFRESHES.expect([result]);
         }
         let sampling = stop.child_token();
         tokio::join!(
