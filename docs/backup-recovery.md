@@ -33,6 +33,9 @@ bao operator raft snapshot save openbao.snap
 pg_restore --list permesi.dump >/dev/null && pg_restore --list genesis.dump >/dev/null
 ```
 
+If you use user images, copy their bucket right after the databases, with the tool of your storage provider, and keep the
+copy together with them.
+
 Dumps lose what happened since the last one. For a smaller gap, archive the PostgreSQL WAL with a
 tool such as pgBackRest, which copies the whole cluster and therefore also the roles.
 
@@ -47,6 +50,10 @@ databases and owners; those of a [second instance](second-instance.md) have its 
    - [On new servers](#on-new-servers), if the old ones are lost.
    - [In place](#in-place), to go back. Always choose this if another instance or program uses the same PostgreSQL or
      OpenBao: the roles and the OpenBao snapshot cover all of them and would take the others back too.
+
+   If you use user images, also copy back the files that are missing in the bucket, from the copy made with this database
+   backup. Permesi deletes the files of images that people replaced or deleted since, and the restored database names
+   them again. Files that are only in the bucket can stay: nothing shows them.
 3. End what the backup brings back although it was ended or used since: sign-ins, and links that work once, such as those
    in mails for a new password or to confirm an address. Mails with such a link that still wait are cancelled. Run only
    this script, **not an upgrade**. It works for every release since 0.7.0:

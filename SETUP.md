@@ -400,7 +400,8 @@ and start again what you paused.
 #### Going back
 
 Installing an older version without restoring is not supported. The databases, the programs, the web application
-and their settings go back together, and everything since the backup is lost. Follow
+and their settings go back together, with the copy of the image bucket if you use one, and everything since the backup is
+lost. Follow
 [the order of a restore](docs/backup-recovery.md#restoring) from its first step; it also says what stays in
 OpenBao and how to spare other instances on the same servers.
 
