@@ -23,6 +23,9 @@ jobs:
       cache: true
 
   coverage:
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/coverage.yml
     secrets: inherit
 

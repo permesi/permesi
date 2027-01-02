@@ -58,6 +58,7 @@ jobs:
           python3 scripts/test-prune-transit-versions.py
           python3 scripts/test-publish-console.py
           python3 scripts/test-email-qualification.py
+          python3 scripts/test-workspace-parts.py
           python3 .github/actions/ensure-musl-toolchain/test_runtime.py
           python3 .github/actions/ensure-container-runtime/test_runtime.py
 
@@ -467,9 +468,9 @@ jobs:
         env:
           PERMESI_TEST_REQUIRE_PODMAN: '1'
 
-      # The mail targets run inside the broad selector below too, so they need this checkout's own
-      # Genesis and scenario runner; without it they fail rather than skip. Each case creates and
-      # removes its own private journal, so nothing owned is left for the job to clean up.
+      # The mail targets need this checkout's own Genesis and scenario runner; without it they fail
+      # rather than skip. Each case creates and removes its own private journal, so nothing owned
+      # is left for the job to clean up.
       - name: Build same-candidate mail fixture prerequisites
         run: python3 scripts/email-qualification.py prepare --github-env
 
@@ -493,7 +494,12 @@ jobs:
         run: scripts/fetch-upgrade-releases
 
       - name: integration
-        run: cargo test --locked --workspace --test '*' --no-fail-fast
+        # Every integration target of the workspace except the three that the qualification above
+        # has just run, also with the default features.
+        run: |
+          targets="$(python3 scripts/workspace-parts.py select integration)"
+          # shellcheck disable=SC2086 # A list of arguments
+          cargo test --locked --workspace ${targets} --no-fail-fast
 
   db-schema:
     name: DB Schema

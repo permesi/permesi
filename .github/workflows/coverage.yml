@@ -11,23 +11,81 @@ permissions:
   contents: read
 
 jobs:
-  coverage:
-    name: Coverage
+  # A commit reaches `develop` after its `sandbox` run passed, and the report of that run says the
+  # same about it. Only a push to `sandbox` of this repository counts, which a pull request or a fork
+  # cannot make. Without such a report, or when anything here fails, all parts run.
+  reuse:
+    name: Find the report of this commit
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      run: ${{ steps.keep.outcome == 'success' && steps.find.outputs.run || '' }}
+    steps:
+      - name: Look for a successful sandbox run
+        id: find
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run="$(gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/workflows/build.yml/runs" \
+            -f branch=sandbox -f event=push -f status=success -f head_sha="${GITHUB_SHA}" |
+            jq -r --arg sha "${GITHUB_SHA}" --arg repository "${GITHUB_REPOSITORY}" '
+              [.workflow_runs[] | select(
+                .head_sha == $sha and .head_branch == "sandbox" and .event == "push" and
+                .conclusion == "success" and .path == ".github/workflows/build.yml" and
+                .repository.full_name == $repository and .head_repository.full_name == $repository
+              )][0].id // empty')"
+          [[ "${run}" =~ ^[0-9]+$ ]] || { echo "No successful sandbox run of ${GITHUB_SHA}."; exit 0; }
+          echo "run=${run}" >> "${GITHUB_OUTPUT}"
+      - name: Take its report
+        id: take
+        if: steps.find.outputs.run != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coverage-report
+          path: report
+          run-id: ${{ steps.find.outputs.run }}
+          github-token: ${{ github.token }}
+      - name: Keep the report for this run
+        id: keep
+        if: steps.take.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage-report
+          path: report/coverage.lcov
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # Every test target of the workspace is in exactly one part; scripts/workspace-parts.py sees to that.
+  part:
+    name: Coverage part (${{ matrix.part }})
+    needs: [reuse]
+    if: ${{ !cancelled() && needs.reuse.outputs.run == '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [units, mail, integration]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: ./.github/actions/pre-clean-workspace
       - uses: ./.github/actions/rust-toolchain
         with:
           components: llvm-tools-preview
       - name: Set up Node for Better Auth fixture unit tests
+        if: matrix.part == 'units'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
-      - name: Cleanup stale postgres data
-        run: sudo rm -rf db/data || true
 
       - uses: ./.github/actions/ensure-container-runtime
         env:
@@ -43,37 +101,102 @@ jobs:
           command -v cargo-llvm-cov
           cargo llvm-cov --version
 
-      # The unfiltered run below executes the mail targets, so they need this checkout's own Genesis
-      # and scenario runner; without it they fail rather than skip. Each case owns and removes its
-      # own private journal.
+      # The mail targets need this checkout's own Genesis and scenario runner; without it they fail
+      # rather than skip. Each case owns and removes its own private journal.
       - name: Build same-candidate mail fixture prerequisites
+        if: matrix.part == 'mail'
         run: python3 scripts/email-qualification.py prepare --github-env
 
       # The upgrade test installs the schemas of earlier releases from their tags.
       - name: Fetch the releases of the upgrade test
+        if: matrix.part == 'integration'
         run: scripts/fetch-upgrade-releases
 
       - name: Run llvm-cov
+        env:
+          PART: ${{ matrix.part }}
         # The explicit shell makes a failing cargo run fail the step despite the log copy.
         shell: bash
-        run: cargo llvm-cov --workspace --lcov --output-path coverage.lcov 2>&1 | tee "${RUNNER_TEMP}/llvm-cov.log"
+        run: |
+          targets="$(python3 scripts/workspace-parts.py select "${PART}")"
+          # shellcheck disable=SC2086 # A list of arguments
+          cargo llvm-cov --workspace ${targets} --lcov --output-path "${PART}.lcov" 2>&1 | tee "${RUNNER_TEMP}/llvm-cov.log"
 
-      - name: Verify coverage executed the required mail targets
-        # Names and counts come from the same run that produced coverage.lcov. Only the receipt
-        # the checker builds from the verified contract is published, never the raw log.
+      - name: Verify that no coverage escaped
         run: |
           if [[ -n "$(git ls-files --others --exclude-standard -- '*.profraw')" ]]; then
             echo "::error::Child coverage escaped the LLVM profile directory"
             exit 1
           fi
-          python3 scripts/email-qualification.py verify-log required "${RUNNER_TEMP}/llvm-cov.log" --receipt "${RUNNER_TEMP}/email-qualification/coverage.json"
+
+      - name: Verify coverage executed the required mail targets
+        if: matrix.part == 'mail'
+        # Names and counts come from the same run that produced the report. Only the receipt
+        # the checker builds from the verified contract is published, never the raw log.
+        run: python3 scripts/email-qualification.py verify-log required "${RUNNER_TEMP}/llvm-cov.log" --receipt "${RUNNER_TEMP}/email-qualification/coverage.json"
 
       - name: Upload redacted mail coverage receipt
+        if: matrix.part == 'mail'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: mail-coverage-receipt-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/email-qualification/coverage.json
           if-no-files-found: error
+
+      - name: Hand the report of this part over
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage-part-${{ matrix.part }}
+          path: ${{ matrix.part }}.lcov
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  coverage:
+    name: Coverage
+    needs: [reuse, part]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      REUSED_RUN: ${{ needs.reuse.outputs.run }}
+    steps:
+      - name: Require every part or an earlier report
+        env:
+          PARTS: ${{ needs.part.result }}
+        run: |
+          if [[ -n "${REUSED_RUN}" ]]; then
+            echo "This commit has the report of sandbox run ${REUSED_RUN}." | tee -a "${GITHUB_STEP_SUMMARY}"
+          elif [[ "${PARTS}" != success ]]; then
+            echo "::error::A part of the coverage finished with '${PARTS}'."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Get the report of the sandbox run
+        if: env.REUSED_RUN != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coverage-report
+      - name: Get the reports of the parts
+        if: env.REUSED_RUN == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: coverage-part-*
+          path: parts
+      - name: Join the reports of the parts
+        if: env.REUSED_RUN == ''
+        run: python3 scripts/workspace-parts.py merge parts coverage.lcov
+      - name: Keep the joined report
+        if: env.REUSED_RUN == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage-report
+          path: coverage.lcov
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
       - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7
         if: github.ref_name != 'sandbox'

@@ -42,7 +42,7 @@ aggregate check.
     *   Create or update `CI_RUNNER`.
 3.  **Exceptions:**
     *   `test.yml` pull-request jobs run on GitHub-hosted runners. Native mail tests and the mail browser use `ubuntu-24.04`.
-    *   `coverage.yml` runs the full instrumented workspace on `ubuntu-24.04`.
+    *   `coverage.yml` runs the full instrumented workspace on `ubuntu-24.04`, in three parts side by side.
     *   `build.yml` browser tests use `ubuntu-24.04` for a fresh browser host. A job-local `chromium` alias prefers native Google Chrome and falls back to Chromium; the step probes headless startup and prints the selected version.
     *   `release.yml`: This workflow is hardcoded to use `ubuntu-latest` for production releases to ensure a clean, standardized environment for final artifacts and deployments.
     *   `schemathesis.yml`: This workflow is hardcoded to use `ubuntu-latest` so API contract checks always run on GitHub-hosted runners.
@@ -75,11 +75,13 @@ before interpreting queue or wall-time differences as a speedup.
   Cached build-identity regressions run once in the Permesi group and compile both
   actual service build scripts in disposable Git-less/Git/worktree crates after the
   native suites; no live services are required for this check.
-  Development lint/check/native-test jobs use toolchain/environment/lockfile-aware
-  dependency caches; PR jobs restore but do not save those caches. The reusable
+  On hosted runners, development lint/check/native-test jobs use toolchain/environment/lockfile-aware
+  dependency caches; PR jobs restore but do not save those caches. Our own runners compile without
+  them, which takes no longer than unpacking. The reusable
   `cache` input defaults to false, preserving release callers' fresh native test
   builds; `build.yml` opts in. The separate
-  default integration job selects standalone `tests/` targets with `--test '*'` and
+  default integration job runs the three mail targets counted, then every other standalone `tests/`
+  target, as `scripts/workspace-parts.py` lists them, and
   continues across test binaries with `--no-fail-fast`, preserving Permesi results
   when a Genesis dependency fails. The integration job caps Rust test threads
   at four so concurrent fixtures do not saturate the shared self-hosted machine;
@@ -88,7 +90,7 @@ before interpreting queue or wall-time differences as a speedup.
   container to accept connections. The lint job installs `wasm32-unknown-unknown` and
   checks `permesi_web` with the same denied warnings as the native workspace. Locally,
   `just clippy` runs both targets after `just web-setup` installs the browser target.
-  Coverage still runs the full default workspace. Unit tests and coverage explicitly
+  The three parts of Coverage together still run the full default workspace. Unit tests and coverage explicitly
   install Node 26 LTS for the Better Auth fixture command's private-storage ownership
   regression; it validates the real command builder without installing npm dependencies.
   The format job also runs the container-runtime setup, isolation and cleanup
@@ -177,7 +179,7 @@ before interpreting queue or wall-time differences as a speedup.
   Base URLs are resolved from the selected run branch
   (`main` -> `*.permesi.com`, `develop` -> `*.permesi.dev`). Other refs are rejected.
   Commit metadata parsing in the `/health` verification step requires `python3` on the runner.
-- **`coverage.yml`**: Generates and uploads code coverage reports.
+- **`coverage.yml`**: Measures coverage in three parts, joins their reports and uploads the result. `develop` takes the report of the same commit from a successful `sandbox` push. See [CI and testing](../../docs/ci-and-testing.md#ci-test-structure--caching).
 - **`frontend.yml`**: Handles integrity checks (signing) and deployment of the web frontend to Cloudflare Pages.
 - **`release-qualify.yml`**: Runs the chart repository's containment suite against image digests already pushed to GHCR. `release.yml` calls it after its images exist by digest and before the tag, so the digests that ship are the digests that were qualified; it can also be started by hand (`gh workflow run release-qualify.yml -f app_sha=... -f permesi_digest=sha256:... -f genesis_digest=... -f web_digest=...`) to try it against other published images such as `:develop`. `scripts/release-image-archive.py` follows each published digest through its index to the linux/amd64 image manifest, checks every manifest, config and layer against the digest that names it, and writes OCI archives under the candidate name the suite's loader already verifies. Both profiles then run from one chart revision (permesi-helm `main` by default, resolved once to a SHA), and each job finally requires that the fixture recorded exactly those platform digests, the same application commit and a passing outcome. The workflow has read-only permissions and receives no secrets. The index must hold exactly one linux/amd64 image besides its attestation; publishing another platform stops the release until the qualification covers it. `release.yml` signs and attests the images only after this passes, and dispatches the chart bump only if permesi-helm `main` is still the qualified revision. After a failure, fix the cause and dispatch the release again: a re-run of the failed jobs keeps the chart revision resolved the first time.
 - **`release.yml`**: The release pipeline, one manual run on `develop` (started by `just release`). Its guard checks the branch, that the workspace version is new and above the latest tag, that both OpenAPI specs carry it, that `main` is an ancestor, that the `CI OK` check passed on the exact commit and (`scripts/release-chart-guard.py`) that `permesi/permesi-helm`'s `main` contains the chart revision sandbox containment recorded for that commit. It then builds from source with no build cache the musl archives, Debian packages and RPM packages for x86_64 and aarch64 (native runners; the packages hold the same static binaries and are installed on clean systems), the signed production web build and the three images (pushed to GHCR only as `:sha-<commit>`, with `github.sha` injected so `/health` and CLI build metadata carry the commit), qualifies those digests with both containment profiles (`release-qualify.yml`), then keylessly signs each qualified image digest and pushes its OCI build-provenance attestation, checks the exact release file set, attests the build provenance of the release files and publishes the GitHub release, which creates the tag. Afterwards it tags the tested image digests with the version (and `latest` for the highest release), dispatches Helm with the digests, publishes the API docs. `just release` then fast-forwards `main`, which only the operator may push to. Each production step runs only while the version is the highest release tag.

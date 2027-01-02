@@ -33,8 +33,19 @@ SPEC = importlib.util.spec_from_file_location("qualification", HELPER)
 Q = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(Q)
 
-LLVM_COV = "cargo llvm-cov --workspace --lcov --output-path coverage.lcov"
-BROAD = "cargo test --locked --workspace --test '*' --no-fail-fast"
+LLVM_COV = (
+    "cargo llvm-cov --workspace ${targets} --lcov --output-path"
+    ' "${PART}.lcov"'
+)
+SELECT_PART = (
+    'targets="$(python3 scripts/workspace-parts.py select "${PART}")"'
+)
+# The three mail targets ran counted before it, and this selector leaves out
+# only them; test-workspace-parts.py proves that.
+SELECT_BROAD = (
+    'targets="$(python3 scripts/workspace-parts.py select integration)"'
+)
+BROAD = "cargo test --locked --workspace ${targets} --no-fail-fast"
 PREPARE = "email-qualification.py prepare --github-env"
 PODMAN_RUNTIME = (
     "      - uses: ./.github/actions/ensure-container-runtime\n"
@@ -282,6 +293,7 @@ def workflow_errors(test, coverage, recipes, core, others=()):
         PREPARE,
         "name: Required mail qualification",
         "email-qualification.py run required --receipt",
+        SELECT_BROAD,
         BROAD,
     ):
         errors.append(
@@ -300,14 +312,53 @@ def workflow_errors(test, coverage, recipes, core, others=()):
     outside = test.replace(browser, "")
     if "test-email-dev-stack" in outside or "oidc-prefixed" in outside:
         errors.append("a browser case leaked outside the mail-browser job")
-    if coverage.count(LLVM_COV) != 1 or f"{LLVM_COV} --" in coverage:
+    if (
+        coverage.count(LLVM_COV) != 1
+        or f"{LLVM_COV} --" in coverage
+        or coverage.count(SELECT_PART) != 1
+        or "        part: [units, mail, integration]\n" not in coverage
+    ):
         errors.append(
             "coverage must run the unfiltered cargo llvm-cov command exactly"
-            " once"
+            " once for every part"
+        )
+    part, joined = job(coverage, "part"), job(coverage, "coverage")
+    if "-- '*.profraw'" not in part or "if:" in part.split(
+        "name: Verify that no coverage escaped", 1
+    )[-1].split("run:", 1)[0]:
+        errors.append("every part must look for coverage that escaped")
+    if (
+        "    name: Coverage\n" not in joined
+        or "    needs: [reuse, part]\n" not in joined
+        or "    if: ${{ !cancelled() }}\n" not in joined
+        or '[[ "${PARTS}" != success ]]' not in joined
+        or "workspace-parts.py merge parts coverage.lcov" not in joined
+    ):
+        errors.append("Coverage must fail without every part")
+    reuse = job(coverage, "reuse")
+    if (
+        "if: github.event_name == 'push' && github.ref =="
+        " 'refs/heads/develop'\n" not in reuse
+        or not all(
+            needle in reuse
+            for needle in (
+                ".head_sha == $sha",
+                '.head_branch == "sandbox"',
+                '.event == "push"',
+                '.conclusion == "success"',
+                '.path == ".github/workflows/build.yml"',
+                ".head_repository.full_name == $repository",
+            )
+        )
+    ):
+        errors.append(
+            "only a successful sandbox push of this commit may supply the"
+            " report of develop"
         )
     if not in_order(
-        coverage,
+        part,
         PREPARE,
+        SELECT_PART,
         LLVM_COV,
         "email-qualification.py verify-log required",
         "name: Upload redacted mail coverage receipt",
@@ -1850,6 +1901,7 @@ class Workflows(unittest.TestCase):
                         " integration_server --no-fail-fast"
                     ),
                 ),
+                ("select integration)", "select units)"),
                 (
                     (
                         "cargo test --locked ${{ matrix.packages }} --lib"
@@ -1968,6 +2020,19 @@ class Workflows(unittest.TestCase):
             ),
             "coverage": (
                 (LLVM_COV, LLVM_COV + " --test integration_server"),
+                ("[units, mail, integration]", "[units, mail]"),
+                ("    needs: [reuse, part]\n", "    needs: [reuse]\n"),
+                ('!= success ]]', '== failure ]]'),
+                (
+                    "      - name: Verify that no coverage escaped\n",
+                    (
+                        "      - name: Verify that no coverage escaped\n"
+                        "        if: matrix.part == 'mail'\n"
+                    ),
+                ),
+                ('.event == "push" and', ""),
+                (".head_repository.full_name == $repository", "true"),
+                ("github.ref == 'refs/heads/develop'", "true"),
                 (
                     "      - name: Run llvm-cov\n",
                     (
@@ -1985,7 +2050,8 @@ class Workflows(unittest.TestCase):
                 (
                     (
                         "      - name: Build same-candidate mail fixture"
-                        " prerequisites\n        run: python3"
+                        " prerequisites\n        if: matrix.part == 'mail'\n"
+                        "        run: python3"
                         " scripts/email-qualification.py prepare"
                         " --github-env\n"
                     ),

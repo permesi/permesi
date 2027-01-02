@@ -24,9 +24,12 @@ The reusable native test workflow (`test.yml`) and primary pipeline (`build.yml`
   - The two groups and the integration tests run side by side, each on its own runner VM (a VM takes one job of this repository at a time); eight Rust test threads bound PostgreSQL/OpenBao container pressure on its 12 vCPUs.
   - `fail-fast: false` ensures both groups report results, and a failed group can be retried independently.
 - **Separate compilation & execution timings:** Each test configuration runs an explicit `--no-run --timings` build step before test execution and uploads Cargo HTML timing reports even when tests fail.
-- **Opt-in dependency caching vs. release builds:** `build.yml` calls `test.yml` with `cache: true` (enabling toolchain-, environment-, and lockfile-aware Cargo caches for lint, check, and native-test jobs; PR jobs restore without saving) and separately configures a `native-musl` cache on its own `build` job. The reusable `test.yml` `cache` input defaults to `false`. `release.yml` does not re-run `test.yml`; instead, its guard requires a passing exact-SHA `CI OK` check and then builds all release binaries, packages, frontend assets, and container images from source with no build cache.
+- **Opt-in dependency caching vs. release builds:** `build.yml` calls `test.yml` with `cache: true`, which enables toolchain-, environment-, and lockfile-aware Cargo caches on hosted runners; PR jobs restore without saving. Our own runners build without a cache, apart from the frontend build: in 16 runs, unpacking one took 20 to 65 seconds and saved 10 to 30, and a transfer that stood still held jobs for ten minutes. A transfer is now given up after two. The reusable `test.yml` `cache` input defaults to `false`. `release.yml` does not re-run `test.yml`; instead, its guard requires a passing exact-SHA `CI OK` check and then builds all release binaries, packages, frontend assets, and container images from source with no build cache.
 - **Same-run scenario artifacts:** One `Build scenario binaries` job compiles `permesi`, `genesis`, and `permesi-oauth-scenario` from the workflow checkout, strips debug sections from staged copies, and archives them with executable modes preserved. Both the three- and five-replica scenario matrix jobs download that exact SHA-named archive from the same run.
 - Both OAuth jobs install the Better Auth fixture with `npm ci` and audit its locked dependencies. Remote npm caching is disabled for this small fixture because transferring a self-hosted runner's whole npm cache can exhaust the scenario timeout.
+- **Coverage in parts:** `coverage.yml` measures three parts side by side on hosted runners: `units` (libraries and binaries), `mail` (the three mail targets) and `integration` (every other integration target). `scripts/workspace-parts.py` takes the targets from `cargo metadata`, so a new one is in exactly one part without an edit. The `Coverage` job fails unless every part passed, joins the three reports by adding up their counts, and uploads the result once to each service.
+  - A push to `develop` takes the joined report of the same commit from a successful `sandbox` push of this repository. If there is none, or anything about it fails, all parts run. Pull requests and forks cannot make such a push.
+- **Cleanup and time limits:** A container engine that could not be removed after the tests leaves a warning on the job and does not change its result. Every job of the build, test and coverage workflows has a time limit, so one that hangs does not hold a runner for hours.
 - **Branch concurrency:** New pushes to `sandbox` or `develop` cancel superseded runs of the same workflow and branch; `main` and other refs use run-specific groups so release evidence is never canceled by development pushes.
 - **Browser & WASM gates:** Native lint checks `permesi_web` for `wasm32-unknown-unknown` with denied Clippy warnings (`just clippy`). The required `Browser tests` job reuses the commit's compiled frontend artifact via `just web-test-browser-built` on a fresh hosted runner. It also builds the web image and checks with `just web-test-image` which addresses it forwards to the API and what it sends there.
 - **Upgrade from every release:** The integration tests install the schema of each release in `services/permesi/tests/integration_server/upgrade/releases.txt`, fill it, upgrade it and compare rows and definitions. They need the tags of these releases: `scripts/fetch-upgrade-releases` fetches them. A fork often has no tags; name the address of this repository in `UPGRADE_RELEASES_REMOTE` then.
@@ -47,9 +50,9 @@ Mail delivery is qualified against owned fixtures only: a private Mailpit captur
 Those three recipes are thin wrappers over `scripts/email-qualification.py`, which builds this checkout's own Genesis and scenario runner and accepts only the exact case names of the `mailpit_auth`, `email_reliability` and `email_fresh_deploy` test targets. The other two take separate paths: `test-email-dev-stack` runs `scripts/test-email-dev-stack`, and CI checks its output against an exact browser receipt with `verify-browser`; `test-email-load compare` runs `scripts/test-email-load`, which runs paired idle and relay-outage workloads, writes a redacted report and log to a new private directory, and fails unless the report names the candidate under test and every gate passed. The hosted workflows run these parts of it, and the definitions in `.github/workflows` are the reference for what each job does:
 
 - The `Test` workflow's `Format` job runs `scripts/test-email-qualification.py`, the checker's own unit tests.
-- Its `Integration Tests` job runs the `Required mail qualification` step (`email-qualification.py run required`) before the broad integration selector and uploads a redacted counts-only receipt.
+- Its `Integration Tests` job runs the `Required mail qualification` step (`email-qualification.py run required`) and uploads a redacted counts-only receipt. The step after it runs every other integration target of the workspace.
 - Its `Mail browser` job installs ripgrep for the development stack's OpenBao readiness probe, builds the candidate frontend for the fixture origins, then runs `just test-email-dev-stack oidc-prefixed` and `just test-email-dev-stack reset` on a hosted runner. Each log is checked against an exact receipt (one passed case, no external attempts) and the redacted receipts are uploaded. If startup fails, the job prints the innermost recognized failing Just recipe and keeps the raw service output private. Each browser runs in a private PID and network namespace. Its exit also terminates the loopback relay and its children.
-- The `Coverage` workflow runs an unfiltered `cargo llvm-cov`, then `email-qualification.py verify-log required` checks that the same run executed the required mail targets.
+- The `mail` part of the `Coverage` workflow runs them under `cargo llvm-cov`, then `email-qualification.py verify-log required` checks that the same run executed the required mail targets.
 
 The operator-run `just test-email-fresh-package` gate builds the candidate images in a dedicated rootless Podman store. Its STARTTLS checks give each invalid relay certificate a fresh signup and require two distinct TLS failures for that job while the relay is running. The capture must stay empty. After the valid relay returns, the gate checks the original message and redeems its link. The evidence records case verdicts and cleanup while keeping delivery logs private.
 
@@ -133,6 +136,15 @@ Each pair measures container start/port discovery, PostgreSQL TCP readiness, can
 - Any startup, setup, or removal failure exits non-zero; an incomplete run never emits a valid profile.
 - Both fixture helpers probe published loopback ports immediately after container readiness while retaining 60 bounded retries, PostgreSQL TCP readiness permits (max 4 concurrent startups, 30 s deadline), and OpenBao HTTP health checks.
 
+What keeps the fixtures fast, measured with eight test threads:
+
+- All files of a container go in one transfer per directory (`upload.rs`). Podman mounts the container and starts a process for each transfer; one for each of 21 SQL files doubled the time to start a database.
+- Each dropped container is removed on a thread of its own. testcontainers has one worker for the whole process, and all tests queued for it.
+- PostgreSQL runs without `fsync`, because no fixture outlives its machine.
+- The development profile optimizes the crates that hash passwords and compute on curves. Without that, four tests of the password life cycle used 20 seconds of processor time instead of two.
+
+Every test still has a container of its own.
+
 ## Cached Build Identity and Commit Verification
 
 Both `services/permesi` and `services/genesis` share `services/build_identity.rs` in their build scripts to embed the build commit hash into `--version` and `/health`:
@@ -210,8 +222,4 @@ Coverage decides how long a run takes: it ends about eight minutes after the nex
 
 Of the 60 most recent runs, 36 succeeded, 15 were cancelled and 8 failed. Five runs succeeded only after being run again. On their first attempt, two had failed in `cargo llvm-cov`, two while installing the browser, and one in the unit tests of the other workspace components. A rerun that succeeds points to flakiness but does not prove its cause.
 
-Priorities, in order:
-
-1. Shorten Coverage. It is the only job whose duration changes the total, and it repeats tests that the unit and integration jobs already run. Separate its compile time from its test time first, then compare a self-hosted runner with splitting the job.
-2. Make the browser installation reliable. It caused two of the five reruns.
-3. Leave the unit and integration jobs alone until Coverage takes less than about 17 minutes; until then, faster tests there do not finish a run sooner.
+These numbers are from before January 2027. By then `cargo llvm-cov` took 29 minutes and each run of the Permesi library tests more than eight, to a good part because every database fixture copied 21 files one by one. Since then the fixtures start faster (see [Fixture Runtime Profiling](#fixture-runtime-profiling)), Coverage runs in three parts, and Integration Tests runs the mail targets once instead of twice. Measure again with `just ci-timings` before changing more.
