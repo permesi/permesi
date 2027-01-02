@@ -135,10 +135,13 @@ impl MailpitContainer {
     /// start, its ports are not published, or it is not ready within 25 seconds.
     pub async fn start() -> Result<Self> {
         crate::runtime::ensure_container_runtime()?;
-        let (container, _) = start_with_port_retry("Mailpit", "mailpit", fixture_request).await?;
+        let (container, name) =
+            start_with_port_retry("Mailpit", "mailpit", fixture_request).await?;
         let smtp_port = resolve_host_port(&container, SMTP_PORT).await?;
         let api_port = resolve_host_port(&container, API_PORT).await?;
-        let capture = MailpitCapture::connect(api_port).await?;
+        let capture = MailpitCapture::connect(api_port)
+            .await
+            .with_context(|| crate::evidence::of(&name))?;
         Ok(Self {
             container,
             smtp_port,

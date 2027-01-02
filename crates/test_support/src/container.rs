@@ -21,6 +21,7 @@
 use anyhow::{Error, Result};
 use std::{
     future::Future,
+    io::{self, Write as _},
     ops::Deref,
     process::{Command, Stdio},
     thread,
@@ -33,7 +34,7 @@ use testcontainers::{
 };
 use tokio::time::{Duration, sleep};
 
-use crate::{ownership::Capture, port::Held, unique_name};
+use crate::{evidence, ownership::Capture, port::Held, unique_name};
 
 /// Attempts before a host-port race is reported as a failure.
 const PORT_RACE_ATTEMPTS: u32 = 5;
@@ -191,35 +192,76 @@ where
     F: Fn(&str) -> ContainerRequest<GenericImage>,
 {
     let capture = Capture::current();
-    let ((container, attempt), name) =
-        retry_port_race(what, prefix, PORT_RACE_ATTEMPTS, remove_leftover, |name| {
+    let ((container, attempt), name) = retry_port_race(
+        what,
+        prefix,
+        PORT_RACE_ATTEMPTS,
+        (evidence::of, remove_leftover),
+        |name| {
             let request = build(&name);
             let attempt = capture
                 .as_ref()
                 .map(|capture| capture.intent(&name, request.network(), prefix == "postgres"))
                 .transpose()?;
             Ok(async move { request.start().await.map(|container| (container, attempt)) })
-        })
-        .await?;
+        },
+    )
+    .await?;
     if let Some(attempt) = attempt {
         attempt.observe(&name, container.id()).await?;
     }
     Ok((FixtureContainer(Some(container)), name))
 }
 
+/// Returns what `start` gives, unless `silence` reports that it never answered. Then one other
+/// container takes its place, at most once. Nobody has used the first one yet, so no test repeats.
+/// Each replacement writes a line that starts with `fixture replaced:`, past the capture of the
+/// test output, so that it can be counted in the log of a run that passes.
+///
+/// # Errors
+/// Returns the error of `start`, or what `silence` reports about the second container.
+pub(crate) async fn with_one_replacement<T, S, Started, Q, Asked>(
+    what: &str,
+    start: S,
+    silence: Q,
+) -> Result<T>
+where
+    S: Fn() -> Started,
+    Started: Future<Output = Result<T>>,
+    Q: Fn(T) -> Asked,
+    Asked: Future<Output = (T, Option<String>)>,
+{
+    let (first, silent) = silence(start().await?).await;
+    let Some(report) = silent else {
+        return Ok(first);
+    };
+    writeln!(
+        io::stderr(),
+        "fixture replaced: {what} never answered; {report}"
+    )
+    .ok();
+    drop(first);
+    let (second, silent) = silence(start().await?).await;
+    match silent {
+        None => Ok(second),
+        Some(report) => Err(anyhow::anyhow!("{what} never answered, twice; {report}")),
+    }
+}
+
 /// The retry loop behind `start_with_port_retry`, over any start function: each attempt
 /// gets a fresh name, a host-port race is retried up to `attempts` times, and any other
-/// error is returned at once. Every failed attempt's name goes to `cleanup` first, which
+/// error is returned at once, with what `describe` says about the container. Every failed attempt's name goes to `cleanup` first, which
 /// is `remove_leftover` in production; the unit tests pass an inert recorder so they never
 /// reach a container engine.
-async fn retry_port_race<T, E, C, S, Fut>(
+async fn retry_port_race<T, E, D, C, S, Fut>(
     what: &str,
     prefix: &str,
     attempts: u32,
-    mut cleanup: C,
+    (describe, mut cleanup): (D, C),
     mut start: S,
 ) -> Result<(T, String)>
 where
+    D: Fn(&str) -> String,
     C: FnMut(&str),
     S: FnMut(String) -> Result<Fut>,
     Fut: Future<Output = std::result::Result<T, E>>,
@@ -232,7 +274,10 @@ where
         match start(name.clone())?.await {
             Ok(started) => return Ok((started, name)),
             Err(err) => {
-                let err = Error::new(err);
+                let mut err = Error::new(err);
+                if !is_port_race(&err) {
+                    err = err.context(describe(&name));
+                }
                 // A failed start can leave the created container behind, whatever failed.
                 cleanup(&name);
                 if attempt >= attempts || !is_port_race(&err) {
@@ -368,6 +413,26 @@ mod tests {
     const RACE: &str = "failed to start a container: rootlessport listen tcp 0.0.0.0:36991: bind: address already in use";
 
     #[tokio::test]
+    async fn only_a_silent_fixture_is_replaced_and_only_once() {
+        // For each case: which starts stay silent, and how many starts there are in the end.
+        for (silent, starts, usable) in [(0, 1, true), (1, 2, true), (2, 2, false)] {
+            let started = Mutex::new(0);
+            let result = with_one_replacement(
+                "Test",
+                || {
+                    *started.lock().unwrap() += 1;
+                    let number = *started.lock().unwrap();
+                    async move { Ok(number) }
+                },
+                |number| async move { (number, (number <= silent).then(|| "why".to_owned())) },
+            )
+            .await;
+            assert_eq!(*started.lock().unwrap(), starts);
+            assert_eq!(result.is_ok(), usable);
+        }
+    }
+
+    #[tokio::test]
     async fn retry_port_race_retries_until_the_start_succeeds() {
         let names = Mutex::new(Vec::new());
         let removed = Mutex::new(Vec::new());
@@ -375,7 +440,10 @@ mod tests {
             "Test",
             "race",
             5,
-            |name: &str| removed.lock().unwrap().push(name.to_owned()),
+            (
+                |_: &str| "no evidence".to_owned(),
+                |name: &str| removed.lock().unwrap().push(name.to_owned()),
+            ),
             |name: String| {
                 let mut seen = names.lock().unwrap();
                 seen.push(name);
@@ -411,7 +479,10 @@ mod tests {
             "Test",
             "other",
             5,
-            |name: &str| removed.lock().unwrap().push(name.to_owned()),
+            (
+                |_: &str| "no evidence".to_owned(),
+                |name: &str| removed.lock().unwrap().push(name.to_owned()),
+            ),
             |name: String| {
                 *calls.lock().unwrap() += 1;
                 names.lock().unwrap().push(name);
@@ -437,7 +508,10 @@ mod tests {
             "Test",
             "persistent",
             3,
-            |name: &str| removed.lock().unwrap().push(name.to_owned()),
+            (
+                |_: &str| "no evidence".to_owned(),
+                |name: &str| removed.lock().unwrap().push(name.to_owned()),
+            ),
             |name: String| {
                 *calls.lock().unwrap() += 1;
                 names.lock().unwrap().push(name);

@@ -82,7 +82,7 @@ impl RustfsContainer {
         let ak = access_key.clone();
         let sk = secret_key.clone();
 
-        let (container, _) = start_with_port_retry("RustFS", "rustfs", move |name| {
+        let (container, name) = start_with_port_retry("RustFS", "rustfs", move |name| {
             fixture_request(name, &ak, &sk)
         })
         .await?;
@@ -95,7 +95,10 @@ impl RustfsContainer {
             access_key,
             secret_key,
         };
-        fixture.wait_until_ready().await?;
+        fixture
+            .wait_until_ready()
+            .await
+            .with_context(|| crate::evidence::of(&name))?;
         Ok(fixture)
     }
 

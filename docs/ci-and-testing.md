@@ -155,6 +155,8 @@ A test must not look for a free port, release it and use it later, and a service
 - A listener inside the test process that comes and goes uses `test_support::relay::OfflineRelay`.
 - A process or container that listens itself, or an address where nobody may answer, uses `test_support::port::Held` for as long as the port matters. PostgreSQL and OpenBao containers do this on their own, so they return on the same port after a stop.
 
+The error of a fixture that did not become ready carries the state of its container, its port and the end of its log. A PostgreSQL container that never answered is replaced once, before the test uses it. Search the log of a run for `fixture replaced:` to count that.
+
 ## Cached Build Identity and Commit Verification
 
 Both `services/permesi` and `services/genesis` share `services/build_identity.rs` in their build scripts to embed the build commit hash into `--version` and `/health`:

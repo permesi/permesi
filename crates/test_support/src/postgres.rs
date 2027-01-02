@@ -25,7 +25,10 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
-    container::{FixtureContainer, start_with_port_retry, with_kept_loopback_port},
+    container::{
+        FixtureContainer, start_with_port_retry, with_kept_loopback_port, with_one_replacement,
+    },
+    evidence,
     upload::Upload,
 };
 
@@ -393,7 +396,8 @@ impl PostgresContainer {
     /// Start a Postgres container with a custom config.
     ///
     /// # Errors
-    /// Returns an error if the container fails to start or the port cannot be resolved.
+    /// Returns an error if the container fails to start, the port cannot be resolved or two
+    /// containers in a row never answer.
     pub async fn start_with_config(network: &str, config: PostgresConfig) -> Result<Self> {
         crate::runtime::ensure_container_runtime()?;
         // A single cargo test binary can launch many fixtures at once. Keep the
@@ -403,6 +407,21 @@ impl PostgresContainer {
             .acquire_owned()
             .await
             .context("Postgres fixture startup limit closed")?;
+        let fixture = Box::pin(with_one_replacement(
+            "Postgres",
+            || Self::launch(network, config.clone()),
+            async |fixture: Self| {
+                let silence = fixture.silence().await;
+                (fixture, silence)
+            },
+        ))
+        .await?;
+        *fixture.startup_permit.lock().await = Some(startup_permit);
+        Ok(fixture)
+    }
+
+    /// Starts one container and resolves its port, without a startup slot of its own.
+    async fn launch(network: &str, config: PostgresConfig) -> Result<Self> {
         let files = config.upload()?;
         let (container, container_name) =
             start_with_port_retry("Postgres", "postgres", |container_name| {
@@ -463,7 +482,7 @@ impl PostgresContainer {
             config,
             permesi_owner_password,
             genesis_owner_password,
-            startup_permit: Mutex::new(Some(startup_permit)),
+            startup_permit: Mutex::new(None),
         })
     }
 
@@ -537,6 +556,20 @@ impl PostgresContainer {
         &self.config.db_name
     }
 
+    /// What is known about a server that nobody reached for 30 seconds. A refusal by `PostgreSQL`
+    /// is an answer.
+    async fn silence(&self) -> Option<String> {
+        let dsn = self.admin_dsn();
+        let deadline = Instant::now() + READY_DEADLINE;
+        while Instant::now() < deadline {
+            match timeout(CONNECT_DEADLINE, PgConnection::connect(&dsn)).await {
+                Ok(Ok(_) | Err(sqlx::Error::Database(_))) => return None,
+                _ => sleep(Duration::from_millis(50)).await,
+            }
+        }
+        Some(evidence::of(&self.container_name))
+    }
+
     /// Wait up to 30 seconds for the published TCP endpoint, then release its startup slot.
     ///
     /// # Errors
@@ -558,13 +591,10 @@ impl PostgresContainer {
                 Err(_) => "timeout",
             };
             if Instant::now() >= deadline {
-                if matches!(
-                    timeout(CONNECT_DEADLINE, self.container.is_running()).await,
-                    Ok(Ok(false))
-                ) {
-                    anyhow::bail!("Postgres fixture container stopped before TCP readiness");
-                }
-                anyhow::bail!("Postgres did not become ready within 30 seconds ({failure})");
+                anyhow::bail!(
+                    "Postgres did not become ready within 30 seconds ({failure}); {}",
+                    evidence::of(&self.container_name)
+                );
             }
             sleep(Duration::from_millis(50)).await;
         }

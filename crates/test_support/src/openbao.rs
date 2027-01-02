@@ -638,7 +638,10 @@ impl OpenBaoContainer {
             }
             sleep(Duration::from_millis(250)).await;
         }
-        bail!("OpenBao fixture did not become healthy after restart")
+        bail!(
+            "OpenBao fixture did not become healthy after restart; {}",
+            crate::evidence::of(&self.container_name)
+        )
     }
 
     pub(crate) async fn request(
