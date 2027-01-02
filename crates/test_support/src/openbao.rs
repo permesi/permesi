@@ -6,14 +6,14 @@ use testcontainers::{
     ContainerAsync, ContainerRequest, GenericImage, ImageExt,
     core::{IntoContainerPort, WaitFor},
 };
-use tokio::time::{Duration, Instant, sleep};
+use tokio::time::{Duration, sleep};
 
-use crate::container::{start_with_port_retry, with_loopback_port};
+use crate::{
+    container::{start_with_port_retry, with_loopback_port},
+    database_name::once_resolved,
+};
 
 const OPENBAO_PORT: u16 = 8200;
-/// How long a database may have no name on the container network yet, and the pause between two tries.
-const NAME_WAIT: Duration = Duration::from_secs(60);
-const NAME_PAUSE: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone)]
 pub struct OpenBaoConfig {
@@ -85,6 +85,15 @@ impl DatabaseConfig {
             username: username.into(),
             password: password.into(),
         }
+    }
+
+    /// The name in `connection_url`, without the login and the port.
+    fn host(&self) -> &str {
+        let address = self
+            .connection_url
+            .rsplit_once('@')
+            .map_or(self.connection_url.as_str(), |(_, address)| address);
+        address.split([':', '/']).next().unwrap_or_default()
     }
 
     fn as_value(&self) -> Value {
@@ -360,7 +369,8 @@ impl OpenBaoContainer {
         config: &DatabaseConfig,
     ) -> Result<()> {
         let path = format!("/v1/database/config/{name}");
-        once_name_resolves(NAME_WAIT, NAME_PAUSE, || {
+        let answer = |error: &anyhow::Error| format!("{error:#}");
+        once_resolved(config.host(), answer, || {
             self.request(Method::POST, &path, Some(config.as_value()), None)
         })
         .await
@@ -676,37 +686,6 @@ impl OpenBaoContainer {
     }
 }
 
-/// Repeats `attempt` while OpenBao cannot look up the name of the database. No try starts later than
-/// `wait` after the first. Any other error is returned at once.
-async fn once_name_resolves<T, F>(
-    wait: Duration,
-    pause: Duration,
-    mut attempt: impl FnMut() -> F,
-) -> Result<T>
-where
-    F: Future<Output = Result<T>>,
-{
-    let start = Instant::now();
-    loop {
-        match attempt().await {
-            Err(error) if is_unresolved_name(&error) && start.elapsed() + pause < wait => {
-                sleep(pause).await;
-            }
-            result => return result,
-        }
-    }
-}
-
-/// Whether the lookup of a name failed. A connection can end with `i/o timeout` too, and then only
-/// the address of the server is named.
-fn is_unresolved_name(error: &anyhow::Error) -> bool {
-    format!("{error:#}")
-        .split_once("lookup ")
-        .is_some_and(|(_, answer)| {
-            answer.contains("no such host") || answer.contains("i/o timeout")
-        })
-}
-
 /// Resolves the published loopback port, retrying while the engine publishes its metadata.
 async fn resolve_host_port(container: &ContainerAsync<GenericImage>) -> Result<u16> {
     let mut last_error = None;
@@ -810,6 +789,7 @@ pub(crate) fn fixture_request(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::database_name::is_unresolved;
 
     #[test]
     fn openbao_config_defaults_are_expected() {
@@ -844,66 +824,27 @@ mod tests {
         );
     }
 
-    /// As OpenBao reports them, with the names and addresses of a test network.
-    const UNKNOWN: &str = "OpenBao POST failed: 400 Bad Request error creating database object: error verifying connection: failed to connect to `user=postgres database=permesi`: hostname resolving error: lookup postgres-1 on 10.89.0.1:53: no such host";
-    const SILENT: &str = "OpenBao POST failed: 400 Bad Request error creating database object: error verifying connection: failed to connect to `user=postgres database=permesi`: hostname resolving error: lookup postgres-1 on 10.89.0.1:53: read udp 10.89.0.3:51000->10.89.0.1:53: i/o timeout";
-
-    #[tokio::test]
-    async fn once_name_resolves_waits_for_the_name() {
-        let mut errors = [UNKNOWN, SILENT].into_iter();
-        let mut tries = 0;
-        let result = once_name_resolves(Duration::from_secs(60), Duration::ZERO, || {
-            tries += 1;
-            let error = errors.next();
-            async move {
-                match error {
-                    Some(error) => bail!(error),
-                    None => Ok("configured"),
-                }
-            }
-        })
-        .await;
-        assert_eq!(result.unwrap(), "configured");
-        assert_eq!(tries, 3);
-    }
-
-    #[tokio::test]
-    async fn once_name_resolves_gives_up_after_its_time() {
-        let mut tries = 0;
-        let start = Instant::now();
-        let result: Result<()> =
-            once_name_resolves(Duration::from_secs(1), Duration::from_millis(10), || {
-                tries += 1;
-                async { bail!(UNKNOWN) }
-            })
-            .await;
-        assert_eq!(result.unwrap_err().to_string(), UNKNOWN);
-        assert!(tries >= 2, "{tries} tries");
-        assert!(start.elapsed() < Duration::from_secs(30));
-    }
-
-    #[tokio::test]
-    async fn once_name_resolves_fails_at_once_on_other_errors() {
-        for error in [
-            "failed to connect: 10.89.0.2:5432 (postgres-1): dial error: dial tcp 10.89.0.2:5432: i/o timeout",
-            "failed to connect: 10.89.0.2:5432 (postgres-1): dial error: dial tcp 10.89.0.2:5432: connect: connection refused",
-            "failed SASL auth: FATAL: password authentication failed for user \"postgres\" (SQLSTATE 28P01)",
-            "OpenBao POST failed: 403 Forbidden permission denied",
+    #[test]
+    fn database_config_host_is_the_name_in_the_address() {
+        for (url, host) in [
+            (
+                "postgresql://{{username}}:{{password}}@postgres-1:5432/permesi?sslmode=disable",
+                "postgres-1",
+            ),
+            (
+                "postgresql://{{username}}:{{password}}@postgres-1/permesi",
+                "postgres-1",
+            ),
         ] {
-            let mut tries = 0;
-            let result: Result<()> =
-                once_name_resolves(Duration::from_secs(60), Duration::ZERO, || {
-                    tries += 1;
-                    async { bail!(error) }
-                })
-                .await;
-            assert_eq!(result.unwrap_err().to_string(), error);
-            assert_eq!(tries, 1, "{error}");
+            assert_eq!(
+                DatabaseConfig::new(url, "user", "", Vec::new()).host(),
+                host
+            );
         }
     }
 
     /// The real server says `lookup` and the name when it cannot find one; what follows depends on the
-    /// resolver of this computer. After a wrong password it says something else.
+    /// resolver of this computer, but another try is made. After a wrong password there is none.
     #[tokio::test]
     async fn configure_database_connection_tells_a_missing_name_from_a_wrong_password() -> Result<()>
     {
@@ -930,18 +871,22 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(
-            format!("{error:#}").contains("lookup never-started on "),
-            "{error:#}"
-        );
+        let answer = format!("{error:#}");
+        assert!(is_unresolved(&answer, missing.host()), "{answer}");
 
-        let start = Instant::now();
         let error = openbao
             .configure_database_connection("app", &config(url.clone(), "wrong"))
             .await
             .unwrap_err();
-        assert!(!is_unresolved_name(&error), "{error:#}");
-        assert!(start.elapsed() < NAME_WAIT / 2, "a wrong password waited");
+        let answer = format!("{error:#}");
+        assert!(
+            answer.contains("password authentication failed"),
+            "{answer}"
+        );
+        assert!(
+            !is_unresolved(&answer, postgres.container_name()),
+            "{answer}"
+        );
 
         openbao
             .configure_database_connection("app", &config(url, postgres.password()))

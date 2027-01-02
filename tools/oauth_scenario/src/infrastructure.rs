@@ -13,13 +13,19 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection, PgPool};
 use std::time::Duration;
-use test_support::mailpit::{self, MailpitCapture};
+use test_support::{
+    database_name::once_resolved,
+    mailpit::{self, MailpitCapture},
+};
 use uuid::Uuid;
 
 pub const POSTGRES_IMAGE: &str = "docker.io/library/postgres:19.0";
 pub const OPENBAO_IMAGE: &str = "docker.io/openbao/openbao:2.7.4";
 /// Cache lifetime used by every fixture replica during rotation checks.
 pub const JWKS_CACHE_SECONDS: u64 = 2;
+const REJECTED: &str = "OpenBao rejected isolated bootstrap configuration.";
+/// OpenBao itself waits ten seconds or more for a resolver that doesn't answer.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(30);
 const GENESIS_SQL: &str = include_str!("../../../db/sql/01_genesis.sql");
 const GENESIS_CLIENT_SQL: &str = include_str!("../../../db/sql/seed_test_client.sql");
 const PERMESI_SQL: &str = include_str!("../../../db/sql/02_permesi.sql");
@@ -446,10 +452,7 @@ impl OpenBao {
             .send()
             .await
             .safe("OpenBao bootstrap request failed.")?;
-        check(
-            response.status().is_success(),
-            "OpenBao rejected isolated bootstrap configuration.",
-        )?;
+        check(response.status().is_success(), REJECTED)?;
         if response.status() == reqwest::StatusCode::NO_CONTENT {
             Ok(Value::Null)
         } else {
@@ -458,6 +461,34 @@ impl OpenBao {
                 .await
                 .safe("Invalid OpenBao bootstrap response.")
         }
+    }
+    /// OpenBao connects to the database at once, so this waits until it can look up `host`. Its answer
+    /// only decides about another try and is then discarded.
+    async fn database_config(&self, name: &str, host: &str, config: &Value) -> Result<()> {
+        let url = format!("{}/v1/database/config/{name}", self.base);
+        let answer = |(_, answer): &(Failure, String)| answer.clone();
+        once_resolved(host, answer, || async {
+            let failed = |_| {
+                let failure = Failure::infrastructure("OpenBao bootstrap request failed.");
+                (failure, String::new())
+            };
+            let response = self
+                .client
+                .post(&url)
+                .timeout(LOOKUP_TIMEOUT)
+                .header("X-Vault-Token", &self.token)
+                .json(config)
+                .send()
+                .await
+                .map_err(failed)?;
+            if response.status().is_success() {
+                return Ok(());
+            }
+            let answer = response.text().await.map_err(failed)?;
+            Err((Failure::assertion(REJECTED), answer))
+        })
+        .await
+        .map_err(|(failure, _)| failure)
     }
     /// Creates a least-privilege dynamic role against the owned database container, with explicit revocation.
     async fn database(
@@ -469,7 +500,8 @@ impl OpenBao {
         password: &str,
         statements: Value,
     ) -> Result<()> {
-        self.post(&format!("database/config/{name}"), json!({"plugin_name":"postgresql-database-plugin", "allowed_roles":[name], "connection_url":format!("postgresql://{{{{username}}}}:{{{{password}}}}@{host}:5432/{db}?sslmode=disable"), "username":user,"password":password})).await?;
+        let config = json!({"plugin_name":"postgresql-database-plugin", "allowed_roles":[name], "connection_url":format!("postgresql://{{{{username}}}}:{{{{password}}}}@{host}:5432/{db}?sslmode=disable"), "username":user,"password":password});
+        self.database_config(name, host, &config).await?;
         self.post(&format!("database/roles/{name}"), json!({"db_name":name,"creation_statements":statements,"revocation_statements":["SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='{{name}}';", format!("REASSIGN OWNED BY \"{{{{name}}}}\" TO \"{user}\";"),"DROP OWNED BY \"{{name}}\";","DROP ROLE IF EXISTS \"{{name}}\";"], "default_ttl":"1h","max_ttl":"4h"})).await?;
         Ok(())
     }
@@ -514,4 +546,77 @@ fn field(value: &Value, name: &str) -> Result<String> {
         .and_then(Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| Failure::infrastructure("OpenBao response omitted required credentials."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, http::StatusCode, routing::post};
+    use std::sync::{Arc, Mutex};
+
+    /// Configures a database at a server that gives these answers in turn and then agrees. Returns the
+    /// result and how many requests came.
+    async fn configured(answers: &[&str]) -> Result<(Result<()>, usize)> {
+        let answers: Vec<String> = answers.iter().map(ToString::to_string).collect();
+        let tries = Arc::new(Mutex::new(0_usize));
+        let seen = tries.clone();
+        let handler = post(move || {
+            let answer = seen.lock().ok().and_then(|mut seen| {
+                let answer = answers.get(*seen).cloned();
+                *seen += 1;
+                answer
+            });
+            async move {
+                answer.map_or((StatusCode::NO_CONTENT, String::new()), |answer| {
+                    let body = json!({"errors":[answer]}).to_string();
+                    (StatusCode::BAD_REQUEST, body)
+                })
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .safe("Cannot bind the OpenBao stand-in.")?;
+        let address = listener
+            .local_addr()
+            .safe("The OpenBao stand-in has no address.")?;
+        let router = Router::new().route("/v1/database/config/permesi", handler);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let openbao = OpenBao {
+            base: format!("http://{address}"),
+            token: "synthetic".to_string(),
+            client: reqwest::Client::new(),
+        };
+        let result = openbao
+            .database_config("permesi", "postgres-1", &json!({}))
+            .await;
+        server.abort();
+        let tries = tries.lock().map(|tries| *tries);
+        Ok((result, tries.safe("The OpenBao stand-in failed.")?))
+    }
+
+    #[tokio::test]
+    async fn database_config_waits_until_the_database_has_a_name() -> Result<()> {
+        let (result, tries) = configured(&[
+            "hostname resolving error: lookup postgres-1 on 10.89.0.1:53: server misbehaving",
+            "hostname resolving error: lookup postgres-1 on 10.89.0.1:53: no such host",
+        ])
+        .await?;
+        result?;
+        check(tries == 3, "The configuration was not tried again.")
+    }
+
+    #[tokio::test]
+    async fn database_config_fails_at_once_on_other_errors() -> Result<()> {
+        for answer in [
+            "dial error: dial tcp 10.89.0.2:5432: i/o timeout",
+            "FATAL: password authentication failed for user",
+            "lookup another-name on 10.89.0.1:53: server misbehaving",
+        ] {
+            let (result, tries) = configured(&[answer]).await?;
+            let message = result.err().map(|failure| failure.message);
+            check(message == Some(REJECTED), "The refusal was lost.")?;
+            check(tries == 1, "A refusal was tried again.")?;
+        }
+        Ok(())
+    }
 }
