@@ -10,7 +10,7 @@ on:
         default: ''
         type: string
       cache:
-        description: 'Use dependency caches for development checks; release callers leave this disabled'
+        description: 'Use dependency caches for development checks on hosted runners; release callers leave this disabled'
         required: false
         default: false
         type: boolean
@@ -21,10 +21,15 @@ on:
 permissions:
   contents: read
 
+# A cache transfer that stands still is given up after two minutes instead of ten.
+env:
+  SEGMENT_DOWNLOAD_TIMEOUT_MINS: '2'
+
 jobs:
   format:
     name: Format
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -65,6 +70,7 @@ jobs:
   lint:
     name: Clippy
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -76,7 +82,7 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: inputs.cache || github.event_name == 'pull_request'
+        if: runner.environment == 'github-hosted' && (inputs.cache || github.event_name == 'pull_request')
         with:
           shared-key: native-and-wasm-lint
           save-if: ${{ github.event_name != 'pull_request' }}
@@ -92,6 +98,7 @@ jobs:
   check:
     name: Check
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -100,7 +107,7 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: inputs.cache || github.event_name == 'pull_request'
+        if: runner.environment == 'github-hosted' && (inputs.cache || github.event_name == 'pull_request')
         with:
           shared-key: native-check
           save-if: ${{ github.event_name != 'pull_request' }}
@@ -111,6 +118,7 @@ jobs:
   openapi:
     name: OpenAPI Drift
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: check
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -125,6 +133,7 @@ jobs:
   npm-audit:
     name: Security Audit (Web)
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -154,6 +163,7 @@ jobs:
     # Hosted, like the OpenAPI drift job: setup-opentofu unpacks the release with
     # unzip, which the self-hosted runner image does not ship.
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -194,6 +204,7 @@ jobs:
             group: other
             packages: --workspace --exclude permesi
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    timeout-minutes: 90
     # The two suites and the integration tests each get their own runner VM, so they
     # run side by side once the cheap gates have passed.
     needs:
@@ -208,7 +219,7 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: inputs.cache || github.event_name == 'pull_request'
+        if: runner.environment == 'github-hosted' && (inputs.cache || github.event_name == 'pull_request')
         with:
           shared-key: native-tests
           save-if: ${{ github.event_name != 'pull_request' }}
@@ -411,6 +422,7 @@ jobs:
   keycloak:
     name: Keycloak
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    timeout-minutes: 30
     needs:
       - format
       - lint
@@ -423,7 +435,7 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: inputs.cache || github.event_name == 'pull_request'
+        if: runner.environment == 'github-hosted' && (inputs.cache || github.event_name == 'pull_request')
         with:
           shared-key: native-tests
           save-if: ${{ github.event_name != 'pull_request' }}
@@ -446,6 +458,7 @@ jobs:
     env:
       RUST_TEST_THREADS: '4'
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    timeout-minutes: 60
     needs:
       - format
       - lint
@@ -459,7 +472,7 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: inputs.cache || github.event_name == 'pull_request'
+        if: runner.environment == 'github-hosted' && (inputs.cache || github.event_name == 'pull_request')
         with:
           shared-key: native-tests
           save-if: ${{ github.event_name != 'pull_request' }}
@@ -504,6 +517,7 @@ jobs:
   db-schema:
     name: DB Schema
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    timeout-minutes: 15
     needs:
       - format
       - lint

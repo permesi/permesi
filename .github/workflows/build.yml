@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+# A cache transfer that stands still is given up after two minutes instead of ten.
+env:
+  SEGMENT_DOWNLOAD_TIMEOUT_MINS: '2'
+
 # Superseded development pushes must not occupy scarce fixture runners. Keep other
 # branch runs independent so a newer run cannot cancel their evidence.
 concurrency:
@@ -35,6 +39,7 @@ jobs:
   build:
     name: Build
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
 
     strategy:
       matrix:
@@ -57,6 +62,8 @@ jobs:
           targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        # Our own runners compile as fast as they unpack this cache.
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: native-musl
 
@@ -82,6 +89,7 @@ jobs:
   frontend-build:
     name: Build Frontend
     runs-on: ${{ vars.CI_RUNNER || 'self-hosted' }}
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -155,6 +163,7 @@ jobs:
   scenario-build:
     name: Build scenario binaries
     runs-on: ${{ vars.CI_RUNNER || 'self-hosted' }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -162,6 +171,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        # Our own runners compile as fast as they unpack this cache.
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: native-tests
       - name: Build exact checked-out service and runner binaries
@@ -306,6 +317,7 @@ jobs:
       artifact_id: ${{ steps.archive.outputs.artifact-id }}
       artifact_digest: ${{ steps.archive.outputs.artifact-digest }}
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -369,6 +381,7 @@ jobs:
     needs: [test, build, frontend-build]
     if: github.ref_name == 'develop'
     runs-on: ${{ vars.CI_RUNNER || 'self-hosted' }}
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
@@ -427,7 +440,8 @@ jobs:
           # could still produce a well-formed digest that was never published.
           push_for_digest() {
             local reference="$1" digest="" digest_file
-            if ${CONTAINER_TOOL} push --help 2>&1 | grep -q -- '--digestfile'; then
+            # Not through a pipe: grep stops reading early, and a failed writer would count.
+            if grep -q -- '--digestfile' <<<"$(${CONTAINER_TOOL} push --help 2>&1)"; then
               digest_file="$(mktemp)" || return 1
               if ! ${CONTAINER_TOOL} push --digestfile "${digest_file}" "${reference}" >&2; then
                 rm -f "${digest_file}"
@@ -487,6 +501,7 @@ jobs:
     needs: [package]
     if: github.repository == 'permesi/permesi' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       actions: write
       contents: read
@@ -558,6 +573,7 @@ jobs:
       - sandbox-images
       - packages
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Require every job to have succeeded
         shell: bash
@@ -597,6 +613,7 @@ jobs:
     if: github.repository == 'permesi/permesi' && github.ref == 'refs/heads/sandbox'
     needs: [ci-ok, coverage, containment]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
       statuses: write
