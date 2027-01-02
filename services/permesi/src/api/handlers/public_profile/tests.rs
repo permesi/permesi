@@ -9,9 +9,10 @@
 mod claims;
 mod moderation;
 mod public_keys;
+mod schema;
 mod stored_files;
 
-use super::*;
+use super::{schema::verify_schema, *};
 use crate::public_identity::{AvatarLifecycleTiming, s3::S3Config};
 use anyhow::{Context, Result};
 use axum::{
@@ -1411,82 +1412,6 @@ async fn assert_upload_lease_fencing(pool: &PgPool, user_id: Uuid) -> Result<()>
     Ok(())
 }
 
-async fn assert_startup_schema_checks(
-    postgres: &test_support::postgres::PostgresContainer,
-    pool: &PgPool,
-) -> Result<()> {
-    // Startup schema verifier rejects replica-only or disabled deletion triggers,
-    // missing grants and missing tables.
-    sqlx::query("ALTER TABLE user_avatars ENABLE REPLICA TRIGGER trg_enqueue_s3_avatar_deletions")
-        .execute(pool)
-        .await?;
-    let replica_trigger_err = verify_schema(pool)
-        .await
-        .err()
-        .ok_or_else(|| anyhow::anyhow!("verify_schema must reject replica-only trigger"))?;
-    assert!(
-        replica_trigger_err
-            .to_string()
-            .contains("trg_enqueue_s3_avatar_deletions")
-    );
-    sqlx::query("ALTER TABLE user_avatars DISABLE TRIGGER trg_enqueue_s3_avatar_deletions")
-        .execute(pool)
-        .await?;
-    let trigger_err = verify_schema(pool)
-        .await
-        .err()
-        .ok_or_else(|| anyhow::anyhow!("verify_schema must reject disabled deletion trigger"))?;
-    assert!(
-        trigger_err
-            .to_string()
-            .contains("trg_enqueue_s3_avatar_deletions")
-    );
-    sqlx::query("ALTER TABLE user_avatars ENABLE TRIGGER trg_enqueue_s3_avatar_deletions")
-        .execute(pool)
-        .await?;
-
-    // Startup schema verifier rejects missing runtime grants and missing tables.
-    sqlx::query("CREATE ROLE restricted_runtime LOGIN PASSWORD 'test_pass'")
-        .execute(pool)
-        .await?;
-    let restricted_dsn = postgres
-        .admin_dsn()
-        .replace("postgres:postgres@", "restricted_runtime:test_pass@");
-    let restricted_pool = PgPool::connect(&restricted_dsn).await?;
-    let grant_err = verify_schema(&restricted_pool)
-        .await
-        .err()
-        .ok_or_else(|| anyhow::anyhow!("verify_schema must reject missing grants"))?;
-    assert!(
-        grant_err
-            .to_string()
-            .contains("SELECT ON user_public_profiles")
-    );
-    restricted_pool.close().await;
-
-    sqlx::query("ALTER FUNCTION user_images_enabled() RENAME TO user_images_lost")
-        .execute(pool)
-        .await?;
-    let switch_err = verify_schema(pool)
-        .await
-        .err()
-        .ok_or_else(|| anyhow::anyhow!("verify_schema must reject an unreadable switch"))?;
-    assert!(switch_err.to_string().contains("user image switch"));
-    sqlx::query("ALTER FUNCTION user_images_lost() RENAME TO user_images_enabled")
-        .execute(pool)
-        .await?;
-
-    sqlx::query("DROP TABLE avatar_storage_deletions")
-        .execute(pool)
-        .await?;
-    let missing_err = verify_schema(pool)
-        .await
-        .err()
-        .ok_or_else(|| anyhow::anyhow!("verify_schema must reject missing deletion queue"))?;
-    assert!(missing_err.to_string().contains("avatar_storage_deletions"));
-    Ok(())
-}
-
 /// Verifies disabled S3, S3 outages, semaphore saturation isolation, lease-loss fencing,
 /// exponential backoff, and strict startup schema validation.
 #[tokio::test]
@@ -1537,7 +1462,7 @@ async fn disabled_s3_outage_resilience_lease_fencing_and_schema_verification() -
     assert_s3_outage_backoff_and_isolation(&pool, &cookie).await?;
     assert_gateway_504_preserves_upload_lease_and_budget_isolation(&pool, &cookie).await?;
     assert_upload_lease_fencing(&pool, user_id).await?;
-    assert_startup_schema_checks(&postgres, &pool).await?;
+    schema::assert_startup_schema_checks(&postgres, &pool).await?;
     Ok(())
 }
 

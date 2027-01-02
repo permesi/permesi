@@ -218,7 +218,7 @@ pub async fn new(
     );
 
     let totp_service = initialize_totp(globals, &pool).await?;
-    handlers::public_profile::verify_schema(&pool).await?;
+    handlers::public_profile::schema::verify_schema(&pool).await?;
     auth::activity::verify_schema(&pool).await?;
 
     // Initialize Security Keys (WebAuthn)
