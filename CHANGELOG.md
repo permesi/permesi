@@ -25,8 +25,9 @@ What changed
 - Who signs in again in a browser ends the session that this browser had, also one of another account. Other browsers
   stay signed in. The old session stayed until its expiry before. Its record under "Sign-in activity" can be missing if
   the other account is busy for more than ten seconds, if many such records wait, or if the server stops at that moment.
-- Sign-ins, signups, deletions of accounts, changes of providers and the daily cleanup could wait for each other until one
-  of them failed. They now go in one order, and the cleanup leaves what is in use to its next run.
+- Sign-ins, signups, changes of providers and the daily cleanup could wait for each other until one of them failed. They
+  now go in the same order, and the cleanup leaves sign-ins that are in use to its next run. In rare cases, such as deleting
+  an account while an application signs it in, one of the two can still fail and has to be repeated.
 - Permesi and Genesis can listen on one address, with `PERMESI_LISTEN_ADDR` and `GENESIS_LISTEN_ADDR`.
   [Use loopback](SETUP.md#listen-address) if the proxy runs on the same server.
 - The systemd units allow the services only what they need, and wait for the OpenBao Agent. After a wrong setting a
