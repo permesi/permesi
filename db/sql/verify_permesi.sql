@@ -1,6 +1,6 @@
 -- Permesi schema verification (transactional smoke test).
 -- Rolls back all changes so it is safe to run against dev DBs. With the psql variable
--- `verify_inside` it runs inside the transaction of upgrade_permesi.sql and leaves that open. Then
+-- `verify_inside` it runs inside the transaction of upgrade_permesi_body.sql and leaves that open. Then
 -- it tries the cleanup on empty copies of the tables, because the real one would go through all data.
 
 BEGIN;
@@ -1113,21 +1113,23 @@ BEGIN
     END;
 
     -- Cleanup function should delete expired rows and retain active rows. During an upgrade the same
-    -- function works on empty copies of the tables it names. They have the columns, defaults and
-    -- checks of the real ones, but neither their triggers nor their references, and no rows of users.
-    -- The function can't see the real tables, so it fails here when it names one that is not copied.
+    -- function works on empty copies of the tables it names, and so does the one that it calls for
+    -- mail. They have the columns, defaults and checks of the real ones, but neither their triggers
+    -- nor their references, and no rows of users. Both functions can't see the real tables, so they
+    -- fail here when they name one that is not copied.
     IF current_setting('permesi_verify.inside', true) = 'on' THEN
         DECLARE
+            outbox TEXT := pg_get_functiondef('public.maintain_email_outbox()'::regprocedure);
             source TEXT := pg_get_functiondef('public.cleanup_expired_tokens()'::regprocedure);
             replaced TEXT;
             change TEXT[];
             own TEXT;
         BEGIN
-            -- Every table that the function names.
+            -- Every table that the function names, and the one of maintain_email_outbox.
             FOREACH own IN ARRAY ARRAY[
                 'admin_attempts', 'application_audit_log', 'application_machine_secrets',
                 'application_machine_tokens', 'application_machine_use', 'auth_rate_limits',
-                'avatar_moderation_events', 'email_verification_tokens', 'entry_rule_audit_log',
+                'avatar_moderation_events', 'email_outbox', 'email_verification_tokens', 'entry_rule_audit_log',
                 'identity_provider_audit_log', 'network_bans', 'network_blocks', 'network_limit_events',
                 'network_limit_requests', 'network_limits', 'oauth_authorization_codes',
                 'oauth_authorization_requests', 'oauth_client_secrets', 'oauth_refresh_families',
@@ -1155,8 +1157,7 @@ BEGIN
             FOREACH change SLICE 1 IN ARRAY ARRAY[
                 ['FUNCTION public.cleanup_expired_tokens(', 'FUNCTION pg_temp.cleanup_expired_tokens('],
                 ['SET search_path TO ''public'', ''pg_temp''', 'SET search_path TO ''pg_temp'''],
-                -- It has its own search_path. This step takes 100 rows at most, also of the real table.
-                ['PERFORM maintain_email_outbox();', 'PERFORM public.maintain_email_outbox();'],
+                ['PERFORM maintain_email_outbox();', 'PERFORM pg_temp.maintain_email_outbox();'],
                 ['PERFORM end_lost_entry();', 'PERFORM pg_temp.end_lost_entry();']] LOOP
                 replaced := replace(source, change[1], change[2]);
                 IF replaced = source THEN
@@ -1165,6 +1166,16 @@ BEGIN
                 source := replaced;
             END LOOP;
             EXECUTE source;
+            FOREACH change SLICE 1 IN ARRAY ARRAY[
+                ['FUNCTION public.maintain_email_outbox(', 'FUNCTION pg_temp.maintain_email_outbox('],
+                ['SET search_path TO ''public'', ''pg_temp''', 'SET search_path TO ''pg_temp''']] LOOP
+                replaced := replace(outbox, change[1], change[2]);
+                IF replaced = outbox THEN
+                    RAISE EXCEPTION 'maintain_email_outbox cannot be tried on copies: no %', change[1];
+                END IF;
+                outbox := replaced;
+            END LOOP;
+            EXECUTE outbox;
             PERFORM set_config('search_path', 'pg_temp, public', true);
         END;
     END IF;

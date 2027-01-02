@@ -396,7 +396,7 @@ async fn upgrade_names_who_uses_a_table() -> Result<()> {
     Ok(())
 }
 
-/// The cleanup would delete these sessions. `slow` holds up the final check, which adds such accounts.
+/// The cleanup would delete this session and this mail. `slow` holds up the final check, which adds such accounts.
 const TRAPS: &str = "
 INSERT INTO user_sessions (user_id, session_hash, created_at, expires_at)
     SELECT id, sha256('expired'), now() - INTERVAL '60 days', now() - INTERVAL '30 days' FROM users LIMIT 1;
@@ -404,6 +404,14 @@ CREATE FUNCTION touched() RETURNS trigger LANGUAGE plpgsql AS
     'BEGIN RAISE EXCEPTION ''a real row was deleted''; END';
 CREATE TRIGGER touched BEFORE DELETE ON user_sessions FOR EACH ROW
     WHEN (OLD.session_hash = sha256('expired')) EXECUTE FUNCTION touched();
+SET session_replication_role = replica;
+INSERT INTO email_outbox (id, to_email, purpose, user_id, user_revision, deliver_by, message_id,
+        status, outcome, created_at, terminal_at)
+    SELECT uuidv4(), 'old@example.com', 'verify_email', id, uuidv4(), now() - INTERVAL '9 days', '<old@example.com>',
+        'failed', 'expired', now() - INTERVAL '10 days', now() - INTERVAL '9 days' FROM users LIMIT 1;
+SET session_replication_role = origin;
+CREATE TRIGGER touched BEFORE DELETE ON email_outbox FOR EACH ROW
+    WHEN (OLD.message_id = '<old@example.com>') EXECUTE FUNCTION touched();
 CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN PERFORM pg_sleep(60); RETURN NEW; END';
 CREATE TRIGGER slow BEFORE INSERT ON users FOR EACH ROW
     WHEN (NEW.email LIKE 'containment-schema-%') EXECUTE FUNCTION slow()";
@@ -431,7 +439,7 @@ async fn upgrade_at_its_time_limit_leaves_nothing_behind() -> Result<()> {
         .await?;
     let (status, messages) = postgres.upgrade_permesi(OWNER, password).await?;
     ensure!(status == 0, "{messages}");
-    sqlx::raw_sql("DROP TRIGGER touched ON user_sessions")
+    sqlx::raw_sql("DROP TRIGGER touched ON user_sessions; DROP TRIGGER touched ON email_outbox")
         .execute(&mut database.admin)
         .await?;
     // Outside of an upgrade the check runs the real cleanup, here on the upgraded tables.
