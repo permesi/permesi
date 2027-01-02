@@ -114,7 +114,14 @@ pub async fn kubernetes_login(
     }
     let body = crate::transport::read_json(response)
         .await
-        .map_err(|_| anyhow!("invalid OpenBao Kubernetes login response"))?;
+        .map_err(|error| {
+            // Any other error may quote the answer, which holds the token.
+            if error.to_string() == crate::transport::TOO_LARGE {
+                error
+            } else {
+                anyhow!("invalid OpenBao Kubernetes login response")
+            }
+        })?;
     counted.answered(status);
     let auth = body
         .get("auth")

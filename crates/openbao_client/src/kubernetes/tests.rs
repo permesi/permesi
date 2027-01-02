@@ -56,10 +56,7 @@ async fn kubernetes_login_refuses_an_answer_above_the_limit() -> Result<()> {
         .await
         .err()
         .map(|error| error.to_string());
-    assert_eq!(
-        error.as_deref(),
-        Some("invalid OpenBao Kubernetes login response")
-    );
+    assert_eq!(error.as_deref(), Some(crate::transport::TOO_LARGE));
     Ok(())
 }
 

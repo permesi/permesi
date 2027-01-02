@@ -697,8 +697,8 @@ fn profile_etag(
     data: &impl serde::Serialize,
 ) -> Result<String, StatusCode> {
     use sha2::{Digest as _, Sha256};
-    let payload = serde_json::to_vec(data).map_err(|err| {
-        error!("Failed to write public profile data: {err}");
+    let payload = serde_json::to_vec(data).map_err(|_| {
+        error!("Failed to write public profile data");
         StatusCode::SERVICE_UNAVAILABLE
     })?;
     let digest = Sha256::digest(&payload);

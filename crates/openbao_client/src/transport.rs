@@ -488,7 +488,8 @@ impl OpenBaoTransport {
             .await
     }
 
-    /// Read trusted public metadata with a hard response body budget on both transports.
+    /// Read trusted public metadata with a hard response body budget on both transports. A budget
+    /// above the limit of every answer, 4 MiB, counts as that limit.
     /// # Errors
     /// Rejects transport failures, oversized responses and invalid JSON.
     pub async fn read_bounded(
@@ -497,8 +498,15 @@ impl OpenBaoTransport {
         token: Option<&str>,
         limit: usize,
     ) -> Result<OpenBaoResponse> {
-        self.request_json_inner(Method::GET, path, token, None, None, limit)
-            .await
+        self.request_json_inner(
+            Method::GET,
+            path,
+            token,
+            None,
+            None,
+            limit.min(MAX_ANSWER_BYTES),
+        )
+        .await
     }
 
     async fn request_json_inner(
@@ -1171,6 +1179,25 @@ mod tests {
     /// A JSON string of exactly this many bytes.
     fn json_of(bytes: usize) -> String {
         format!("\"{}\"", "x".repeat(bytes - 2))
+    }
+
+    #[tokio::test]
+    async fn read_bounded_never_allows_more_than_the_limit() -> anyhow::Result<()> {
+        let answers = vec![
+            (200, json_of(MAX_ANSWER_BYTES)),
+            (200, json_of(MAX_ANSWER_BYTES + 1)),
+            (200, json_of(11)),
+        ];
+        for (transport, _file) in both_transports(answers).await? {
+            let mode = transport.mode();
+            let read = |limit| transport.read_bounded("/v1/any", None, limit);
+            assert!(read(usize::MAX).await.is_ok(), "{mode:?}");
+            for limit in [usize::MAX, 10] {
+                let error = read(limit).await.err().map_or_default(|e| e.to_string());
+                assert_eq!(error, TOO_LARGE, "{mode:?} {limit}");
+            }
+        }
+        Ok(())
     }
 
     #[tokio::test]
