@@ -586,7 +586,7 @@ async fn clear_completed_deletion(pool: &PgPool, key: &str, claim_id: Uuid) -> b
 }
 
 async fn release_failed_deletion(pool: &PgPool, key: &str, claim_id: Uuid, backoff: Duration) {
-    let _ = sqlx::query(
+    if let Err(err) = sqlx::query(
         "UPDATE avatar_storage_deletions
          SET claim_id = NULL,
              claim_expires_at = NULL,
@@ -597,7 +597,13 @@ async fn release_failed_deletion(pool: &PgPool, key: &str, claim_id: Uuid, backo
     .bind(claim_id)
     .bind(duration_secs_f64(backoff))
     .execute(pool)
-    .await;
+    .await
+    {
+        warn!(
+            key,
+            "Failed to release the claim of a deferred avatar deletion: {err}"
+        );
+    }
 }
 
 fn compute_backoff(timing: AvatarLifecycleTiming, attempts: i32) -> Duration {

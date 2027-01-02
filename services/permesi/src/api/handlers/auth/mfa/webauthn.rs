@@ -431,7 +431,8 @@ pub async fn authenticate_finish(
         }
         Err(err) => {
             error!("Failed to finish WebAuthn authentication");
-            let _ = SecurityKeyRepo::log_audit(
+            // Without the cause: a database error can repeat the client address.
+            if SecurityKeyRepo::log_audit(
                 &pool,
                 principal.user_id,
                 None,
@@ -439,7 +440,11 @@ pub async fn authenticate_finish(
                 client.ip(),
                 None,
             )
-            .await;
+            .await
+            .is_err()
+            {
+                error!("Could not record a refused WebAuthn authentication");
+            }
             let response = crate::webauthn::exchange::error_response(&err);
             if response.status() == StatusCode::BAD_REQUEST {
                 super::reject_challenge(
